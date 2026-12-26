@@ -489,7 +489,12 @@ func (r Runtime) check(ctx context.Context, id string, device int) error {
 		if err != nil {
 			tail := adapter.Tail{Max: 2000}
 			tail.Write(append(out, errs.Bytes()...))
-			return fault.Newf(fault.Engine, "Caldera does not run here: %s", strings.TrimSpace(tail.LastLine()+" "+err.Error()))
+			err = fmt.Errorf("Caldera does not run here: %s", strings.TrimSpace(tail.LastLine()+" "+err.Error()))
+			if said := strings.ToLower(tail.String()); strings.Contains(said, "permission") || strings.Contains(said, "no devices") || strings.Contains(said, "nodevice") {
+				// Most often the user may not open /dev/kfd or /dev/dri/renderD*.
+				return fault.Say(fault.Permission, "This user may not use the graphics card. Add the user to the render and video groups with sudo usermod -aG render,video $USER, log out and back in, then press Try again.", err)
+			}
+			return fault.New(fault.Engine, err)
 		}
 		return nil
 	}
