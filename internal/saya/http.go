@@ -405,7 +405,7 @@ func (e *Engine) forModules(network bool) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(min(b.Wait, 3600))*time.Second)
 		defer cancel()
-		l, err := e.Lease(ctx, m.ID, b.VRAM, b.RAM, time.Duration(min(b.Seconds, longestLease))*time.Second)
+		l, err := e.ModuleLease(ctx, m.ID, b.VRAM, b.RAM, time.Duration(min(b.Seconds, longestLease))*time.Second)
 		if err != nil {
 			w.Header().Set("Retry-After", "10")
 			fail(w, http.StatusConflict, err.Error())

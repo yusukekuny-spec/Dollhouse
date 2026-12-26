@@ -274,3 +274,44 @@ func TestCheckingModulesDoesNotWaitForEachOne(t *testing.T) {
 		t.Errorf("checking four silent modules took %v", took)
 	}
 }
+
+// A module cannot take more memory than its tab allows, or hold several promises.
+func TestLeaseBeyondTheCapIsRefused(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	s := httptest.NewServer(e.ForUser(func() {}))
+	defer s.Close()
+	key, _ := e.NewKey("aria")
+	lend := func(body string) (int, string) {
+		return ask(t, "POST", s.URL+"/saya/v1/lease", body, "Authorization", "Bearer "+key)
+	}
+	if got, body := lend(`{"vram_mib":4000}`); got != 409 || !strings.Contains(body, "tab") {
+		t.Errorf("nothing set on its tab: %d %s", got, body)
+	}
+	m, _ := e.module("aria")
+	m.VRAM = 6000
+	e.SaveModule(m)
+	if got, body := lend(`{"vram_mib":20000,"seconds":86400}`); got != 409 {
+		t.Errorf("all the card's memory: %d %s", got, body)
+	}
+	if got, body := lend(`{"ram_mib":1000}`); got != 409 {
+		t.Errorf("system memory the tab does not allow: %d %s", got, body)
+	}
+	if got, body := lend(`{"vram_mib":4000}`); got != 200 {
+		t.Fatalf("within its limit: %d %s", got, body)
+	}
+	if got, body := lend(`{"vram_mib":1000}`); got != 409 {
+		t.Errorf("a second promise: %d %s", got, body)
+	}
+	e.endLeasesOf("aria")
+
+	// Saya's own memory for a connected module counts, and still works.
+	if _, err := e.Lease(context.Background(), "aria", 6000, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, body := lend(`{"vram_mib":1000}`); got != 409 {
+		t.Errorf("on top of Saya's own: %d %s", got, body)
+	}
+	if n := len(e.Snapshot().Leases); n != 1 {
+		t.Errorf("%d promises", n)
+	}
+}
