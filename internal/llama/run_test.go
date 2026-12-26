@@ -1,10 +1,12 @@
 package llama
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
 
+	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/library"
 )
 
@@ -27,5 +29,16 @@ func TestUsersVulkanSettingsAreLeftOut(t *testing.T) {
 		if strings.HasPrefix(kv, "GGML_VK_") || strings.HasPrefix(kv, "LLAMA_") {
 			t.Errorf("passed on: %s", kv)
 		}
+	}
+}
+
+// A Vulkan build that finds no card is not taken as working.
+func TestVulkanWithoutADriver(t *testing.T) {
+	r := Runtime{Dir: t.TempDir()}
+	os.MkdirAll(r.Folder("vulkan"), 0o755)
+	os.WriteFile(r.Program("vulkan"), []byte("#!/bin/sh\necho 'Available devices:'\necho '  (none)'\n"), 0o755)
+	_, err := r.Devices(t.Context(), "vulkan")
+	if fault.Of(err) != fault.Tools || fault.PlainOf(err) != "The Vulkan driver is missing (install vulkan-radeon and vulkan-icd-loader)." {
+		t.Errorf("%v", err)
 	}
 }

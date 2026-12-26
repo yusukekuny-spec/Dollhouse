@@ -440,7 +440,13 @@ func (r Runtime) Devices(ctx context.Context, build string) ([]Device, error) {
 		tail.Write(out)
 		return nil, fault.Newf(fault.Engine, "llama.cpp (%s) does not run here: %s", build, strings.TrimSpace(tail.LastLine()+" "+err.Error()))
 	}
-	return parseDevices(string(out)), nil
+	list := parseDevices(string(out))
+	if strings.HasPrefix(build, "vulkan") && len(list) == 0 {
+		// Without the Vulkan loader or driver, llama.cpp quietly falls back to the processor.
+		const say = "The Vulkan driver is missing (install vulkan-radeon and vulkan-icd-loader)."
+		return nil, fault.Say(fault.Tools, say, fmt.Errorf("llama.cpp (%s) finds no graphics card: %s", build, strings.TrimSuffix(say, ".")))
+	}
+	return list, nil
 }
 
 // environment leaves out the user's own llama.cpp and Vulkan settings, such as
