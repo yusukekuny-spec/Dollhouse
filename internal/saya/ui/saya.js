@@ -65,13 +65,19 @@ function drawSide() {
     `<button class="tab ${cls}" data-act="tab" data-id="${esc(id)}" style="--c:${esc(color)}" ${tab === id ? 'aria-current="page"' : ""}>${mark}<span><b>${esc(name)}</b><small>${esc(role)}</small></span>${light}</button>`;
   const mine = S.jobs.length || S.tuning || loaded().some((m) => m.state === "loading") ? "busy" : loaded().length ? "on" : "";
   let h = one("saya", '<img src="icon.svg" alt="">', "Saya", "The engine", lamp(mine, mineWords), "var(--saya)", "main") + '<div class="group">Modules</div>';
-  for (const m of S.modules) {
+  const mark = (m) => `<span class="mark" aria-hidden="true">${esc(m.name[0].toUpperCase())}</span>`;
+  const real = S.modules.filter(setUp), examples = S.modules.filter((m) => !setUp(m));
+  for (const m of real) {
     const light = { connected: "on", connecting: "busy", problem: "bad" }[m.link.state] || (active(m) ? "on" : "");
-    h += one(m.id, `<span class="mark" aria-hidden="true">${esc(m.name[0].toUpperCase())}</span>`, m.name, m.role, lamp(light, theirs), m.color);
+    h += one(m.id, mark(m), m.name, m.role, lamp(light, theirs), m.color);
   }
+  if (!real.length) h += '<div class="none">None set up yet</div>';
+  if (examples.length) h += '<div class="group">Examples, not set up yet</div>' + examples.map((m) => one(m.id, mark(m), m.name, m.role, '<span class="hide">, example, not set up</span>', m.color, "example")).join("");
   h += one("new", '<span class="mark">+</span>', "Add a module", "", "", "", "add");
   put("side", h);
 }
+// A module from the examples that nobody has set up or used yet.
+const setUp = (m) => Boolean(m.command || m.url || m.has_key || m.link.state || m.link.requests || active(m));
 // A module that the user starts by themselves counts as active for a minute after it was heard.
 const active = (m) => m.link.active > 0 || Date.now() - new Date(m.link.seen) < 60000;
 

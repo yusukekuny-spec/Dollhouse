@@ -177,3 +177,7 @@ pre.detail { font: 13px/1.45 ui-monospace, monospace; background: var(--well); p
 .saved { color: var(--good); font-weight: 550; }
 #s-saved { margin-top: 10px; }
 body.gone #page .b, body.gone #page input, body.gone #page select, body.gone #page textarea, body.gone #side .tab { opacity: .45; pointer-events: none; }
+nav .none { font-size: 13px; color: #958c9f; padding: 2px 12px 4px; }
+.tab.example { opacity: .62; }
+.tab.example:hover, .tab.example[aria-current] { opacity: 1; }
+@media (max-width: 760px) { nav .none { display: none; } }
