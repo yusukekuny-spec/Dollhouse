@@ -30,9 +30,10 @@ type running struct {
 	stop     func()
 	done     <-chan struct{}
 
-	state    string // "loading", "ready", "leaving"
+	state    string // "loading", "ready", "leaving", "gone"
 	ready    chan struct{}
-	gone     chan struct{}
+	gone     chan struct{} // closed to wake waiting requests, then made anew
+	unloaded chan struct{} // closed once, when the model really goes
 	err      error
 	cards    map[string]int // MiB on each card, by the name llama.cpp gives it
 	host     int            // MiB in system memory
@@ -567,20 +568,23 @@ func (e *Engine) evict(ctx context.Context, r *running, why string) error {
 		select {
 		case <-ctx.Done():
 			e.mu.Lock()
-			r.state = "ready"
-			close(r.gone)
-			r.gone = make(chan struct{})
-			e.mu.Unlock()
+			defer e.mu.Unlock()
+			select {
+			case <-r.done: // its program ended while it waited
+				e.forgetLocked(r)
+				e.noteLocked("problem", "%s stopped unexpectedly. It is loaded again when it is next needed.", r.name)
+			default:
+				r.state = "ready"
+				close(r.gone)
+				r.gone = make(chan struct{})
+			}
 			return ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
 	r.stop()
 	e.mu.Lock()
-	if e.running[r.id] == r {
-		delete(e.running, r.id)
-	}
-	close(r.gone)
+	e.forgetLocked(r)
 	if why != "" {
 		e.noteLocked("note", "%s was unloaded %s.", r.name, why)
 	}
@@ -641,7 +645,7 @@ func (e *Engine) hold(ctx context.Context, id string) (*running, error) {
 				e.mu.Unlock()
 				return nil, fmt.Errorf("there is no model %q", id)
 			}
-			r = &running{id: id, name: m.Name, server: server, state: "loading", ready: make(chan struct{}), gone: make(chan struct{}), used: time.Now()}
+			r = &running{id: id, name: m.Name, server: server, state: "loading", ready: make(chan struct{}), gone: make(chan struct{}), unloaded: make(chan struct{}), used: time.Now()}
 			e.running[id] = r
 			go e.start(r, m)
 		}
@@ -714,19 +718,34 @@ func (e *Engine) start(r *running, m library.Model) {
 func (e *Engine) watch(r *running) {
 	select {
 	case <-r.done:
-	case <-r.gone:
-		return
+		e.ended(r)
+	case <-r.unloaded:
 	case <-e.ctx.Done():
-		return
 	}
+}
+
+// ended forgets a ready model whose program has ended by itself, so that the
+// next request loads it again. A model being unloaded is left to evict.
+func (e *Engine) ended(r *running) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if r.state == "ready" && e.running[r.id] == r {
-		r.state = "leaving"
-		delete(e.running, r.id)
-		close(r.gone)
+		e.forgetLocked(r)
 		e.noteLocked("problem", "%s stopped unexpectedly. It is loaded again when it is next needed.", r.name)
 	}
+}
+
+// forgetLocked takes a model off the list and wakes everyone waiting for it.
+func (e *Engine) forgetLocked(r *running) {
+	if e.running[r.id] == r {
+		delete(e.running, r.id)
+	}
+	if r.state == "gone" {
+		return
+	}
+	r.state = "gone"
+	close(r.gone)
+	close(r.unloaded)
 }
 
 func (e *Engine) startModel(r *running, m library.Model) error {

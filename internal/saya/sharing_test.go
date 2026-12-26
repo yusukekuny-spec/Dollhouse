@@ -52,3 +52,66 @@ func TestShorterCardListDoesNotLockSaya(t *testing.T) {
 		<-done
 	}
 }
+
+// When an unload gives up waiting for a reply, Saya still notices if the
+// model's program later ends by itself, and loads it again when needed.
+func TestCrashAfterAbortedUnloadIsNoticed(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenGGUF)
+	r, err := e.hold(e.ctx, ggufID) // a reply is being written
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	e.takeRoom(ctx)
+	if err := e.evict(ctx, r, "test"); err == nil {
+		t.Fatal("the unload should give up while the reply is written")
+	}
+	e.giveRoom()
+	e.release(r)
+	r.stop() // now the program ends by itself, as after a crash
+	gone := waitFor(3*time.Second, func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.running[ggufID] == nil
+	})
+	if !gone {
+		t.Fatal("the model's program has ended, but Saya still lists the model as ready")
+	}
+	again, err := e.hold(e.ctx, ggufID)
+	if err != nil || again == r {
+		t.Fatalf("the model was not loaded again: %v", err)
+	}
+	e.release(again)
+}
+
+// A program that ends while an unload waits for its reply is not put back as
+// ready when the unload gives up.
+func TestCrashWhileUnloadWaitsIsNoticed(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenGGUF)
+	r, err := e.hold(e.ctx, ggufID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.takeRoom(ctx)
+	gaveUp := make(chan error, 1)
+	go func() { gaveUp <- e.evict(ctx, r, "test") }()
+	r.stop()
+	<-r.done
+	cancel()
+	if err := <-gaveUp; err == nil {
+		t.Fatal("the unload should give up while the reply is written")
+	}
+	e.giveRoom()
+	e.release(r)
+	e.mu.Lock()
+	still := e.running[ggufID] == r
+	e.mu.Unlock()
+	if still {
+		t.Error("the model's program ended during the unload, and the model is still listed")
+	}
+}
