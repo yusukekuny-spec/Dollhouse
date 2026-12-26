@@ -171,7 +171,7 @@ function fillFirst() {
   put("activity", warnings() + (bad && !busy ? `<div class="sheet pad" style="margin-top:18px" role="alert"><h2 class="h3">The setup did not finish</h2><p style="margin-top:6px">${esc(bad.text)}</p>${causeHint[bad.cause] ? `<p class="soft" style="margin-top:6px">${esc(causeHint[bad.cause])}</p>` : ""}${technical([bad])}</div>` : ""));
   put("f-details", fold("first", "Details", `<dl class="facts" style="margin-top:12px"><dt>Computer</dt><dd>${c.cards.filter((k) => !k.problem).map((k) => `${esc(k.name)} with ${gb(k.total)}`).join(", ") || "No graphics card that Saya can use"}, ${gb(c.memory)} of system memory, ${size(c.disk_free)} free on the drive</dd>
     <dt>Engine</dt><dd>${engineLine(x, main, extra)}</dd>${x ? `<dt>Model</dt><dd>${offer(x)}. <span class="soft">${esc(x.offer.why)} ${esc(x.about)}</span></dd>` : ""}${x && need ? `<dt>Download</dt><dd class="num">${esc(holds(x))}</dd>` : ""}</dl>
-    ${busy ? "" : `<p class="small soft" style="margin:14px 0">Already have model files? ${btn("engineonly", "Set up only the engine")}</p>`}${S.events.length ? events(6) : ""}`));
+    ${busy ? "" : `<p class="small soft" style="margin:14px 0">Already have model files? ${btn("engineonly", "Set up only the engine")}</p>`}${S.events.length ? events(6, false) : ""}`));
 }
 // When no model fits at all, say what would be enough and what this computer has.
 function nothingFits() {
@@ -358,7 +358,7 @@ function catalogRow(x) {
   return `<div class="row"><div class="grow"><h3>${esc(x.name)} <span class="soft" style="font-weight:400">by ${esc(x.maker)}</span></h3><p class="small soft" style="max-width:66ch">${esc(x.about)}</p><p class="small soft num" style="margin-top:6px">${mine && !have(mine) ? size(x.offer.download) + " to download" : ""}</p>${x.offer.fit === "good" || (mine && have(mine)) ? "" : fitNote(x)}</div>${mine ? (have(mine) ? '<span class="tag good">Here</span>' : btn("get", "Get", x.id + "|" + mine.name, "go", busy ? "disabled" : "")) : ""}<div style="flex-basis:100%">${fold("sizes-" + x.id, "Other versions", `<p class="small soft" style="margin:8px 0">For you: ${offer(x)}. ${x.offer.fit === "good" ? esc(x.offer.why) : ""} Licence: ${esc(x.licence)}.</p>` + table)}</div></div>`;
 }
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-const events = (n) => `<ul class="log">${S.events.slice(-n).reverse().map((e) => `<li class="${e.kind}"><span class="soft small num">${clock(e.at)}</span><span>${esc(e.text)}</span></li>`).join("")}</ul>${S.events.some((e) => e.kind === "problem") ? technical(S.events.filter((e) => e.detail).slice(-3)) : ""}`;
+const events = (n, raw = true) => `<ul class="log">${S.events.slice(-n).reverse().map((e) => `<li class="${e.kind}"><span class="soft small num">${clock(e.at)}</span><span>${esc(e.text)}</span></li>`).join("")}</ul>${raw && S.events.some((e) => e.kind === "problem") ? technical(S.events.filter((e) => e.detail).slice(-3)) : ""}`;
 
 // The newest problem, when nothing went well after it.
 function failure() {
