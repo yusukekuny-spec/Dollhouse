@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -174,5 +176,76 @@ func TestWrongAnswersTryAnotherPack(t *testing.T) {
 	breakPacks(t, e, "nonsense")
 	if err := e.Begin("qwen4-35b", ""); err == nil || !strings.Contains(err.Error(), "needs 29 GB") {
 		t.Errorf("Saya should go for the STQ 3.0 pack next: %v", err)
+	}
+}
+
+// A pack that answered with nonsense is remembered, in the same run and after a
+// restart, until the user asks for another try.
+func TestFailedPackIsRemembered(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenPack, qwenGGUF)
+	breakPacks(t, e, "nonsense")
+	if err := e.Load(packID); err != nil {
+		t.Fatal(err)
+	}
+	if b := e.running[packID].recipe.Build; b != "vulkan" {
+		t.Fatalf("runs on %s", b)
+	}
+	if o := offer(e, entry(t, "qwen4-35b")); o.Variant == "NVFP4" {
+		t.Errorf("in the same run, the failed NVFP4 pack is still the recommended size")
+	}
+	before := basaltStarts(t)
+	e.Close()
+	again, err := New(e.Home, rx7900xtx.Source(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if err := again.Load(packID); err != nil {
+		t.Fatal(err)
+	}
+	if n := basaltStarts(t) - before; n > 0 {
+		t.Errorf("after a restart Caldera loaded the broken pack again (%d starts)", n)
+	}
+	if u := again.Snapshot().Unfit; len(u) != 1 || u[0].Model != packID || !u[0].Lasting || !strings.Contains(u[0].Reason, "nonsense") {
+		t.Errorf("the window does not show what failed: %+v", u)
+	}
+	if err := again.ClearUnfit(packID); err != nil {
+		t.Fatal(err)
+	}
+	if u := again.Snapshot().Unfit; len(u) != 0 {
+		t.Errorf("still unfit after Try again: %+v", u)
+	}
+	if o := offer(again, entry(t, "qwen4-35b")); o.Variant != "NVFP4" {
+		t.Errorf("after Try again Saya offers %s", o.Variant)
+	}
+}
+
+// An engine that does not run here is remembered after a restart, and Try again clears it.
+func TestEngineFaultIsRemembered(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenPack, qwenGGUF)
+	breakPacks(t, e, "start")
+	if err := e.Load(packID); err != nil {
+		t.Fatal(err)
+	}
+	e.Close()
+	again, err := New(e.Home, rx7900xtx.Source(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if o := offer(again, entry(t, "qwen4-35b")); o.Engine != "llama" {
+		t.Errorf("after a restart Saya offers %s again", o.Engine)
+	}
+	s := httptest.NewServer(again.ForUser(func() {}))
+	defer s.Close()
+	r, _ := http.NewRequest("POST", s.URL+"/api/unfit/clear", strings.NewReader(`{"model":"all"}`))
+	r.Header.Set("X-Saya", "1")
+	if a, err := http.DefaultClient.Do(r); err != nil || a.StatusCode != 200 {
+		t.Fatalf("%v %v", a, err)
+	}
+	if o := offer(again, entry(t, "qwen4-35b")); o.Engine != "caldera" {
+		t.Errorf("after Try again Saya offers %s", o.Engine)
 	}
 }

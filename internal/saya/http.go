@@ -50,6 +50,9 @@ type Snapshot struct {
 	Tuning    *tuningView   `json:"tuning"`
 	Events    []Event       `json:"events"`
 	Warnings  []string      `json:"warnings"`
+	// Unfit is what failed on this computer and is not tried again until the
+	// user asks with POST /api/unfit/clear.
+	Unfit []unfitView `json:"unfit"`
 }
 
 type buildView struct {
@@ -146,12 +149,12 @@ func (e *Engine) Snapshot() Snapshot {
 	defer e.mu.Unlock()
 	s := Snapshot{Version: Version, Address: e.Address, Folder: string(e.Home), Beginning: e.state.Unfinished != "", Settings: e.state.Settings,
 		Models: []modelView{}, Modules: []moduleView{}, Leases: []lease{}, Jobs: []Job{}, Builds: []buildView{}, Catalog: []catalogView{},
-		Events: append([]Event{}, e.events...), Warnings: append([]string{}, e.computer.Warnings...)}
+		Events: append([]Event{}, e.events...), Warnings: append([]string{}, e.computer.Warnings...), Unfit: e.unfitViewsLocked()}
 	choice := basalt.Choose(e.computer)
 	if choice.Engine != "" {
 		in := e.Packs.Installed(choice.Engine)
 		s.Ready = in
-		s.Builds = append(s.Builds, buildView{choice.Engine, basalt.Name(choice.Engine), basalt.Size(choice.Engine, e.computer, choice.Card), in, true, choice.Engine == basalt.Caldera && !e.carries, e.packFault})
+		s.Builds = append(s.Builds, buildView{choice.Engine, basalt.Name(choice.Engine), basalt.Size(choice.Engine, e.computer, choice.Card), in, true, choice.Engine == basalt.Caldera && !e.carries, e.packFaultLocked()})
 	} else {
 		s.Builds = append(s.Builds, buildView{Name: "Basalt or Caldera", Main: true, Why: choice.Why})
 	}
@@ -682,6 +685,11 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 	api("POST /api/chat", func(w http.ResponseWriter, r *http.Request) {
 		r.URL.Path, r.URL.RawQuery = "/v1/chat/completions", ""
 		e.pass(w, r, Module{Priority: 3})
+	})
+	api("POST /api/unfit/clear", func(w http.ResponseWriter, r *http.Request) {
+		if b, ok := read[struct{ Model string }](w, r); ok {
+			done(w, e.ClearUnfit(b.Model))
+		}
 	})
 	api("POST /api/quit", func(w http.ResponseWriter, r *http.Request) { done(w, nil); go quit() })
 	return mux

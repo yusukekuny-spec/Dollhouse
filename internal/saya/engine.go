@@ -92,9 +92,8 @@ type Engine struct {
 	tuning     *tuning
 	events     []Event
 	strataBase *strata.Engine
-	unfit      []string // packs that failed here
-	carries    bool     // this program has a ready Caldera for the card
-	packFault  string   // why Basalt or Caldera failed here although it should fit
+	unfit      map[string][]Unfit // files that did not fit in memory, until Saya closes; see State.Unfit
+	carries    bool               // this program has a ready Caldera for the card
 	fair       *fair
 	last       time.Time // of the last request
 	scanning   sync.Mutex
@@ -112,7 +111,7 @@ func New(home Home, source machine.Source) (*Engine, error) {
 		return nil, err
 	}
 	e := &Engine{Home: home, Runtime: llama.Runtime{Dir: home.Engines()}, source: source, state: st, room: make(chan struct{}, 1),
-		running: map[string]*running{}, bases: map[int]int{}, links: map[string]*link{}, jobs: map[string]*Job{},
+		running: map[string]*running{}, unfit: map[string][]Unfit{}, bases: map[int]int{}, links: map[string]*link{}, jobs: map[string]*Job{},
 		strataBase: strata.New(), fair: &fair{used: map[string]float64{}}, last: time.Now()}
 	e.Packs = basalt.Runtime{Dir: home.Engines(), Libraries: e.Runtime.Folder("cuda13")}
 	e.ctx, e.quit = context.WithCancel(context.Background())
@@ -365,7 +364,7 @@ func (e *Engine) Pick(name, preferred string) (string, error) {
 		}
 		first := ""
 		for _, m := range e.models { // a pack is faster, when there is an engine for it
-			if m.Error != "" || m.Info.Embedding {
+			if m.Error != "" || m.Info.Embedding || e.unfitWhyLocked(m) != "" {
 				continue
 			}
 			if c := basalt.Choose(e.computer); m.Pack && c.Refuses(m) == "" && e.Packs.Installed(c.Engine) {
@@ -781,13 +780,26 @@ func (e *Engine) startModel(r *running, m library.Model) error {
 	if err := e.refreshCards(e.ctx, m.Pack || m.Runner != ""); err != nil {
 		return err
 	}
-	recipe, proc, err := e.startFile(r, m)
+	var recipe llama.Recipe
+	var proc *llama.Process
+	e.mu.Lock()
+	why := e.unfitWhyLocked(m)
+	e.mu.Unlock()
+	err := fmt.Errorf("it did not work here before (%s)", why)
+	if why == "" {
+		recipe, proc, err = e.startFile(r, m)
+	}
 	failed := []string{m.ID}
 	for err != nil && (m.Pack || m.Runner != "") && e.ctx.Err() == nil {
 		// Another pack of the same model comes next, and llama.cpp with a GGUF file
 		// last. When the engine itself failed, no other pack is worth a try.
-		if m.Pack && loadKind(err) == "engine" {
+		switch kind := loadKind(err); {
+		case kind == "file":
+			e.markUnfit(m, err)
+		case kind == "engine" && m.Pack:
 			e.setPackFault(err)
+		case kind == "engine":
+			e.markUnfit(m, err)
 		}
 		other, ok := e.standIn(m, failed)
 		if !ok {
@@ -833,7 +845,10 @@ func (e *Engine) standIn(m library.Model, failed []string) (library.Model, bool)
 			if m.Family == "" || x.Family != m.Family || kind(x) != next || x.Error != "" || slices.Contains(failed, x.ID) {
 				continue
 			}
-			if (next == 0 && c.Refuses(x) == "" && e.packFault == "") || next == 1 || (next == 2 && llama) {
+			if e.unfitWhyLocked(x) != "" {
+				continue
+			}
+			if (next == 0 && c.Refuses(x) == "" && e.packFaultLocked() == "") || next == 1 || (next == 2 && llama) {
 				return x, true
 			}
 		}
@@ -854,13 +869,6 @@ func loadKind(err error) string {
 		return "engine"
 	}
 	return "other"
-}
-
-// setPackFault remembers that Basalt or Caldera does not work here, so llama.cpp takes over.
-func (e *Engine) setPackFault(err error) {
-	e.mu.Lock()
-	e.packFault = err.Error()
-	e.mu.Unlock()
 }
 
 // sane asks a freshly loaded pack two questions of a few hundred words, once

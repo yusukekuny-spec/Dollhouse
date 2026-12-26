@@ -82,6 +82,11 @@ type State struct {
 	Tuned    map[string]Record `json:"tuned"`
 	Proven   map[string]bool   `json:"proven"` // packs that answered properly here
 	Strata   bool              `json:"strata"` // Strata holds Qwen 4 on this computer
+	// Unfit lists the model files that failed here, and PackFault says why Basalt
+	// or Caldera does not work here. Both are kept by computer and engine version,
+	// so that a new card, driver or engine gets a fresh try.
+	Unfit     map[string][]Unfit `json:"unfit,omitempty"`
+	PackFault map[string]string  `json:"pack_fault,omitempty"`
 	// Unfinished is the known model whose first setup was interrupted.
 	Unfinished string `json:"unfinished,omitempty"`
 	Last       string `json:"last"` // model to load again at start

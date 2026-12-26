@@ -148,19 +148,15 @@ func (e *Engine) Setup(from string) error {
 			first = ctx.Err()
 		case fault.Of(err) == fault.Engine:
 			// Its files are in place but it does not work here, so llama.cpp takes over.
-			e.mu.Lock()
-			e.packFault = err.Error()
-			e.problemLocked(basalt.Name(c.Engine)+" does not run on this computer, so Saya uses llama.cpp instead.", err)
-			e.mu.Unlock()
+			e.setPackFault(err)
+			e.problem(basalt.Name(c.Engine)+" does not run on this computer, so Saya uses llama.cpp instead.", err)
 		case err != nil:
 			// A download or a missing program: nothing is wrong with the engine,
 			// so the setup stops here and carries on next time.
 			first = err
 		default:
 			first = nil // the better engine works, so a missing last resort does not matter now
-			e.mu.Lock()
-			e.packFault = ""
-			e.mu.Unlock()
+			e.clearPackFault()
 		}
 	}
 	if first == nil {
@@ -214,17 +210,18 @@ func (e *Engine) contextLocked() int {
 func (e *Engine) offerLocked(x library.Entry) Offer {
 	c, context := basalt.Choose(e.computer), e.contextLocked()
 	made := false // is there a pack for this engine and card at all?
-	if c.Engine != "" && e.packFault == "" {
+	broken := e.packFaultLocked()
+	if c.Engine != "" && broken == "" {
 		made = slices.ContainsFunc(x.Packs, func(v library.Variant) bool { return v.RunsOn(c.Engine, c.Chip) })
 		room := e.roomLocked(c.Card)
-		if v := x.Pack(c.Engine, c.Chip, room, context, e.unfit); v != nil {
+		if v := x.Pack(c.Engine, c.Chip, room, context, e.unfitLocked(c.Engine)); v != nil {
 			a := x.RatePack(*v, room, context)
 			a.Why = basalt.Name(c.Engine) + " is the fastest engine for your card, and this is the best size for it. " + a.Why
 			return Offer{c.Engine, a}
 		}
 	}
 	strata, there := Offer{}, false
-	if x.ID == strataFamily && !slices.Contains(e.unfit, "strata") {
+	if x.ID == strataFamily && !slices.Contains(e.unfitLocked("strata"), "strata") {
 		strata, there = e.strataOfferLocked()
 	}
 	if there && strata.Fit == library.Good {
@@ -234,7 +231,7 @@ func (e *Engine) offerLocked(x library.Entry) Offer {
 	if there && o.Fit != library.Good {
 		return strata
 	}
-	if c.Engine != "" && e.packFault == "" && o.Fit != library.None {
+	if c.Engine != "" && broken == "" && o.Fit != library.None {
 		why := " cannot run this model on your card"
 		if made {
 			why = " has no size of this model that fits this computer"
@@ -411,20 +408,18 @@ func (e *Engine) begin(entryID, variant string) error {
 		if kind == "other" {
 			return err // nothing says that another download would help
 		}
-		e.mu.Lock()
 		switch {
 		case offer.Engine == "strata":
-			e.unfit = append(e.unfit, "strata")
+			e.addUnfit("strata", Unfit{File: "strata", Model: strataID, Name: "Strata", Reason: err.Error(), At: time.Now()}, kind == "engine")
 		case kind == "engine":
-			e.packFault = err.Error()
+			e.setPackFault(err)
 		default:
 			for _, p := range entry.Packs {
 				if p.Name == variant {
-					e.unfit = append(e.unfit, p.Files[0].SHA256)
+					e.addUnfit(e.choice().Engine, Unfit{File: p.Files[0].SHA256, Model: id, Name: entry.Name + " " + variant, Reason: err.Error(), At: time.Now()}, !errors.Is(err, llama.ErrNoMemory))
 				}
 			}
 		}
-		e.mu.Unlock()
 		failed = err
 	}
 }
