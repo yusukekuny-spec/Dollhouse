@@ -71,6 +71,10 @@ type Record struct {
 	Best   llama.Recipe `json:"best"`
 	Trials []Trial      `json:"trials"`
 	Checks string       `json:"checks"` // what the answers check said
+	// Confidence says in words how sure the result is, and Spread how much
+	// the rounds of the last measurement differed: 0.02 is 2%.
+	Confidence string  `json:"confidence,omitempty"`
+	Spread     float64 `json:"spread,omitempty"`
 }
 
 // State is everything that survives a restart.

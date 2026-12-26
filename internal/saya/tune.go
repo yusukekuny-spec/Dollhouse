@@ -1,11 +1,13 @@
 package saya
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math/rand"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -155,6 +157,37 @@ func seconds(goal string, s llama.Speed) float64 {
 
 const worthwhile = 1.03 // smaller gains are noise
 
+// confirmRounds is how often the start and the best change are each measured
+// in turns before a change is kept.
+const confirmRounds = 3
+
+// median is the middle measurement by the goal, or the average of the middle two.
+func median(goal string, s []llama.Speed) llama.Speed {
+	if len(s) == 0 {
+		return llama.Speed{}
+	}
+	x := slices.Clone(s)
+	slices.SortFunc(x, func(a, b llama.Speed) int { return cmp.Compare(seconds(goal, a), seconds(goal, b)) })
+	n := len(x)
+	if n%2 == 1 {
+		return x[n/2]
+	}
+	a, b := x[n/2-1], x[n/2]
+	return llama.Speed{Read: (a.Read + b.Read) / 2, Write: (a.Write + b.Write) / 2}
+}
+
+// spreadOf is how much measurements differ, compared with their middle: 0.02 is 2%.
+func spreadOf(goal string, s []llama.Speed) float64 {
+	if len(s) < 2 {
+		return 0
+	}
+	low, high := seconds(goal, s[0]), seconds(goal, s[0])
+	for _, x := range s {
+		low, high = min(low, seconds(goal, x)), max(high, seconds(goal, x))
+	}
+	return (high - low) / seconds(goal, median(goal, s))
+}
+
 // search tries one kind of change after another and keeps what helps.
 func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record, error) {
 	if err := e.refreshDevices(ctx); err != nil {
@@ -180,7 +213,7 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record
 
 	say("Measuring the starting speed", 0)
 	size := work{read: 60, write: 12}
-	base, err := e.try(ctx, m, best, &size, -1, true)
+	base, err := e.try(ctx, m, best, &size, 2, -1, true)
 	if err != nil {
 		return rec, err
 	}
@@ -188,6 +221,7 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record
 	rec.Checks = fmt.Sprintf("Passed %d of %d answer checks", base.passed, len(checks))
 	add(Trial{Label: "Starting settings", Speed: base.speed, Kept: true, Uses: best})
 	fastest := seconds(goal, base.speed)
+	bestLabel := ""
 
 	// Part of the model on the processor changes which settings matter.
 	onCards := 0
@@ -231,7 +265,7 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record
 				continue
 			}
 			say(s.label, planned)
-			got, err := e.try(ctx, m, next, &size, base.passed, false)
+			got, err := e.try(ctx, m, next, &size, 2, base.passed, false)
 			if ctx.Err() != nil {
 				return rec, context.Canceled
 			}
@@ -247,7 +281,7 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record
 				if fastest/now >= worthwhile {
 					// Only a likely winner is worth the time of checking its answers.
 					say("Checking the answers", planned)
-					if _, err := e.try(ctx, m, next, nil, base.passed, true); errors.Is(err, errWrong) {
+					if _, err := e.try(ctx, m, next, nil, 0, base.passed, true); errors.Is(err, errWrong) {
 						x.Note = "Faster, but its answers got worse, so it was not kept"
 					} else if err == nil {
 						if winner >= 0 {
@@ -255,7 +289,7 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record
 							t.trials[winner].Kept = false
 							e.mu.Unlock()
 						}
-						x.Kept, fastest, best, rec.After = true, now, next, got.speed
+						x.Kept, fastest, best, rec.After, bestLabel = true, now, next, got.speed, s.label
 						e.mu.Lock()
 						winner = len(t.trials)
 						e.mu.Unlock()
@@ -267,35 +301,65 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record
 			add(x)
 		}
 	}
-	// Another program may have slowed the first measurement, which would make any
-	// change look good. So the start is measured again before a change is kept.
+	// A trial can look faster by luck, or because another program slowed the
+	// first measurement. So the start and the best change are measured again,
+	// taking turns, and the change is kept only if it is clearly faster.
 	if start := rec.Best; best != start {
-		say("Measuring the starting settings again", planned+1)
-		again, err := e.try(ctx, m, start, &size, base.passed, false)
-		if ctx.Err() != nil {
-			return rec, context.Canceled
-		}
-		if err == nil {
-			x := Trial{Label: "Starting settings again", Speed: again.speed, Uses: start}
-			now := seconds(goal, again.speed)
-			if now < seconds(goal, rec.Before) {
-				rec.Before = again.speed
-			}
-			if now/fastest < worthwhile {
-				best, rec.After, x.Kept = start, again.speed, true
-				x.Note = "The first measurement was slow for another reason, so nothing was changed"
-			}
-			e.mu.Lock()
-			for i := range t.trials {
-				if i > 0 && t.trials[i].Speed.Write > 0 {
-					t.trials[i].Gain = seconds(goal, rec.Before)/seconds(goal, t.trials[i].Speed) - 1
+		say("Measuring the starting settings and the best change in turns", planned+1)
+		var before, after []llama.Speed
+		for range confirmRounds {
+			for _, x := range []struct {
+				uses llama.Recipe
+				to   *[]llama.Speed
+			}{{start, &before}, {best, &after}} {
+				got, err := e.try(ctx, m, x.uses, &size, 1, base.passed, false)
+				if ctx.Err() != nil {
+					return rec, context.Canceled
 				}
-				t.trials[i].Kept = t.trials[i].Kept && !x.Kept
+				if err == nil {
+					*x.to = append(*x.to, got.speed)
+				}
 			}
-			e.mu.Unlock()
-			x.Gain = seconds(goal, rec.Before)/now - 1
-			add(x)
 		}
+		gain, spread := 0.0, max(spreadOf(goal, before), spreadOf(goal, after))
+		if len(before) > 0 {
+			rec.Before = median(goal, before)
+		}
+		if len(before) == confirmRounds && len(after) == confirmRounds {
+			gain = seconds(goal, rec.Before)/seconds(goal, median(goal, after)) - 1
+		}
+		keep := gain >= worthwhile-1 && gain > 2*spread
+		rec.Spread = spread
+		again := Trial{Label: "Starting settings, measured in turns", Speed: rec.Before, Uses: start, Kept: !keep}
+		winner := Trial{Label: bestLabel + ", measured in turns", Speed: median(goal, after), Uses: best, Kept: keep, Gain: gain}
+		switch {
+		case keep:
+			rec.After = winner.Speed
+			rec.Confidence = fmt.Sprintf("Measured %d times each, in turns with the starting settings: %.0f%% faster, while the rounds differed by at most %.0f%%", confirmRounds, gain*100, spread*100)
+		case gain >= worthwhile-1:
+			again.Note = "The rounds differed too much to be sure of the gain, so nothing was changed"
+			rec.Confidence = fmt.Sprintf("When measured in turns, the best change was %.0f%% faster, but the rounds differed by up to %.0f%%, so nothing was changed", gain*100, spread*100)
+		default:
+			again.Note = "Measured in turns, the change was not clearly faster, so nothing was changed"
+			rec.Confidence = "When measured in turns, no change was at least 3% faster, so nothing was changed"
+		}
+		if !keep {
+			best, rec.After = start, rec.Before
+		}
+		e.mu.Lock()
+		for i := range t.trials {
+			if i > 0 && t.trials[i].Speed.Write > 0 {
+				t.trials[i].Gain = seconds(goal, rec.Before)/seconds(goal, t.trials[i].Speed) - 1
+			}
+			t.trials[i].Kept = t.trials[i].Kept && keep
+		}
+		e.mu.Unlock()
+		add(again)
+		if len(after) > 0 {
+			add(winner)
+		}
+	} else {
+		rec.Confidence = "No change was at least 3% faster"
 	}
 	e.mu.Lock()
 	rec.Trials = append([]Trial{}, t.trials...)
@@ -360,6 +424,9 @@ func (e *Engine) ggufSteps(m library.Model, best llama.Recipe, cards, cores, thr
 	return groups
 }
 
+// leastWritten is how many tokens a round writes at least on a graphics card.
+const leastWritten = 512
+
 // work is how much to measure with. It is set from the first look, so that a
 // trial takes seconds on a fast card and does not take an hour on a slow processor.
 type work struct{ read, write int }
@@ -372,9 +439,9 @@ type result struct {
 
 var errWrong = errors.New("the answers got worse")
 
-// try starts the model once, measures it, and can check its answers.
-// With size nil it only checks.
-func (e *Engine) try(ctx context.Context, m library.Model, rec llama.Recipe, size *work, mustPass int, check bool) (result, error) {
+// try starts the model once, measures it in rounds, and can check its
+// answers. Its speed is the median of the rounds. With size nil it only checks.
+func (e *Engine) try(ctx context.Context, m library.Model, rec llama.Recipe, size *work, rounds, mustPass int, check bool) (result, error) {
 	var out result
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
@@ -392,16 +459,26 @@ func (e *Engine) try(ctx context.Context, m library.Model, rec llama.Recipe, siz
 			}
 			size.read = min(max(int(first.Speed.Read*4), 100), 2500)
 			size.write = min(max(int(first.Speed.Write*4), 16), 192)
+			onCard := 0
+			for _, n := range out.cards {
+				onCard += n
+			}
+			if onCard > 0 { // short answers on a card vary too much to compare
+				size.write = max(size.write, leastWritten)
+			}
 		}
-		for round := range 2 {
-			got, err := e.measure(ctx, p, rec, *size, round)
+		e.mu.Lock()
+		goal := e.state.Settings.Goal
+		e.mu.Unlock()
+		var got []llama.Speed
+		for round := range rounds {
+			s, err := e.measure(ctx, p, rec, *size, round)
 			if err != nil {
 				return out, err
 			}
-			if out.speed.Write == 0 || seconds("balanced", got) < seconds("balanced", out.speed) {
-				out.speed = got
-			}
+			got = append(got, s)
 		}
+		out.speed = median(goal, got)
 	}
 	if check {
 		for _, c := range checks {

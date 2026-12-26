@@ -5,6 +5,7 @@ package saya
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -164,4 +165,35 @@ func TestAutoTuningDoesNotChurn(t *testing.T) {
 	}
 	e.CancelTuning()
 	waitTuned(e)
+}
+
+// When no setting changes the speed and only the measurement varies, tuning
+// keeps the starting settings.
+func TestTuningDoesNotKeepNoise(t *testing.T) {
+	kept, runs := 0, 5
+	for i := range runs {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			e := newEngine(t, rx7900xtx)
+			useKnobs(t, knobs{Noise: 0.04})
+			give(t, e, qwenPack)
+			if err := e.Tune(packID, false); err != nil {
+				t.Fatal(err)
+			}
+			waitTuned(e)
+			m, _, _ := e.model(packID)
+			e.mu.Lock()
+			rec, ok := e.state.Tuned[e.tuneKeyLocked(m)]
+			e.mu.Unlock()
+			if !ok || rec.Confidence == "" {
+				t.Fatalf("tuning did not finish: %+v", rec)
+			}
+			if rec.Best != e.plain(m) {
+				kept++
+				t.Logf("kept %+v: %s", rec.Best, rec.Confidence)
+			}
+		})
+	}
+	if kept > 0 {
+		t.Errorf("in %d of %d runs tuning kept a setting that changes nothing", kept, runs)
+	}
 }
