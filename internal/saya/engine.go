@@ -30,9 +30,10 @@ type running struct {
 	stop     func()
 	done     <-chan struct{}
 
-	state    string // "loading", "ready", "leaving"
+	state    string // "loading", "ready", "leaving", "gone"
 	ready    chan struct{}
-	gone     chan struct{}
+	gone     chan struct{} // closed to wake waiting requests, then made anew
+	unloaded chan struct{} // closed once, when the model really goes
 	err      error
 	cards    map[string]int // MiB on each card, by the name llama.cpp gives it
 	host     int            // MiB in system memory
@@ -92,6 +93,10 @@ type Engine struct {
 	packFault  string   // why Basalt or Caldera failed here although it should fit
 	fair       *fair
 	last       time.Time // of the last request
+	asked      time.Time // of the last request from a module
+	tuneMisses int       // automatic tunings in a row that gave way to a request
+	wants      int       // callers waiting for the room; tuning pauses for them
+	grew       time.Time // when grow last looked
 	scanning   sync.Mutex
 	door       *door // the window's and the control file's secrets
 }
@@ -109,7 +114,7 @@ func New(home Home, source machine.Source) (*Engine, error) {
 	}
 	e := &Engine{Home: home, Runtime: llama.Runtime{Dir: home.Engines()}, source: source, state: st, room: make(chan struct{}, 1),
 		running: map[string]*running{}, bases: map[int]int{}, links: map[string]*link{}, jobs: map[string]*Job{},
-		strataBase: strata.New(), fair: &fair{used: map[string]float64{}}, last: time.Now(), door: newDoor()}
+		strataBase: strata.New(), fair: &fair{}, last: time.Now(), door: newDoor()}
 	e.Packs = basalt.Runtime{Dir: home.Engines(), Libraries: e.Runtime.Folder("cuda13")}
 	e.ctx, e.quit = context.WithCancel(context.Background())
 	e.look()
@@ -361,13 +366,19 @@ func (e *Engine) Pick(name, preferred string) (string, error) {
 // --- handing out memory
 
 // takeRoom waits for the right to move memory around. Tuning that Saya started
-// by itself gives way at once.
+// by itself gives way at once, tuning that the user started between two trials.
 func (e *Engine) takeRoom(ctx context.Context) error {
 	e.mu.Lock()
 	if e.tuning != nil && e.tuning.auto {
 		e.tuning.cancel()
 	}
+	e.wants++
 	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.wants--
+		e.mu.Unlock()
+	}()
 	select {
 	case e.room <- struct{}{}:
 		return nil
@@ -497,6 +508,9 @@ func (e *Engine) owedLocked(card int) int {
 	if promised == 0 {
 		return 0
 	}
+	if card < 0 || card >= len(e.devices) {
+		return promised // a card that is not seen now gives nothing back
+	}
 	d := e.devices[card]
 	taken := max(0, d.Total-d.Free-e.oursLocked(card)-e.bases[card])
 	return max(0, promised-taken)
@@ -565,20 +579,23 @@ func (e *Engine) evict(ctx context.Context, r *running, why string) error {
 		select {
 		case <-ctx.Done():
 			e.mu.Lock()
-			r.state = "ready"
-			close(r.gone)
-			r.gone = make(chan struct{})
-			e.mu.Unlock()
+			defer e.mu.Unlock()
+			select {
+			case <-r.done: // its program ended while it waited
+				e.forgetLocked(r)
+				e.noteLocked("problem", "%s stopped unexpectedly. It is loaded again when it is next needed.", r.name)
+			default:
+				r.state = "ready"
+				close(r.gone)
+				r.gone = make(chan struct{})
+			}
 			return ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
 	r.stop()
 	e.mu.Lock()
-	if e.running[r.id] == r {
-		delete(e.running, r.id)
-	}
-	close(r.gone)
+	e.forgetLocked(r)
 	if why != "" {
 		e.noteLocked("note", "%s was unloaded %s.", r.name, why)
 	}
@@ -639,7 +656,7 @@ func (e *Engine) hold(ctx context.Context, id string) (*running, error) {
 				e.mu.Unlock()
 				return nil, fmt.Errorf("there is no model %q", id)
 			}
-			r = &running{id: id, name: m.Name, server: server, state: "loading", ready: make(chan struct{}), gone: make(chan struct{}), used: time.Now()}
+			r = &running{id: id, name: m.Name, server: server, state: "loading", ready: make(chan struct{}), gone: make(chan struct{}), unloaded: make(chan struct{}), used: time.Now()}
 			e.running[id] = r
 			go e.start(r, m)
 		}
@@ -712,19 +729,34 @@ func (e *Engine) start(r *running, m library.Model) {
 func (e *Engine) watch(r *running) {
 	select {
 	case <-r.done:
-	case <-r.gone:
-		return
+		e.ended(r)
+	case <-r.unloaded:
 	case <-e.ctx.Done():
-		return
 	}
+}
+
+// ended forgets a ready model whose program has ended by itself, so that the
+// next request loads it again. A model being unloaded is left to evict.
+func (e *Engine) ended(r *running) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if r.state == "ready" && e.running[r.id] == r {
-		r.state = "leaving"
-		delete(e.running, r.id)
-		close(r.gone)
+		e.forgetLocked(r)
 		e.noteLocked("problem", "%s stopped unexpectedly. It is loaded again when it is next needed.", r.name)
 	}
+}
+
+// forgetLocked takes a model off the list and wakes everyone waiting for it.
+func (e *Engine) forgetLocked(r *running) {
+	if e.running[r.id] == r {
+		delete(e.running, r.id)
+	}
+	if r.state == "gone" {
+		return
+	}
+	r.state = "gone"
+	close(r.gone)
+	close(r.unloaded)
 }
 
 func (e *Engine) startModel(r *running, m library.Model) error {
@@ -870,7 +902,7 @@ func (e *Engine) launch(ctx context.Context, m library.Model, recipe llama.Recip
 		other := e.idleLocked(m.ID, -1, false)
 		if left >= need || other == nil {
 			if r != nil {
-				r.squeezed = left < need && len(e.devices) > 0 && (len(e.leases) > 0 || len(e.running) > 1)
+				r.squeezed = left < need && len(e.devices) > 0 && e.cardsHoldLocked(need)
 			}
 			e.mu.Unlock()
 			break
@@ -900,19 +932,31 @@ func (e *Engine) run(ctx context.Context, m library.Model, recipe llama.Recipe, 
 		e.look()
 		e.mu.Lock()
 		defer e.mu.Unlock()
+		if card >= len(e.computer.Cards) {
+			return 0, int(e.computer.Memory.Available >> 20)
+		}
 		return int(e.computer.Cards[card].Free >> 20), int(e.computer.Memory.Available >> 20)
 	}
 	c := e.choice()
 	if c.Engine != recipe.Build {
 		return nil, fmt.Errorf("%s does not fit this computer", engineName(recipe.Build))
 	}
-	e.mu.Lock()
-	gpu, place := e.computer.Cards[c.Card].Index, e.cardPlaceLocked(c.Card)
-	reserve, name := 0, "card"
-	if place >= 0 && place < len(e.devices) {
-		reserve, name = e.owedLocked(place), e.devices[place].ID
+	gpu, reserve, name, err := func() (int, int, string, error) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if c.Card < 0 || c.Card >= len(e.computer.Cards) {
+			return 0, 0, "", errors.New("the graphics card is not seen any more")
+		}
+		gpu, place := e.computer.Cards[c.Card].Index, e.cardPlaceLocked(c.Card)
+		reserve, name := 0, "card"
+		if place >= 0 && place < len(e.devices) {
+			reserve, name = e.owedLocked(place), e.devices[place].ID
+		}
+		return gpu, reserve, name, nil
+	}()
+	if err != nil {
+		return nil, err
 	}
-	e.mu.Unlock()
 	cardBefore, ramBefore := free(c.Card)
 	p, err := e.Packs.Start(ctx, m, recipe, max(gpu, 0), reserve, log)
 	if err != nil {
@@ -1031,28 +1075,18 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 			return nil, err
 		}
 	}
-	card := -1
-	e.mu.Lock()
-	if vram > 0 {
-		for i, d := range e.devices {
-			if d.Total-cardSpare >= vram && (card < 0 || d.Free-e.owedLocked(i) > e.devices[card].Free-e.owedLocked(card)) {
-				card = i
-			}
-		}
-	}
-	total := int(e.computer.Memory.Usable() >> 20)
-	e.mu.Unlock()
+	card, total := e.pickCard(vram)
 	switch {
-	case vram > 0 && card < 0:
+	case vram > 0 && card == nil:
 		return nil, fmt.Errorf("no graphics card here has %d MiB of memory to give", vram)
 	case ram > total-min(systemSpare, total/4):
 		return nil, fmt.Errorf("this computer does not have %d MiB of system memory to give", ram)
 	}
+	e.mu.Lock()
+	keep := e.state.Settings.KeepRunning // read now: the deferred function must not wait for e.mu
+	e.mu.Unlock()
 	var moved []string
 	defer func() { // bring back what had to go, now smaller
-		e.mu.Lock()
-		keep := e.state.Settings.KeepRunning
-		e.mu.Unlock()
 		if keep && len(moved) > 0 {
 			go e.Load(moved[len(moved)-1])
 		}
@@ -1063,35 +1097,33 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 				return nil, err
 			}
 		}
-		e.mu.Lock()
-		cardOK := vram == 0 || e.devices[card].Free-e.owedLocked(card)-cardSpare >= vram
-		ramOK := ram == 0 || e.ramLeftLocked() >= ram
-		if cardOK && ramOK {
-			l := &lease{ID: newID(), Module: module, Card: card, VRAM: vram, RAM: ram}
-			if ttl > 0 {
-				l.Until = time.Now().Add(ttl)
-			}
-			if vram > 0 && !slices.ContainsFunc(e.leases, func(x *lease) bool { return x.Card == card }) {
-				e.bases[card] = max(0, e.devices[card].Total-e.devices[card].Free-e.oursLocked(card))
-			}
-			e.leases = append(e.leases, l)
-			e.noteLocked("ok", "%s now has %s.", e.whoLocked(module), describe(vram, ram))
-			e.mu.Unlock()
-			return l, nil
+		l, r, err := e.leaseOnce(module, card, vram, ram, ttl)
+		if l != nil || err != nil {
+			return l, err
 		}
-		where := -1
-		if !cardOK {
-			where = card
-		}
-		r := e.idleLocked("", where, true)
-		e.mu.Unlock()
 		if r == nil {
 			return nil, fmt.Errorf("there is not enough free memory: other programs or modules are using it")
 		}
+		before, freed := e.freeOn(card, r)
 		if err := e.evict(ctx, r, "to make room for "+e.who(module)); err != nil {
 			return nil, fmt.Errorf("%s is still busy; try again when it is done", r.name)
 		}
 		moved = append(moved, r.id)
+		// The card may report the freed memory a moment late. Wait for it, so
+		// that a second model is not unloaded for nothing.
+		for end := time.Now().Add(2 * time.Second); freed > 0 && time.Now().Before(end); {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(200 * time.Millisecond):
+			}
+			if e.refreshDevices(ctx) != nil {
+				break
+			}
+			if now, _ := e.freeOn(card, nil); now >= before+freed*9/10 {
+				break
+			}
+		}
 	}
 }
 
@@ -1123,6 +1155,86 @@ func (e *Engine) mayLease(module string, vram, ram int) error {
 		return fmt.Errorf("%s may use %s, as set on its tab. Ask for less, or allow more there", m.Name, limit)
 	}
 	return nil
+}
+
+// freeOn is the free memory on a card, and what a model takes on it.
+func (e *Engine) freeOn(d *llama.Device, r *running) (free, takes int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	card := e.findCardLocked(d)
+	if card < 0 {
+		return 0, 0
+	}
+	if r != nil {
+		for name, mib := range r.cards {
+			if e.placeLocked(name) == card {
+				takes += mib
+			}
+		}
+	}
+	return e.devices[card].Free, takes
+}
+
+// pickCard chooses the card with the most memory to give, and says how much
+// system memory there is in MiB.
+func (e *Engine) pickCard(vram int) (*llama.Device, int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	card := -1
+	if vram > 0 {
+		for i, d := range e.devices {
+			if d.Total-cardSpare >= vram && (card < 0 || d.Free-e.owedLocked(i) > e.devices[card].Free-e.owedLocked(card)) {
+				card = i
+			}
+		}
+	}
+	total := int(e.computer.Memory.Usable() >> 20)
+	if card < 0 {
+		return nil, total
+	}
+	d := e.devices[card]
+	return &d, total
+}
+
+// findCardLocked is the position of a card in the list as it is now. The list
+// can come back shorter or in another order, after a driver problem for example.
+func (e *Engine) findCardLocked(d *llama.Device) int {
+	if d == nil {
+		return -1
+	}
+	return slices.IndexFunc(e.devices, func(x llama.Device) bool { return x.ID == d.ID && x.Name == d.Name && x.Total == d.Total })
+}
+
+// leaseOnce makes the promise when there is room. Otherwise it names the model
+// to unload, or nil when there is none.
+func (e *Engine) leaseOnce(module string, device *llama.Device, vram, ram int, ttl time.Duration) (*lease, *running, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	card := -1
+	if vram > 0 {
+		if card = e.findCardLocked(device); card < 0 {
+			return nil, nil, fmt.Errorf("the graphics card %s is not seen any more; try again in a moment", device.Name)
+		}
+	}
+	cardOK := vram == 0 || e.devices[card].Free-e.owedLocked(card)-cardSpare >= vram
+	ramOK := ram == 0 || e.ramLeftLocked() >= ram
+	if cardOK && ramOK {
+		l := &lease{ID: newID(), Module: module, Card: card, VRAM: vram, RAM: ram}
+		if ttl > 0 {
+			l.Until = time.Now().Add(ttl)
+		}
+		if vram > 0 && !slices.ContainsFunc(e.leases, func(x *lease) bool { return x.Card == card }) {
+			e.bases[card] = max(0, e.devices[card].Total-e.devices[card].Free-e.oursLocked(card))
+		}
+		e.leases = append(e.leases, l)
+		e.noteLocked("ok", "%s now has %s.", e.whoLocked(module), describe(vram, ram))
+		return l, nil, nil
+	}
+	where := -1
+	if !cardOK {
+		where = card
+	}
+	return nil, e.idleLocked("", where, true), nil
 }
 
 func describe(vram, ram int) string {
@@ -1171,7 +1283,8 @@ func (e *Engine) RenewLease(id, module string, ttl time.Duration) error {
 
 var errNoLease = errors.New("This promise does not exist any more.")
 
-// grow reloads idle models that had to make do with little memory.
+// grow reloads an idle model that had to make do with little memory, once it
+// would get all it can use, and no module is promised memory on its cards.
 func (e *Engine) grow() {
 	select { // the program that had the memory may need a moment to let go of it
 	case <-time.After(2 * time.Second):
@@ -1182,13 +1295,18 @@ func (e *Engine) grow() {
 		return
 	}
 	var again string
-	e.mu.Lock()
 	var r *running
-	for _, x := range e.running {
-		if x.squeezed && x.busy == 0 && x.state == "ready" && len(e.leases) == 0 {
-			r = x
+	if e.refreshDevices(e.ctx) == nil {
+		e.mu.Lock()
+		for _, x := range e.running {
+			if x.squeezed && x.busy == 0 && x.state == "ready" && e.roomToGrowLocked(x) {
+				r = x
+			}
 		}
+		e.mu.Unlock()
 	}
+	e.mu.Lock()
+	e.grew = time.Now()
 	e.mu.Unlock()
 	if r != nil && e.evict(e.ctx, r, "so it can use the memory that became free") == nil {
 		again = r.id
@@ -1197,6 +1315,35 @@ func (e *Engine) grow() {
 	if again != "" {
 		e.Load(again)
 	}
+}
+
+// cardsHoldLocked says whether the cards together could hold a model that
+// needs this much, were they empty.
+func (e *Engine) cardsHoldLocked(need int) bool {
+	total := -cardSpare
+	for _, d := range e.devices {
+		total += d.Total
+	}
+	return total >= need
+}
+
+// roomToGrowLocked says whether a squeezed model would now get all the memory
+// it can use, with no module promised memory on the cards it is on.
+func (e *Engine) roomToGrowLocked(r *running) bool {
+	mine := 0
+	for name, mib := range r.cards {
+		card := e.placeLocked(name)
+		if mib > 0 && slices.ContainsFunc(e.leases, func(l *lease) bool { return l.Card == card }) {
+			return false
+		}
+		mine += mib
+	}
+	left := -cardSpare
+	for i, d := range e.devices {
+		left += d.Free - e.owedLocked(i)
+	}
+	need := int(r.model.Info.Weights()>>20)*11/10 + 1024
+	return len(e.devices) > 0 && left+mine >= need
 }
 
 func (e *Engine) who(module string) string {
@@ -1213,6 +1360,13 @@ func (e *Engine) whoLocked(module string) string {
 	}
 	return "You"
 }
+
+// autoTuneQuiet is how long nobody must have asked anything before tuning
+// starts by itself, after 0, 1, 2 and 3 or more tunings that gave way.
+var autoTuneQuiet = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour}
+
+// moduleQuiet is how long after a module's last request Saya does not tune by itself.
+const moduleQuiet = 5 * time.Minute
 
 // housekeeping runs every few seconds.
 func (e *Engine) housekeeping() {
@@ -1231,14 +1385,19 @@ func (e *Engine) housekeeping() {
 			sleepy = r.id
 		}
 	}
+	grow := false
+	for _, r := range e.running {
+		grow = grow || (r.squeezed && r.busy == 0 && r.state == "ready" && now.Sub(e.grew) > 10*time.Minute)
+	}
 	tune := ""
-	if s.AutoTune && e.tuning == nil && len(e.leases) == 0 && now.Sub(e.last) > time.Minute && len(e.jobs) == 0 {
+	quiet := autoTuneQuiet[min(e.tuneMisses, len(autoTuneQuiet)-1)]
+	if s.AutoTune && e.tuning == nil && len(e.leases) == 0 && now.Sub(e.last) > quiet && now.Sub(e.asked) > moduleQuiet && len(e.jobs) == 0 {
 		for _, r := range e.running {
 			if r.server != nil || r.state != "ready" || r.busy > 0 || r.squeezed {
 				continue
 			}
 			if m := r.model; !m.Info.Embedding && m.Runner == "" && m.ID == r.id {
-				if _, done := e.state.Tuned[e.tuneKeyLocked(m)]; !done {
+				if e.tuneDueLocked(m, now) {
 					tune = r.id
 				}
 			}
@@ -1247,6 +1406,12 @@ func (e *Engine) housekeeping() {
 	e.mu.Unlock()
 	for _, id := range over {
 		e.EndLease(id, "")
+	}
+	if grow && len(over) == 0 { // ending a lease grows models already
+		e.mu.Lock()
+		e.grew = now
+		e.mu.Unlock()
+		go e.grow()
 	}
 	if tune != "" {
 		e.Tune(tune, true)

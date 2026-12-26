@@ -387,7 +387,7 @@ func TestConnectStartsAModule(t *testing.T) {
 }
 
 func TestTurnsAreFair(t *testing.T) {
-	g := newGate(&fair{used: map[string]float64{}}, 1)
+	g := newGate(&fair{}, 1)
 	ctx := context.Background()
 	if err := g.enter(ctx, "first"); err != nil {
 		t.Fatal(err)

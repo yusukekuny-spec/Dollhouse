@@ -467,6 +467,9 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 	l.Requests++
 	l.Active++
 	e.last = time.Now()
+	if who != "" {
+		e.asked = e.last
+	}
 	e.mu.Unlock()
 	defer func() {
 		e.mu.Lock()
@@ -474,6 +477,11 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 		l.Seen = time.Now()
 		e.mu.Unlock()
 	}()
+	if why := e.turnAway(); why != "" {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		fail(w, http.StatusServiceUnavailable, why)
+		return
+	}
 	run, err := e.hold(r.Context(), id)
 	if err != nil {
 		if r.Context().Err() == nil {
@@ -512,6 +520,11 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 	}
 	resp, err := straight.RoundTrip(req)
 	if err != nil {
+		select {
+		case <-run.done: // its program has ended: the next request loads it again
+			e.ended(run)
+		default:
+		}
 		if r.Context().Err() == nil {
 			fail(w, http.StatusBadGateway, "The model stopped while answering. Try again; it is loaded again if needed.")
 		}
