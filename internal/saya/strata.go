@@ -57,23 +57,21 @@ func (e *Engine) strataFits() (adapter.Config, error) {
 	if err != nil {
 		return adapter.Config{}, err
 	}
-	return e.strata().Configure(e.computer, []machine.Card{card}, adapter.Settings{Goal: e.state.Settings.Goal, Context: e.contextLocked()})
+	// As many users as the start will have, because each has a conversation memory of their own.
+	_, users := goalSize(e.state.Settings.Goal, card.Memory>>20 >= 7000)
+	return e.strata().Configure(e.computer, []machine.Card{card}, adapter.Settings{Goal: e.state.Settings.Goal, Context: e.contextLocked(), Users: users})
 }
 
-// strataOfferLocked judges Strata by its own rule: when the system memory is
-// too small, it reads part of the model from the drive for every word.
+// strataOfferLocked judges Strata by its own numbers. When the memory is too
+// small, Strata would read part of the model from the drive for every word, so
+// it is not offered and llama.cpp gets its own version of the model instead.
 func (e *Engine) strataOfferLocked() (Offer, bool) {
 	cfg, err := e.strataFits()
-	if err != nil {
+	if err != nil || cfg.Drive {
 		return Offer{}, false
 	}
 	a := library.Advice{Variant: "Strata " + cfg.Model, Fit: library.Good, Download: cfg.Download, Why: "Caldera cannot run this model on your card, and Strata can."}
-	have := machine.GiB(e.computer.Memory.Usable())
-	switch {
-	case cfg.RAM > have:
-		a.Fit = library.Slow
-		a.Why = fmt.Sprintf("It needs about %.0f GB of system memory and this computer has %.0f GB. The drive has to help out, so replies come slowly.", cfg.RAM, have)
-	case cfg.RAM+2 > have: // Strata's own margin
+	if have := machine.GiB(e.computer.Memory.Usable()); cfg.RAM+2 > have { // Strata's own margin
 		a.Why += fmt.Sprintf(" It needs about %.0f of the %.0f GB of system memory, so close other large programs while you use it.", cfg.RAM, have)
 	}
 	return Offer{"strata", a}, true
@@ -88,7 +86,7 @@ func (e *Engine) strataModel() (library.Model, bool) {
 		return library.Model{}, false
 	}
 	return library.Model{ID: strataID, Name: "Qwen4 35B A3B " + cfg.Model, Path: e.strataPaths().Models, Runner: "strata", Family: strataFamily,
-		Info: gguf.Info{Arch: "qwen4exp", Size: cfg.Download, ContextMax: 262144, Experts: 1}}, true
+		Info: gguf.Info{Arch: "qwen4exp", Size: cfg.Download, ContextMax: 524288, Experts: 1}}, true
 }
 
 // getStrata installs Strata and lets it get the model by starting it once.

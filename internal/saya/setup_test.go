@@ -12,9 +12,12 @@ import (
 	"strings"
 	"testing"
 
+	"dollhouse/engine/internal/adapter"
 	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
+	"dollhouse/engine/internal/machine"
+	mt "dollhouse/engine/internal/machine/machinetest"
 )
 
 func entry(t *testing.T, id string) library.Entry {
@@ -256,5 +259,37 @@ func TestSetupWithCalderaReadyDoesNotNeedLlama(t *testing.T) {
 	os.Remove(filepath.Join(e.Home.Engines(), llama.Version, "vulkan", "llama-server")) // the first llama.cpp download had failed
 	if err := e.Setup(t.TempDir()); err != nil {                                        // the folder stands in for a failing download
 		t.Errorf("Caldera is ready, yet setup fails: %v", err)
+	}
+}
+
+// Strata is only offered where its files fit in the card and the system memory
+// together, word table included; otherwise llama.cpp is.
+func TestStrataNeedsTheMemoryForItsFiles(t *testing.T) {
+	for name, c := range map[string]mt.Computer{
+		"6900 XT, 16 GB RAM": {RAMGiB: 16, DiskGB: 900, AMD: []mt.AMD{{Device: "73bf", GFX: 100300, MiB: 16368}}},
+		"6600, 32 GB RAM":    {RAMGiB: 32, DiskGB: 900, AMD: []mt.AMD{{Device: "73ff", GFX: 100302, MiB: 8176}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEngine(t, c)
+			e.mu.Lock()
+			cfg, err := e.strataFits()
+			e.mu.Unlock()
+			if o := offer(e, entry(t, "qwen4-35b")); o.Engine == "strata" {
+				t.Errorf("Strata %s is picked with %v warnings %q", cfg.Model, err, cfg.Warnings)
+			}
+		})
+	}
+}
+
+// More users need more memory, as Strata counts it.
+func TestStrataCountsEveryUser(t *testing.T) {
+	e := newEngine(t, mt.Computer{RAMGiB: 128, DiskGB: 900, AMD: []mt.AMD{{Device: "73bf", GFX: 100300, MiB: 16368}}})
+	e.mu.Lock()
+	m, card := e.computer, e.computer.Cards[0]
+	e.mu.Unlock()
+	one, _ := e.strata().Configure(m, []machine.Card{card}, adapter.Settings{Context: 65536, Users: 1})
+	eight, _ := e.strata().Configure(m, []machine.Card{card}, adapter.Settings{Context: 65536, Users: 8})
+	if d := eight.RAM - one.RAM; d < 5 || d > 6.5 {
+		t.Errorf("seven more users need %.1f GiB more", d)
 	}
 }

@@ -153,21 +153,36 @@ var (
 )
 
 const (
-	bytesPerToken = 11_840 // conversation memory, 8-bit, and its index
-	workGiB       = 1.5    // the engine's working space on the card
-	systemGiB     = 6.0    // left for Linux
-	sharedGiB     = 8.0    // left for Linux when card and system share memory
+	bytesPerToken = 11_840     // conversation memory, 8-bit, and its index, for each user
+	perUser       = 62_914_560 // the model's running state for each user
+	workGiB       = 1.5        // the engine's working space on the card
+	systemGiB     = 6.0        // left for Linux
+	sharedGiB     = 8.0        // left for Linux when card and system share memory
+	tableSpareGiB = 4.0        // Strata's own margin when it chooses a word table
 	mostUsers     = 8
 	leastContext  = 8192
 	mostContext   = 524288
 )
 
-func (b build) cardGiB(context int) float64 {
-	return float64(b.bytes+b.grows)/gib + float64(context)*bytesPerToken/gib + workGiB
+// cardGiB is what the model takes on the card when it fits there. Every user
+// has a conversation memory of their own.
+func (b build) cardGiB(context, users int) float64 {
+	return float64(b.bytes+b.grows)/gib + float64(max(users, 1))*(float64(context)*bytesPerToken+perUser)/gib + workGiB
 }
 
-func (b build) ramGiB(context int, card float64) float64 {
-	return max(0, b.cardGiB(context)-card) + b.engineRAM + systemGiB
+// ramGiB is the system memory it needs beside a card that does not share it:
+// what does not fit on the card, the engine itself, Linux, and the word table.
+func (b build) ramGiB(context, users int, card float64, table uint64) float64 {
+	return max(0, b.cardGiB(context, users)-card) + b.engineRAM + systemGiB + float64(table)/gib
+}
+
+// tableFor is the word table Strata chooses, by its own rule: the large one
+// when the system memory holds it with room to spare.
+func (b build) tableFor(context, users int, card, ram float64) uint64 {
+	if b.small > 0 && ram < max(0, b.cardGiB(context, users)-card)+systemGiB+float64(b.table)/gib+tableSpareGiB {
+		return b.small
+	}
+	return b.table
 }
 
 func (e *Engine) Configure(m machine.Machine, cards []machine.Card, s adapter.Settings) (adapter.Config, error) {
@@ -210,17 +225,15 @@ func (e *Engine) Configure(m machine.Machine, cards []machine.Card, s adapter.Se
 		c.Cards = append(c.Cards, k.Index)
 	}
 	ram := machine.GiB(m.Memory.Usable())
-	b, err := pick(s.Model, len(cards), shared, card, ram, c.Context)
+	b, err := pick(s.Model, len(cards), shared, card, ram, c.Context, c.Users)
 	if err != nil {
 		return c, err
 	}
 	c.Model, c.Title = b.name, "Qwen 4 35B, "+b.name
 	table := b.table
-	if b.small > 0 && !shared && ram < b.ramGiB(c.Context, card)-b.engineRAM+float64(b.table)/gib+4 { // Strata's own rule
-		table = b.small
-	}
 	if !shared {
-		c.RAM = b.ramGiB(c.Context, card)
+		table = b.tableFor(c.Context, c.Users, card, ram)
+		c.RAM = b.ramGiB(c.Context, c.Users, card, table)
 	}
 	c.Download = b.bytes + table + b.extra
 	c.Disk = c.Download + b.prepared + 10*gib // room for the engine's own files
@@ -233,16 +246,20 @@ func (e *Engine) Configure(m machine.Machine, cards []machine.Card, s adapter.Se
 	case card == 0:
 		warn("The card's memory is unknown, so the smallest model file was chosen.")
 	case shared:
-		if need := b.cardGiB(c.Context) + float64(b.table)/gib + sharedGiB; need > card {
+		if need := b.cardGiB(c.Context, c.Users) + float64(b.table)/gib + sharedGiB; need > card {
+			c.Drive = true
 			warn("The model needs about %.0f GiB and about %.0f GiB is shared here, so part of it will be read from the drive, which is slower.", need, card)
 		} else {
 			reason("%s fits in the %.0f GiB that the card and the system share.", b.name, card)
 		}
-	case b.cardGiB(c.Context) <= card:
+	case b.cardGiB(c.Context, c.Users) <= card && c.RAM <= ram:
 		reason("%s fits completely in the %.0f GiB of %s.", b.name, card, where)
 	default:
-		reason("%s has %.0f GiB, so part of %s stays in system memory.", where, card, b.name)
+		if b.cardGiB(c.Context, c.Users) > card {
+			reason("%s has %.0f GiB, so part of %s stays in system memory.", where, card, b.name)
+		}
 		if need := c.RAM; need > ram {
+			c.Drive = true
 			warn("That needs about %.0f GiB of system memory and there is %.0f GiB, so part of the model will be read from the drive, which is much slower.", need, ram)
 		}
 	}
@@ -255,7 +272,7 @@ func (e *Engine) Configure(m machine.Machine, cards []machine.Card, s adapter.Se
 	return c, nil
 }
 
-func pick(model string, cards int, shared bool, card, ram float64, context int) (build, error) {
+func pick(model string, cards int, shared bool, card, ram float64, context, users int) (build, error) {
 	if model != "" {
 		var names []string
 		for _, b := range append(slices.Clone(builds), split) {
@@ -272,10 +289,10 @@ func pick(model string, cards int, shared bool, card, ram float64, context int) 
 	best := builds[0]
 	for _, b := range builds[1:] {
 		if shared {
-			if b.cardGiB(context)+float64(b.table)/gib+sharedGiB <= card {
+			if b.cardGiB(context, users)+float64(b.table)/gib+sharedGiB <= card {
 				best = b
 			}
-		} else if card >= b.fromGiB && b.ramGiB(context, card) <= ram {
+		} else if card >= b.fromGiB && b.ramGiB(context, users, card, b.tableFor(context, users, card, ram)) <= ram {
 			best = b
 		}
 	}

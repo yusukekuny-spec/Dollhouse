@@ -1036,14 +1036,7 @@ func (e *Engine) plain(m library.Model) llama.Recipe {
 	defer e.mu.Unlock()
 	s := e.state.Settings
 	r := llama.Recipe{Build: build}
-	big := len(e.devices) > 0 && e.devices[0].Total >= 7000
-	type size struct{ context, slots int }
-	table := map[string]size{"balanced": {65536, 2}, "fast": {16384, 1}, "long": {262144, 1}, "many": {131072, 8}}
-	if !big {
-		table = map[string]size{"balanced": {8192, 1}, "fast": {4096, 1}, "long": {32768, 1}, "many": {16384, 4}}
-	}
-	t := table[s.Goal]
-	r.Context, r.Slots = t.context, t.slots
+	r.Context, r.Slots = goalSize(s.Goal, len(e.devices) > 0 && e.devices[0].Total >= 7000)
 	if s.Context > 0 {
 		r.Context = s.Context
 	}
@@ -1052,6 +1045,18 @@ func (e *Engine) plain(m library.Model) llama.Recipe {
 	}
 	r.Images = m.Images != "" && !slices.Contains(s.NoImages, m.ID)
 	return r
+}
+
+// goalSize is the conversation length and the number of users for a goal,
+// before anything was tuned. big is a card of 7 GB or more.
+func goalSize(goal string, big bool) (context, slots int) {
+	type size struct{ context, slots int }
+	table := map[string]size{"balanced": {65536, 2}, "fast": {16384, 1}, "long": {262144, 1}, "many": {131072, 8}}
+	if !big {
+		table = map[string]size{"balanced": {8192, 1}, "fast": {4096, 1}, "long": {32768, 1}, "many": {16384, 4}}
+	}
+	t := table[goal]
+	return t.context, t.slots
 }
 
 // tuneKey names a tuning result. It changes when the computer, the model file,
