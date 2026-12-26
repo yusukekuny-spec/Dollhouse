@@ -608,7 +608,7 @@ const acts = {
 };
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-act]");
-  if (!b || b.disabled) return;
+  if (!b || b.disabled || (document.body.classList.contains("gone") && b.dataset.act !== "skip")) return;
   if (b.tagName === "BUTTON") e.preventDefault();
   fail(null);
   try { await acts[b.dataset.act](b.dataset.id); } catch (x) { fail({ act: b.dataset.act, id: b.dataset.id, text: x.message }); }
@@ -648,6 +648,7 @@ document.addEventListener("submit", async (e) => {
   const kind = e.target.dataset.form;
   if (!kind) return;
   e.preventDefault();
+  if (document.body.classList.contains("gone")) return;
   fail(null);
   try { await forms[kind](e.target); } catch (x) { fail({ form: kind, id: e.target.dataset.id || "", text: x.message }); }
 });
@@ -664,5 +665,9 @@ function plainNames() {
     }
   }
 }
-live.onmessage = (e) => { S = JSON.parse(e.data); plainNames(); draw(); put("lost", ""); };
-live.onerror = () => put("lost", '<div class="lost">Saya does not answer. This page comes back by itself when Saya runs again.</div>');
+// While Saya does not answer, the page's controls rest, because none of them could work.
+live.onmessage = (e) => { S = JSON.parse(e.data); plainNames(); document.body.classList.remove("gone"); draw(); put("lost", ""); };
+live.onerror = () => {
+  document.body.classList.add("gone");
+  put("lost", '<div class="lost" role="alert">Saya does not answer. Open Saya from your applications menu to start it again. This page comes back by itself when Saya runs again.</div>');
+};

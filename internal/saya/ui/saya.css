@@ -176,3 +176,4 @@ pre.detail { font: 13px/1.45 ui-monospace, monospace; background: var(--well); p
 .skip:focus { top: 12px; }
 .saved { color: var(--good); font-weight: 550; }
 #s-saved { margin-top: 10px; }
+body.gone #page .b, body.gone #page input, body.gone #page select, body.gone #page textarea, body.gone #side .tab { opacity: .45; pointer-events: none; }
