@@ -30,6 +30,7 @@ const goals = {
 async function send(path, body, method = "POST") {
   const r = await fetch("/api/" + path, { method, headers: { "X-Saya": "1", "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
   const a = await r.json().catch(() => ({}));
+  if (r.status === 403) throw new Error("This window is no longer connected to Saya. Open Saya again from your applications menu.");
   if (!r.ok) throw new Error(a.error?.message || "Saya did not accept this.");
   return a;
 }
@@ -281,7 +282,7 @@ function fillSaya() {
   const say = wait ? `Starting ${esc(wait.name)}. This can take a minute.` : S.tuning ? `Making ${esc(S.tuning.name)} faster. ${S.tuning.auto ? "You can use it at any time." : "Requests wait until it is done."}` : ready.length ? `Ready. ${ready.map((m) => esc(m.name)).join(", ")} ${ready.length > 1 ? "are" : "is"} running.` : usable ? "Ready. A model starts by itself when it is needed." : "Get a model to begin.";
   put("say", say);
   put("headacts", `${view === "talk" ? "" : usable ? btn("view", "Chat", "talk", "go") : view === "models" ? "" : btn("view", "Get a model", "models", "go")}${btn("quit", "Quit Saya")}`);
-  put("busy", (S.jobs.length ? `<section class="sheet pad">${jobs()}</section>` : "") + missing() + tuning());
+  put("busy", (S.jobs.length ? `<section class="sheet pad">${jobs()}</section>` : "") + missing() + tuning() + unfit());
   if (view === "overview" || (view === "talk" && justSetUp)) put("keepnote", closingNote());
   if (view === "overview") {
     put("memory", memory());
@@ -302,6 +303,12 @@ function missing() {
   const b = S.builds.find((x) => x.main && x.id && !x.installed && !x.why);
   if ((!b && S.ready) || S.jobs.length) return "";
   return `<section class="sheet pad row"><div class="grow"><h3>${b ? esc(b.name) + " is not set up yet" : "The engine is not set up yet"}</h3><p class="soft">${b ? "It is the fastest engine for your card." : "Saya needs it to run models."}</p></div>${btn("engineonly", "Set up", "", "go")}</section>`;
+}
+// What did not work on this computer, with a way to try it again.
+function unfit() {
+  const list = S.unfit || [];
+  if (!list.length) return "";
+  return `<section class="sheet pad"><h3>Did not work on this computer</h3><p class="soft small">Saya uses something else instead. Try again after a driver or engine update.</p>${list.map((u) => `<div class="row"><div class="grow"><b>${esc(u.name)}</b>${u.engine ? ` <span class="soft small">on ${esc(engineLabel[u.engine] || u.engine)}</span>` : ""}<p class="small soft">${esc(u.reason)}${u.lasting ? "" : " Saya forgets this when it closes."}</p></div>${btn("unfitclear", "Try again", u.model)}</div>`).join("")}</section>`;
 }
 function tuning() {
   const t = S.tuning;
@@ -346,8 +353,8 @@ function modelRow(m, all) {
   let more = "";
   if (all && !m.error) {
     const r = m.tuned, tunes = m.kind !== "program" && m.kind !== "strata" && !m.info.embedding;
-    const facts = [m.engine ? `Runs on ${esc(m.engine)}.` : "", m.state === "ready" ? `Uses ${gb(m.on_cards)} on the card and ${gb(m.host)} of system memory.` : "", m.kind === "strata" ? "Strata picks its own settings." : tunes && !r ? "Saya finds its fastest settings when nothing else is running." : ""].filter(Boolean).join(" ");
-    more = `<div style="flex-basis:100%">${fold("more-" + m.id, "More", `<p class="soft" style="margin:8px 0 12px">${facts}</p><div class="acts">${tunes ? btn("tune", r ? "Tune again" : "Tune now", m.id, "", S.tuning ? "disabled" : "") : ""}${m.id !== S.settings.default ? btn("default", "Use this one first", m.id) : ""}</div>${r?.trials?.length ? `<p class="soft" style="margin-top:14px">Tuned for “${esc(goals[r.goal]?.[0])}” on ${new Date(r.at).toLocaleString()}. Before: ${words(r.before.write)}. After: ${words(r.after.write)}. ${esc(r.checks)}.</p>` + trials(r.trials) : ""}`)}</div>`;
+    const facts = [m.engine ? `Runs on ${esc(m.engine)}.` : "", m.state === "ready" ? `Uses ${gb(m.on_cards)} on the card and ${gb(m.host)} of system memory.` : "", m.kind === "strata" ? "Strata picks its own settings." : tunes && r?.failures >= 3 ? "Tuning did not work three times in a row, so Saya no longer tunes it by itself. Tune now tries again." : tunes && r?.failures ? `Tuning did not work ${r.failures === 1 ? "once" : r.failures + " times"}. Saya tries again in a day.` : tunes && !r ? "Saya finds its fastest settings when nothing else is running. Modules wait while it does." : ""].filter(Boolean).join(" ");
+    more = `<div style="flex-basis:100%">${fold("more-" + m.id, "More", `<p class="soft" style="margin:8px 0 12px">${facts}</p><div class="acts">${tunes ? btn("tune", r ? "Tune again" : "Tune now", m.id, "", S.tuning ? "disabled" : "") : ""}${m.id !== S.settings.default ? btn("default", "Use this one first", m.id) : ""}</div>${r?.trials?.length ? `<p class="soft" style="margin-top:14px">Tuned for “${esc(goals[r.goal]?.[0])}” on ${new Date(r.at).toLocaleString()}. Before: ${words(r.before.write)}. After: ${words(r.after.write)}. ${r.confidence ? esc(r.confidence) + ". " : ""}${esc(r.checks)}.</p>` + trials(r.trials) : ""}`)}</div>`;
   }
   return `<div class="row"><div class="grow"><div class="name"><h3 class="path">${esc(m.name)}</h3>${tags.join("")}</div><p class="small soft num">${bits.filter(Boolean).join(" · ")}</p></div><div class="acts">${acts}</div>${more}</div>`;
 }
@@ -488,8 +495,9 @@ function moduleForm(m) {
     <div class="two"><div class="field"><label for="m-name">Name</label><input type="text" id="m-name" value="${esc(m.name)}" required></div><div class="field"><label for="m-role">What it is for</label><input type="text" id="m-role" value="${esc(m.role)}"></div></div>
     <div class="field"><label for="m-command">Command that starts it</label><div class="hint" id="m-command-hint">Saya runs this when you press Connect, and hands it the address and a key. For example: python3 main.py. Leave it empty if you start the module yourself.</div><input type="text" id="m-command" value="${esc(m.command)}" aria-describedby="m-command-hint"></div>
     <div class="two"><div class="field"><label for="m-folder">Folder it runs in</label><div class="hint" id="m-folder-hint">For example: ~/projects/${esc((m.name || "module").toLowerCase())}. When it is empty, the command runs in your home folder.</div><input type="text" id="m-folder" value="${esc(m.folder)}" aria-describedby="m-folder-hint"></div><div class="field"><label for="m-url">Address it answers on</label><div class="hint" id="m-url-hint">For example: http://127.0.0.1:9000. Leave it empty if the module only asks and never answers.</div><input type="text" id="m-url" value="${esc(m.url)}" aria-describedby="m-url-hint"></div></div>
-    ${fold("m-more", "Advanced", `<div class="form" style="margin-top:14px"><div class="two"><div class="field"><label for="m-vram">Graphics memory it needs, GB</label><div class="hint" id="m-vram-hint">Kept free while it is connected.</div><input type="number" id="m-vram" aria-describedby="m-vram-hint" min="0" step="0.5" value="${(m.vram || 0) / 1024}"></div><div class="field"><label for="m-ram">System memory it needs, GB</label><div class="hint" id="m-ram-hint">Kept free while it is connected.</div><input type="number" id="m-ram" aria-describedby="m-ram-hint" min="0" step="0.5" value="${(m.ram || 0) / 1024}"></div></div>
+    ${fold("m-more", "Advanced", `<div class="form" style="margin-top:14px"><div class="two"><div class="field"><label for="m-vram">Graphics memory it needs, GB</label><div class="hint" id="m-vram-hint">Kept free while it is connected. It is also the most it may borrow from Saya.</div><input type="number" id="m-vram" aria-describedby="m-vram-hint" min="0" step="0.5" value="${(m.vram || 0) / 1024}"></div><div class="field"><label for="m-ram">System memory it needs, GB</label><div class="hint" id="m-ram-hint">Kept free while it is connected. It is also the most it may borrow from Saya.</div><input type="number" id="m-ram" aria-describedby="m-ram-hint" min="0" step="0.5" value="${(m.ram || 0) / 1024}"></div></div>
     <div class="two"><div class="field"><label for="m-priority">Whose turn it is</label><div class="hint" id="m-priority-hint">When several modules wait for the same model.</div><select id="m-priority" aria-describedby="m-priority-hint">${[[3, "Gets more turns"], [2, "Normal"], [1, "After others"]].map(([k, v]) => `<option value="${k}" ${(m.priority || 2) === k ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+    <div class="field"><label for="m-env">Settings it may read</label><div class="hint" id="m-env-hint">Names from Saya's environment that its program gets, such as HF_TOKEN, separated by spaces. Others are kept from it.</div><input type="text" id="m-env" aria-describedby="m-env-hint" value="${esc((m.env || []).join(" "))}"></div>
     <div class="field"><label for="m-model">Model it uses</label><div class="hint" id="m-model-hint">When it does not ask for one itself.</div><select id="m-model" aria-describedby="m-model-hint"><option value="">Saya's default</option>${S.models.filter((x) => !x.error).map((x) => `<option value="${esc(x.id)}" ${x.id === m.model ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></div></div></div>`)}
     <div class="acts"><button class="b go">${m.id ? "Save" : "Add this module"}</button></div></form>`;
 }
@@ -513,7 +521,7 @@ function fillModule(m) {
   const l = m.link, on = l.state === "connected" || l.state === "connecting", can = m.command || m.url;
   put("m-head", `<div><div class="name"><span class="dot" style="background:${esc(m.color)};width:14px;height:14px"></span><h1>${esc(m.name)}</h1>${state(m)}</div><p>${esc(m.about || m.role)}</p></div><div class="acts">${on ? btn("disconnect", "Disconnect", m.id) : btn("connect", "Connect", m.id, "go", can ? "" : "disabled")}</div>`);
   const held = S.leases.filter((x) => x.module === m.id);
-  put("m-now", `<section class="sheet pad"><dl class="facts num">${l.problem ? `<dt>Problem</dt><dd style="color:var(--bad)">${esc(linkProblem(m))}</dd>` : ""}<dt>Requests</dt><dd>${count(l.requests)}${l.active ? `, ${l.active} being answered` : ""}</dd>${l.url ? `<dt>Address it reported</dt><dd class="path">${esc(l.url)}</dd>` : ""}<dt>Words written for it</dt><dd>${count(Math.round(l.tokens * perToken))}</dd><dt>Memory it holds</dt><dd>${held.length ? held.map((x) => [x.vram ? gb(x.vram) + " graphics" : "", x.ram ? gb(x.ram) + " system" : ""].filter(Boolean).join(", ")).join("; ") : "None"}</dd>${can ? "" : `<dt>Next step</dt><dd>This module has no program yet. When there is one, open “Set up ${esc(m.name)}” below.</dd>`}</dl></section>`);
+  put("m-now", `<section class="sheet pad"><dl class="facts num">${l.problem ? `<dt>Problem</dt><dd style="color:var(--bad)">${esc(linkProblem(m))}</dd>` : ""}<dt>Requests</dt><dd>${count(l.requests)}${l.active ? `, ${l.active} being answered` : ""}</dd>${l.address ? `<dt>Address it reported</dt><dd class="path">${esc(l.address)}</dd>` : ""}<dt>Words written for it</dt><dd>${count(Math.round(l.tokens * perToken))}</dd><dt>Memory it holds</dt><dd>${held.length ? held.map((x) => [x.vram ? gb(x.vram) + " graphics" : "", x.ram ? gb(x.ram) + " system" : ""].filter(Boolean).join(", ")).join("; ") : "None"}</dd>${can ? "" : `<dt>Next step</dt><dd>This module has no program yet. When there is one, open “Set up ${esc(m.name)}” below.</dd>`}</dl></section>`);
   const key = shownKey[m.id];
   put("m-key", `<dl class="facts"><dt>Address</dt><dd class="path">${esc(S.address)}/v1</dd><dt>Key</dt><dd>${key ? `<div class="key">${esc(key)}</div><p class="small soft" style="margin-top:6px">Copy it now. It is not shown again.</p>` : m.has_key ? "Made earlier" : "None yet"}</dd></dl><div class="acts" style="margin-top:14px">${key ? btn("copy", "Copy the key", m.id, "go") : ""}${btn("key", m.has_key ? "Make a new key" : "Make a key", m.id)}</div>`);
 }
@@ -554,6 +562,7 @@ function go(to) {
 const path = (kind, id, act) => `${kind}/${encodeURIComponent(id)}${act ? "/" + act : ""}`;
 const acts = {
   tab: go,
+  async unfitclear(id) { await send("unfit/clear", { model: id }); toast("Saya tries it again next time."); },
   async copydetails() { await navigator.clipboard.writeText(supportText()); toast("The details are copied."); },
   async copyfix() { await navigator.clipboard.writeText(fixes[blocker()?.fix]?.command || ""); toast("Copied."); },
   async useprocessor() {
@@ -645,7 +654,7 @@ const forms = {
   async server() { await send("servers", { name: val("v-name"), command: val("v-command"), health: val("v-health"), vram: mib("v-vram"), ram: mib("v-ram") }); toast("Added. You find it on the Models page."); drawn = ""; open.delete("server"); },
   async module(f) {
     const id = f.dataset.id, old = module(id) || {};
-    const r = await send("modules", { ...old, link: undefined, id, name: val("m-name"), role: val("m-role"), command: val("m-command"), folder: val("m-folder"), url: val("m-url"), vram: mib("m-vram"), ram: mib("m-ram"), priority: Number(val("m-priority")), model: val("m-model") });
+    const r = await send("modules", { ...old, link: undefined, id, name: val("m-name"), role: val("m-role"), command: val("m-command"), folder: val("m-folder"), url: val("m-url"), vram: mib("m-vram"), ram: mib("m-ram"), priority: Number(val("m-priority")), model: val("m-model"), env: val("m-env").split(/[\s,]+/).filter(Boolean) });
     toast(id ? "Saved." : "Added.");
     if (!id) { S = await (await fetch("/api/state")).json(); plainNames(); go(r.id); }
   },
