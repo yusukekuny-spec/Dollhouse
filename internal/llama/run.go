@@ -245,11 +245,13 @@ func Launch(ctx context.Context, engine string, cmd *exec.Cmd, port int, key, lo
 			p.Stop()
 			return nil, ctx.Err()
 		case <-p.done:
+			p.keepEngineLog(logFile)
 			return nil, p.problem()
 		case <-tick.C:
 			ready, err := p.health(ctx, watch.Health)
 			if err != nil {
 				p.Stop()
+				p.keepEngineLog(logFile)
 				if problem := p.problem(); !errors.As(problem, new(*fault.Error)) || p.hasReason() {
 					return nil, problem // its own words say why
 				}
@@ -321,8 +323,9 @@ func (p *Process) problem() error {
 	defer p.mu.Unlock()
 	all := strings.ToLower(strings.Join(p.lines, "\n"))
 	switch {
-	case strings.Contains(all, "out of memory") || strings.Contains(all, "failed to allocate") || strings.Contains(all, "unable to allocate"):
-		return ErrNoMemory
+	case strings.Contains(all, "out of memory") || strings.Contains(all, "outofmemory") || strings.Contains(all, "outofdevicememory") ||
+		strings.Contains(all, "failed to allocate") || strings.Contains(all, "unable to allocate") || strings.Contains(all, "device memory allocation of size"):
+		return ErrNoMemory // hipErrorOutOfMemory and Vulkan's ErrorOutOfDeviceMemory included
 	case strings.Contains(all, "unknown model architecture"):
 		return errors.New("this version of " + p.engine + " does not know this kind of model")
 	}
@@ -361,6 +364,38 @@ func cmpOr(d, fallback time.Duration) time.Duration {
 		return d
 	}
 	return fallback
+}
+
+// keepEngineLog copies the engine's own log, which Caldera and Basalt keep in
+// a folder of their own, beside Saya's log, so that it is among the files to send.
+func (p *Process) keepEngineLog(logFile string) {
+	p.mu.Lock()
+	from := ""
+	for _, l := range p.lines {
+		if _, path, ok := strings.Cut(l, "engine log:"); ok {
+			from = strings.TrimSpace(path)
+		}
+	}
+	p.mu.Unlock()
+	if from == "" || logFile == "" {
+		return
+	}
+	in, err := os.Open(from)
+	if err != nil {
+		return
+	}
+	defer in.Close()
+	st, err := in.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return
+	}
+	in.Seek(max(0, st.Size()-4<<20), io.SeekStart) // the end says why
+	out, err := os.Create(strings.TrimSuffix(logFile, ".log") + ".engine.log")
+	if err != nil {
+		return
+	}
+	defer out.Close()
+	io.Copy(out, in)
 }
 
 // reasonLocked is the reason that Basalt and Caldera give when a load fails.
