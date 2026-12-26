@@ -66,7 +66,7 @@ Modules cannot start, stop or call each other through Saya. The open relay for t
 
 ## Good to know
 
-- Only this computer can connect. `saya --network` opens port 8412 with encryption for modules on other computers. Two computers do not share one model yet.
+- Only this computer can connect. `saya --network` opens port 8412 with encryption for modules on other computers. They either trust `tls/authority.pem`, which can only vouch for this computer's names and local network addresses, or check the server key's fingerprint that Saya prints, for example with curl's `--pinnedpubkey`. Two computers do not share one model yet.
 - Everything is in `~/.local/share/saya`. `SAYA_HOME` changes that.
 - Versions and fingerprints of the engines are fixed in the code. A changed download is refused.
 

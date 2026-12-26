@@ -155,22 +155,22 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 	ended := make(chan error, 2)
 	go func() { ended <- main.Serve(listener) }()
 	if network {
-		cert, key, err := gateway.Certificate(home.TLS())
+		if _, _, err := gateway.Certificate(home.TLS()); err != nil {
+			return err
+		}
+		pin, err := gateway.KeyPin(home.TLS())
 		if err != nil {
 			return err
 		}
-		pair, err := tls.LoadX509KeyPair(cert, key)
-		if err != nil {
-			return err
-		}
+		// The certificate is renewed while Saya runs, for a new address or before it ends.
 		outside := &http.Server{Addr: fmt.Sprintf(":%d", port+1), Handler: e.ForModules(), ErrorLog: quiet, ReadHeaderTimeout: 20 * time.Second,
-			TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
+			TLSConfig: &tls.Config{GetCertificate: gateway.Renewing(home.TLS()), MinVersion: tls.VersionTLS12}}
 		go func() { ended <- outside.ListenAndServeTLS("", "") }()
 		defer outside.Close()
 		for _, ip := range gateway.Addresses() {
 			fmt.Printf("Modules on other computers: https://%s\n", net.JoinHostPort(ip.String(), fmt.Sprint(port+1)))
 		}
-		fmt.Printf("They must trust %s\n", filepath.Join(home.TLS(), gateway.AuthorityFile))
+		fmt.Printf("They must trust %s, or check that the server's key is %s\n", filepath.Join(home.TLS(), gateway.AuthorityFile), pin)
 	}
 	if from != "" {
 		if err := e.Setup(from); err != nil {
