@@ -117,6 +117,10 @@ func (e *Engine) SaveModule(m Module) (string, error) {
 		}
 	}
 	m.Priority = min(max(m.Priority, 1), 3)
+	var err error
+	if m.Env, err = checkEnvNames(m.Env); err != nil {
+		return "", err
+	}
 	return m.ID, e.change(func(s *State) error {
 		if m.ID == "" {
 			if m.ID = makeID(m.Name); m.ID == "" {
@@ -236,7 +240,7 @@ func (e *Engine) bring(ctx context.Context, m Module, l *link, try int) error {
 	if m.Command != "" {
 		key, hash := newKey()
 		cmd := shell(m.Command, m.Folder)
-		cmd.Env = append(os.Environ(), "SAYA_URL="+e.Address, "SAYA_KEY="+key, "SAYA_MODULE="+m.ID,
+		cmd.Env = childEnv(m.Env, "SAYA_URL="+e.Address, "SAYA_KEY="+key, "SAYA_MODULE="+m.ID,
 			"OPENAI_BASE_URL="+e.Address+"/v1", "OPENAI_API_KEY="+key)
 		stop, d, err := e.spawn(cmd, m.ID)
 		if err != nil {
@@ -587,6 +591,10 @@ func (e *Engine) SaveServer(s Server) error {
 	if !strings.HasPrefix(s.Health, "/") {
 		return errors.New("the ready path must start with /")
 	}
+	var err error
+	if s.Env, err = checkEnvNames(s.Env); err != nil {
+		return err
+	}
 	return e.change(func(st *State) error {
 		if s.ID == "" {
 			s.ID = makeID(s.Name)
@@ -657,7 +665,7 @@ func (e *Engine) startServer(r *running) error {
 		return err
 	}
 	cmd := shell(strings.ReplaceAll(s.Command, "{port}", strconv.Itoa(port)), "")
-	cmd.Env = append(os.Environ(), "PORT="+strconv.Itoa(port))
+	cmd.Env = childEnv(s.Env, "PORT="+strconv.Itoa(port))
 	stop, done, err := e.spawn(cmd, r.id)
 	if err != nil {
 		return err

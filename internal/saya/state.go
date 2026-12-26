@@ -42,6 +42,8 @@ type Server struct {
 	Model   string `json:"model"`   // the name it expects in requests, may be empty
 	VRAM    int    `json:"vram"`    // MiB
 	RAM     int    `json:"ram"`     // MiB
+	// Env names settings from Saya's environment that it gets, beyond the usual ones.
+	Env []string `json:"env,omitempty"`
 }
 
 // Module is a program that uses Saya.
@@ -63,6 +65,9 @@ type Module struct {
 	// modules rights of their own.
 	Directs bool   `json:"directs"`
 	KeyHash string `json:"key_hash,omitempty"`
+	// Env names settings from Saya's environment that its program gets,
+	// beyond the usual ones, such as HF_TOKEN.
+	Env []string `json:"env,omitempty"`
 }
 
 // Record is what tuning found for one model on this computer.

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -125,5 +127,41 @@ func TestLeasesAreShortAndSayasOwnHaveNoEnd(t *testing.T) {
 	e.mu.Unlock()
 	if !until.IsZero() {
 		t.Errorf("Saya's own memory for the module got an end: %v", until)
+	}
+}
+
+// A module gets the usual settings and its own key, but not the tokens in Saya's environment.
+func TestModulesDoNotGetSayasTokens(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	s := httptest.NewServer(e.ForUser(func() {}))
+	defer s.Close()
+	e.Address = s.URL
+	t.Setenv("HF_TOKEN", "hf-secret")
+	t.Setenv("GITHUB_TOKEN", "gh-secret")
+	t.Setenv("LC_ALL", "C.UTF-8")
+	seen := filepath.Join(t.TempDir(), "env")
+	m, _ := e.module("aria")
+	m.Command = `env > ` + seen + `; curl -s -X POST -H "Authorization: Bearer $SAYA_KEY" -d '{}' "$SAYA_URL/saya/v1/hello"; sleep 60`
+	m.Env = []string{"GITHUB_TOKEN"}
+	if _, err := e.SaveModule(m); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Connect(context.Background(), "aria"); err != nil {
+		t.Fatal(err)
+	}
+	defer e.Disconnect("aria")
+	b, _ := os.ReadFile(seen)
+	env := string(b)
+	for _, want := range []string{"PATH=", "LC_ALL=C.UTF-8", "SAYA_KEY=saya-", "OPENAI_BASE_URL=" + s.URL, "GITHUB_TOKEN=gh-secret"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("%s is missing", want)
+		}
+	}
+	if strings.Contains(env, "hf-secret") {
+		t.Error("the module got HF_TOKEN")
+	}
+	m.Env = []string{"NOT A NAME"}
+	if _, err := e.SaveModule(m); err == nil {
+		t.Error("a bad name was kept")
 	}
 }
