@@ -72,7 +72,8 @@ button.b, .b { font: inherit; font-weight: 600; cursor: pointer; border: 1px sol
 .b.go:hover { filter: brightness(1.12); }
 .b.big { padding: 11px 22px; font-size: 17px; }
 .b.bad { color: var(--bad); }
-.b:disabled { opacity: .5; cursor: default; filter: none; }
+/* a disabled button is plainly grey in both themes, so it never looks active */
+.b:disabled, .b.go:disabled { opacity: 1; background: var(--well); color: var(--soft); border-color: transparent; cursor: default; filter: none; }
 
 .tag { font-size: 13px; font-weight: 600; padding: 2px 9px; border-radius: 6px; background: var(--well); color: var(--soft); white-space: nowrap; }
 .tag.good { color: var(--good); } .tag.bad { color: var(--bad); } .tag.first { color: var(--brass); }
