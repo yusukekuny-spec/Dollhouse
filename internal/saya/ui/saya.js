@@ -110,6 +110,7 @@ function draw() {
   if (page === "first") fillFirst();
   else if (tab === "saya") fillSaya();
   else if (m) fillModule(m);
+  showFault();
 }
 
 // What happened at this start, from the address Saya opened: that it was added
@@ -488,6 +489,24 @@ function fillModule(m) {
 
 // --- actions
 
+// An action that failed says why beside its button, until the next action.
+// Toasts are only for what went well.
+let fault = null;
+function fail(f) {
+  fault = f;
+  document.querySelector(".fault")?.remove();
+  showFault();
+}
+function showFault() {
+  if (!fault || document.querySelector(".fault")) return;
+  const at = fault.form
+    ? [...document.querySelectorAll("form[data-form]")].find((f) => f.dataset.form === fault.form && (f.dataset.id || "") === fault.id)?.querySelector(".acts, button")
+    : [...document.querySelectorAll("[data-act]")].find((b) => b.dataset.act === fault.act && b.dataset.id === fault.id);
+  const html = `<p class="fault" role="alert">${esc(fault.text)}</p>`;
+  if (at) (at.closest(".acts") || at).insertAdjacentHTML("afterend", html);
+  else $("page").insertAdjacentHTML("afterbegin", html);
+}
+
 function sure(title, text, yes) {
   const d = $("ask");
   d.innerHTML = `<h2>${esc(title)}</h2><p>${esc(text)}</p><form method="dialog" class="acts"><button class="b go" value="yes">${esc(yes)}</button><button class="b" value="no">Cancel</button></form>`;
@@ -563,7 +582,8 @@ document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-act]");
   if (!b || b.disabled) return;
   if (b.tagName === "BUTTON") e.preventDefault();
-  try { await acts[b.dataset.act](b.dataset.id); } catch (x) { toast(x.message); }
+  fail(null);
+  try { await acts[b.dataset.act](b.dataset.id); } catch (x) { fail({ act: b.dataset.act, id: b.dataset.id, text: x.message }); }
 });
 document.addEventListener("change", (e) => { if (e.target.form?.dataset.form === "settings") e.target.form.requestSubmit(); });
 document.addEventListener("change", (e) => { if (e.target.name === "first") { picked = e.target.value; draw(); } });
@@ -590,7 +610,8 @@ document.addEventListener("submit", async (e) => {
   const kind = e.target.dataset.form;
   if (!kind) return;
   e.preventDefault();
-  try { await forms[kind](e.target); } catch (x) { toast(x.message); }
+  fail(null);
+  try { await forms[kind](e.target); } catch (x) { fail({ form: kind, id: e.target.dataset.id || "", text: x.message }); }
 });
 addEventListener("hashchange", () => { const to = location.hash.slice(1) || "saya"; if (to !== tab) go(to); });
 
