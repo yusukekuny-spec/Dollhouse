@@ -2,8 +2,11 @@ package saya
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +14,7 @@ import (
 	"time"
 
 	"dollhouse/engine/internal/basalt"
+	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
 )
@@ -62,7 +66,7 @@ func (e *Engine) endJob(j *Job, err error, good string) {
 	case errors.Is(err, context.Canceled):
 		e.noteLocked("note", "%s was stopped. It carries on from there next time.", j.Title)
 	default:
-		e.noteLocked("problem", "%s failed: %v.", j.Title, err)
+		e.problemLocked(fmt.Sprintf("%s failed: %v.", j.Title, err), err)
 	}
 	e.mu.Unlock()
 }
@@ -88,7 +92,15 @@ func (e *Engine) Setup(from string) error {
 	var builds []llama.Build
 	var total uint64
 	for _, id := range e.suitable() {
-		if b, ok := llama.BuildByID(id); ok && !e.Runtime.Installed(id) {
+		b, ok := llama.BuildByID(id)
+		switch {
+		case !ok:
+		case e.Runtime.Installed(id):
+			// It may have stopped working since, for example when a driver library went missing.
+			if _, err := e.Runtime.Devices(e.ctx, id); err != nil && e.ctx.Err() == nil {
+				e.setAside(b, err)
+			}
+		default:
 			builds = append(builds, b)
 			total += b.Size()
 		}
@@ -111,9 +123,12 @@ func (e *Engine) Setup(from string) error {
 	var first error
 	for i, b := range builds { // first, because Basalt uses NVIDIA's libraries from it
 		step("Getting llama.cpp for " + b.Name)
+		e.Runtime.Restore(b.ID) // set aside earlier, and worth another try
 		err = e.Runtime.Install(ctx, b, from, func(n uint64) { e.progress(j, before+n) })
 		if err == nil {
-			_, err = e.Runtime.Devices(ctx, b.ID) // does it run at all?
+			if _, err = e.Runtime.Devices(ctx, b.ID); err != nil && ctx.Err() == nil { // does it run at all?
+				e.Runtime.SetAside(b.ID)
+			}
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -134,17 +149,21 @@ func (e *Engine) Setup(from string) error {
 		switch {
 		case ctx.Err() != nil:
 			first = ctx.Err()
+		case fault.Of(err) == fault.Engine:
+			// Its files are in place but it does not work here, so llama.cpp takes over.
+			e.setPackFault(err)
+			e.problem(basalt.Name(c.Engine)+" does not run on this computer, so Saya uses llama.cpp instead.", err)
 		case err != nil:
-			e.mu.Lock()
-			e.packFault = err.Error()
-			e.mu.Unlock()
-			e.note("problem", "%s could not be set up, so llama.cpp is used instead: %v.", basalt.Name(c.Engine), err)
+			// A download or a missing program: nothing is wrong with the engine,
+			// so the setup stops here and carries on next time.
+			first = err
 		default:
 			first = nil // the better engine works, so a missing last resort does not matter now
-			e.mu.Lock()
-			e.packFault = ""
-			e.mu.Unlock()
+			e.clearPackFault()
 		}
+	}
+	if first != nil && ctx.Err() == nil && e.packEngine() != "" {
+		first = nil // Basalt or Caldera is ready, so a missing last resort does not matter now
 	}
 	if first == nil {
 		first = e.refreshDevices(ctx)
@@ -155,6 +174,14 @@ func (e *Engine) Setup(from string) error {
 	}
 	e.endJob(j, first, good)
 	return first
+}
+
+// setAside moves a llama.cpp build that does not run here out of the way, so
+// that it is not used. The next setup tries it again without a new download.
+func (e *Engine) setAside(b llama.Build, err error) {
+	if e.Runtime.SetAside(b.ID) == nil {
+		e.note("note", "llama.cpp for %s does not run here, so Saya does not use it for now: %v.", b.Name, err)
+	}
 }
 
 // Offer is what Saya would get for this computer.
@@ -189,17 +216,18 @@ func (e *Engine) contextLocked() int {
 func (e *Engine) offerLocked(x library.Entry) Offer {
 	c, context := basalt.Choose(e.computer), e.contextLocked()
 	made := false // is there a pack for this engine and card at all?
-	if c.Engine != "" && e.packFault == "" {
+	broken := e.packFaultLocked()
+	if c.Engine != "" && broken == "" {
 		made = slices.ContainsFunc(x.Packs, func(v library.Variant) bool { return v.RunsOn(c.Engine, c.Chip) })
 		room := e.roomLocked(c.Card)
-		if v := x.Pack(c.Engine, c.Chip, room, context, e.unfit); v != nil {
+		if v := x.Pack(c.Engine, c.Chip, room, context, e.unfitLocked(c.Engine)); v != nil {
 			a := x.RatePack(*v, room, context)
 			a.Why = basalt.Name(c.Engine) + " is the fastest engine for your card, and this is the best size for it. " + a.Why
 			return Offer{c.Engine, a}
 		}
 	}
 	strata, there := Offer{}, false
-	if x.ID == strataFamily && !slices.Contains(e.unfit, "strata") {
+	if x.ID == strataFamily && !slices.Contains(e.unfitLocked("strata"), "strata") {
 		strata, there = e.strataOfferLocked()
 	}
 	if there && strata.Fit == library.Good {
@@ -209,7 +237,7 @@ func (e *Engine) offerLocked(x library.Entry) Offer {
 	if there && o.Fit != library.Good {
 		return strata
 	}
-	if c.Engine != "" && e.packFault == "" && o.Fit != library.None {
+	if c.Engine != "" && broken == "" && o.Fit != library.None {
 		why := " cannot run this model on your card"
 		if made {
 			why = " has no size of this model that fits this computer"
@@ -267,7 +295,9 @@ func (e *Engine) Get(entryID, variant string) (string, error) {
 	free := e.computer.Disk.Free
 	e.mu.Unlock()
 	if need := total - have; free > 0 && need+(2<<30) > free {
-		return "", fmt.Errorf("the drive has %.0f GB free and this needs %.0f GB", float64(free)/1e9, float64(need)/1e9)
+		err := noRoom(free, need)
+		e.problem("", err)
+		return "", err
 	}
 	ctx, j, err := e.startJob("get-"+entryID, "Getting "+entry.Name, total)
 	if err != nil {
@@ -277,13 +307,36 @@ func (e *Engine) Get(entryID, variant string) (string, error) {
 	for _, f := range files {
 		dest := filepath.Join(folder, f.Path)
 		if st, serr := os.Stat(dest); serr == nil && uint64(st.Size()) == f.Size {
-			before += f.Size
-			continue
+			// A file of the right size that came another way is checked once.
+			if !e.verified(dest, st) {
+				e.mu.Lock()
+				j.Step = "Checking " + filepath.Base(dest)
+				e.mu.Unlock()
+				err = checkFile(ctx, dest, f.SHA256, func(n uint64) { e.progress(j, before+n) })
+				if ctx.Err() != nil {
+					err = ctx.Err()
+					break
+				}
+				if fault.Of(err) == fault.Fingerprint {
+					e.note("note", "%s is not the expected file, so Saya gets it again.", filepath.Base(dest))
+					os.Remove(dest)
+					err = nil
+				} else if err != nil {
+					break
+				} else {
+					e.markVerified(dest)
+				}
+			}
+			if _, serr := os.Stat(dest); serr == nil {
+				before += f.Size
+				continue
+			}
 		}
 		address := "https://huggingface.co/" + repo + "/resolve/" + revision + "/" + f.Path
 		if err = llama.Fetch(ctx, address, dest, f.Size, f.SHA256, func(n uint64) { e.progress(j, before+n) }); err != nil {
 			break
 		}
+		e.markVerified(dest) // Fetch checked it
 		before += f.Size
 	}
 	if err == nil {
@@ -307,6 +360,77 @@ func (e *Engine) Get(entryID, variant string) (string, error) {
 	return "", errors.New("the model was downloaded but not found")
 }
 
+// verified says whether a file was checked against its fingerprint and has not changed since.
+func (e *Engine) verified(path string, st os.FileInfo) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.state.Verified[path] == stamp(st)
+}
+
+// markVerified remembers that a file has the expected fingerprint, by its size and time.
+func (e *Engine) markVerified(path string) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return
+	}
+	e.change(func(s *State) error {
+		if s.Verified == nil {
+			s.Verified = map[string]string{}
+		}
+		s.Verified[path] = stamp(st)
+		return nil
+	})
+}
+
+func stamp(st os.FileInfo) string { return fmt.Sprint(st.Size(), " ", st.ModTime().UnixNano()) }
+
+// checkFile compares a file with its fingerprint.
+func checkFile(ctx context.Context, path, sha string, progress func(uint64)) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fault.Sort(err)
+	}
+	defer f.Close()
+	sum := sha256.New()
+	buf := make([]byte, 4<<20)
+	var done uint64
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := f.Read(buf)
+		sum.Write(buf[:n])
+		done += uint64(n)
+		progress(done)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fault.Sort(err)
+		}
+	}
+	if hex.EncodeToString(sum.Sum(nil)) != sha {
+		return fault.Newf(fault.Fingerprint, "%s is not the expected file", filepath.Base(path))
+	}
+	return nil
+}
+
+// noRoom says that the drive is too full for a download.
+func noRoom(free, need uint64) error {
+	err := fmt.Errorf("the drive has %.0f GB free and this needs %.0f GB", float64(free)/1e9, float64(need)/1e9)
+	return fault.Say(fault.Disk, fmt.Sprintf("The drive has %.0f GB free and this needs %.0f GB. Free some space, then press Try again.", float64(free)/1e9, float64(need)/1e9), err)
+}
+
+// carriesOn says whether a failed setup is worth carrying on with next time,
+// because nothing is wrong with the engine or the model.
+func carriesOn(err error) bool {
+	switch fault.Of(err) {
+	case fault.Network, fault.Disk, fault.Fingerprint, fault.Permission, fault.Tools:
+		return true
+	}
+	return false
+}
+
 // Begin does everything a new computer needs: the engine, a model, and loading
 // it. Without a variant Saya picks one. If Basalt or Caldera cannot run the
 // model after all, llama.cpp gets its own version of it.
@@ -319,7 +443,7 @@ func (e *Engine) Begin(entryID, variant string) error {
 		return err
 	}
 	err := e.begin(entryID, variant)
-	if e.ctx.Err() == nil { // else Saya was closed, and carries on next time
+	if e.ctx.Err() == nil && !carriesOn(err) { // else Saya was closed or a download failed, and it carries on next time
 		remember("")
 	}
 	return err
@@ -338,6 +462,7 @@ func (e *Engine) begin(entryID, variant string) error {
 	}
 	entry := library.Catalog()[i]
 	own := variant == ""
+	var failed error // what did not work, before another download
 	for {
 		e.mu.Lock()
 		offer := e.offerLocked(entry)
@@ -350,9 +475,12 @@ func (e *Engine) begin(entryID, variant string) error {
 			e.note("problem", "%s cannot be used: %v", entry.Name, err)
 			return err
 		}
+		if failed != nil {
+			e.problem(fmt.Sprintf("%s did not work here (%v). Saya now gets %s on %s instead, %.1f GB.", entry.Name, failed, variant, engineName(offer.Engine), float64(offer.Download)/1e9), failed)
+		}
 		id, err := e.Get(entryID, variant)
-		if err != nil && offer.Engine != "strata" {
-			return err
+		if err != nil && (offer.Engine != "strata" || fault.Of(err) != fault.Engine) {
+			return err // only Strata that does not work here is a reason to try something else
 		}
 		if err == nil {
 			err = e.Load(id)
@@ -360,17 +488,23 @@ func (e *Engine) begin(entryID, variant string) error {
 		if err == nil || !own || offer.Engine == "llama" || e.ctx.Err() != nil || e.build() == "" {
 			return err
 		}
-		e.mu.Lock()
-		if offer.Engine == "strata" {
-			e.unfit = append(e.unfit, "strata")
+		kind := loadKind(err)
+		if kind == "other" {
+			return err // nothing says that another download would help
 		}
-		for _, p := range entry.Packs {
-			if p.Name == variant {
-				e.unfit = append(e.unfit, p.Files[0].SHA256)
+		switch {
+		case offer.Engine == "strata":
+			e.addUnfit("strata", Unfit{File: "strata", Model: strataID, Name: "Strata", Reason: err.Error(), At: time.Now()}, !errors.Is(err, llama.ErrNoMemory))
+		case kind == "engine":
+			e.setPackFault(err)
+		default:
+			for _, p := range entry.Packs {
+				if p.Name == variant {
+					e.addUnfit(e.choice().Engine, Unfit{File: p.Files[0].SHA256, Model: id, Name: entry.Name + " " + variant, Reason: err.Error(), At: time.Now()}, !errors.Is(err, llama.ErrNoMemory))
+				}
 			}
 		}
-		e.noteLocked("note", "Getting another version of %s.", entry.Name)
-		e.mu.Unlock()
+		failed = err
 	}
 }
 

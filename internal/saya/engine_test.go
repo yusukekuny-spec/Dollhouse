@@ -77,8 +77,10 @@ func TestWhatSuitsEachComputer(t *testing.T) {
 		want     string // engine, size and how well it runs
 		says     string
 	}{
-		{"6900 XT, 8 GB", rx6900(8), qwen, "llama UD-IQ2_XXS good", ""}, // Strata would read from the drive
-		{"6900 XT, 16 GB", rx6900(16), qwen, "strata Strata Compact good", "close other large programs"},
+		{"6900 XT, 8 GB", rx6900(8), qwen, "llama UD-IQ2_XXS good", ""},  // Strata would read from the drive
+		{"6900 XT, 16 GB", rx6900(16), qwen, "llama UD-IQ4_XS good", ""}, // Strata's word table would not fit
+		{"6900 XT, 24 GB", rx6900(24), qwen, "llama UD-Q4_K_XL good", ""},
+		{"6900 XT, 28 GB", rx6900(28), qwen, "strata Strata Compact good", "close other large programs"},
 		{"6900 XT, 32 GB", rx6900(32), qwen, "strata Strata Compact good", ""},
 		{"6900 XT, 64 GB", rx6900(64), qwen, "strata Strata Compact good", ""},
 		{"6900 XT, 16 GB", rx6900(16), muse, "caldera STQ 3.0 good", ""},
@@ -88,7 +90,9 @@ func TestWhatSuitsEachComputer(t *testing.T) {
 		{"7900 XTX, 16 GB", rx7900(16), qwen, "caldera NVFP4 good", "completely"},
 		{"7900 XTX, 64 GB", rx7900(64), qwen, "caldera NVFP4 good", ""},
 		{"7900 XTX, 16 GB", rx7900(16), muse, "caldera STQ 3.5 good", ""},
-		{"RX 6600, 8 GB", amd(8, "73ff", 100302, 8176), qwen, "strata Strata Compact slow", "The drive has to help"},
+		{"RX 6600, 8 GB", amd(8, "73ff", 100302, 8176), qwen, "llama  none", "Even the smallest"}, // Strata would read from the drive
+		{"RX 6600, 32 GB", amd(32, "73ff", 100302, 8176), qwen, "llama UD-IQ3_XXS good", ""},
+		{"RX 6600, 64 GB", amd(64, "73ff", 100302, 8176), qwen, "strata Strata Compact good", ""},
 		{"RX 6600, 16 GB", amd(16, "73ff", 100302, 8176), qwen, "llama UD-IQ2_XXS good", ""},
 		{"RX 6600, 64 GB", amd(64, "73ff", 100302, 8176), muse, "llama UD-IQ2_XXS slow", "replies come slowly"},
 		{"5090", nvidia(64, "RTX 5090", "12.0", 32607), qwen, "basalt STQ 4.0 good", ""},

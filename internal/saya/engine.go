@@ -14,6 +14,7 @@ import (
 
 	"dollhouse/engine/internal/adapter/strata"
 	"dollhouse/engine/internal/basalt"
+	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
 	"dollhouse/engine/internal/machine"
@@ -58,7 +59,11 @@ type lease struct {
 type Event struct {
 	At   time.Time `json:"at"`
 	Kind string    `json:"kind"` // "ok", "note", "problem"
-	Text string    `json:"text"`
+	Text string    `json:"text"` // one plain sentence for the user
+	// Cause sorts a problem: "network", "disk", "fingerprint", "permission",
+	// "tools" or "engine", empty when it is not known.
+	Cause  string `json:"cause,omitempty"`
+	Detail string `json:"detail,omitempty"` // the error itself, for the technical details
 }
 
 // Engine is Saya.
@@ -88,9 +93,8 @@ type Engine struct {
 	tuning     *tuning
 	events     []Event
 	strataBase *strata.Engine
-	unfit      []string // packs that failed here
-	carries    bool     // this program has a ready Caldera for the card
-	packFault  string   // why Basalt or Caldera failed here although it should fit
+	unfit      map[string][]Unfit // files that did not fit in memory, until Saya closes; see State.Unfit
+	carries    bool               // this program has a ready Caldera for the card
 	fair       *fair
 	last       time.Time // of the last request
 	asked      time.Time // of the last request from a module
@@ -113,11 +117,16 @@ func New(home Home, source machine.Source) (*Engine, error) {
 		return nil, err
 	}
 	e := &Engine{Home: home, Runtime: llama.Runtime{Dir: home.Engines()}, source: source, state: st, room: make(chan struct{}, 1),
-		running: map[string]*running{}, bases: map[int]int{}, links: map[string]*link{}, jobs: map[string]*Job{},
+		running: map[string]*running{}, unfit: map[string][]Unfit{}, bases: map[int]int{}, links: map[string]*link{}, jobs: map[string]*Job{},
 		strataBase: strata.New(), fair: &fair{}, last: time.Now(), door: newDoor()}
 	e.Packs = basalt.Runtime{Dir: home.Engines(), Libraries: e.Runtime.Folder("cuda13")}
 	e.ctx, e.quit = context.WithCancel(context.Background())
 	e.look()
+	e.mu.Lock()
+	if e.migrateLocked() {
+		e.Home.save(e.state)
+	}
+	e.mu.Unlock()
 	if c := basalt.Choose(e.computer); c.Engine == basalt.Caldera {
 		e.carries = e.Packs.Carries(c.Chip)
 	}
@@ -128,6 +137,9 @@ func New(home Home, source machine.Source) (*Engine, error) {
 // Run does the work nobody asks for: ending old leases, tuning when idle.
 func (e *Engine) Run() {
 	go func() { // carry on where the last run stopped
+		if e.strataHere() {
+			e.stopStrata(e.strata()) // one that a crashed Saya left behind would keep the card's memory
+		}
 		e.mu.Lock()
 		unfinished := e.state.Unfinished
 		e.mu.Unlock()
@@ -137,7 +149,7 @@ func (e *Engine) Run() {
 		}
 		if id := e.lastModel(); id != "" && e.Ready() {
 			if err := e.Load(id); err != nil {
-				e.note("problem", "%s could not be loaded again: %v", id, err)
+				e.problem(fmt.Sprintf("%s could not be loaded again: %v.", id, err), err)
 			}
 		}
 	}()
@@ -216,10 +228,49 @@ func (e *Engine) note(kind, format string, a ...any) {
 }
 
 func (e *Engine) noteLocked(kind, format string, a ...any) {
-	e.events = append(e.events, Event{time.Now(), kind, fmt.Sprintf(format, a...)})
+	e.addLocked(Event{At: time.Now(), Kind: kind, Text: fmt.Sprintf(format, a...)})
+}
+
+func (e *Engine) addLocked(ev Event) {
+	e.events = append(e.events, ev)
 	if len(e.events) > 200 {
 		e.events = e.events[len(e.events)-200:]
 	}
+}
+
+func (e *Engine) problem(text string, err error) {
+	e.mu.Lock()
+	e.problemLocked(text, err)
+	e.mu.Unlock()
+}
+
+// problemLocked adds a problem with its cause. When the cause is one the user
+// can do something about, text gives way to a plain sentence that says what,
+// and the error itself goes to the details.
+func (e *Engine) problemLocked(text string, err error) {
+	ev := Event{At: time.Now(), Kind: "problem", Text: text, Cause: string(fault.Of(err)), Detail: err.Error()}
+	if say := plainText(err); say != "" {
+		ev.Text = say
+	}
+	e.addLocked(ev)
+}
+
+// plainText is what the user is told for a cause, or empty when only the caller knows what to say.
+func plainText(err error) string {
+	c := fault.Of(err)
+	if c == fault.Engine {
+		return ""
+	}
+	if say := fault.PlainOf(err); say != "" {
+		return say
+	}
+	return map[fault.Cause]string{
+		fault.Network:     "Saya could not reach the internet. Check the connection, then press Try again. Nothing is lost: the download carries on where it stopped.",
+		fault.Disk:        "The drive is full. Free some space, then press Try again. Nothing is lost: the download carries on where it stopped.",
+		fault.Fingerprint: "A downloaded file was not the expected one, so Saya threw it away. Press Try again to download it once more.",
+		fault.Permission:  "Saya is not allowed to use a file or a device that it needs. The details say which one.",
+		fault.Tools:       "A program that Saya needs for the setup is missing. Install it, then press Try again.",
+	}[c]
 }
 
 // change edits what is remembered and writes it down.
@@ -327,7 +378,7 @@ func (e *Engine) Pick(name, preferred string) (string, error) {
 		}
 		first := ""
 		for _, m := range e.models { // a pack is faster, when there is an engine for it
-			if m.Error != "" || m.Info.Embedding {
+			if m.Error != "" || m.Info.Embedding || e.unfitWhyLocked(m) != "" {
 				continue
 			}
 			if c := basalt.Choose(e.computer); m.Pack && c.Refuses(m) == "" && e.Packs.Installed(c.Engine) {
@@ -389,31 +440,38 @@ func (e *Engine) takeRoom(ctx context.Context) error {
 
 func (e *Engine) giveRoom() { <-e.room }
 
-// refreshDevices looks at the cards and their free memory.
-func (e *Engine) refreshDevices(ctx context.Context) error {
-	b := e.build()
-	if b == "" {
-		if e.packEngine() == "" {
+// refreshDevices looks at the cards and their free memory, as llama.cpp sees them.
+func (e *Engine) refreshDevices(ctx context.Context) error { return e.refreshCards(ctx, false) }
+
+// refreshCards looks at the cards and their free memory. A pack, or a model
+// that Strata keeps, never needs llama.cpp, so then the computer's own check is
+// used. That way a llama.cpp that cannot start does not stop Basalt or Caldera.
+func (e *Engine) refreshCards(ctx context.Context, pack bool) error {
+	if !pack {
+		if b := e.build(); b != "" {
+			devs, err := e.Runtime.Devices(ctx, b)
+			if err == nil {
+				e.mu.Lock()
+				e.devices = realCards(devs, e.computer)
+				e.mu.Unlock()
+				return nil
+			}
+			if e.packEngine() == "" {
+				return err
+			}
+		} else if e.packEngine() == "" {
 			return errors.New("Saya is not set up yet")
 		}
-		e.look()
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		e.devices = nil
-		for i, c := range e.computer.Cards {
-			if e.cardPlaceLocked(i) >= 0 {
-				e.devices = append(e.devices, llama.Device{ID: fmt.Sprintf("card%d", len(e.devices)), Name: c.Name, Total: int(c.Memory >> 20), Free: int(c.Free >> 20)})
-			}
-		}
-		return nil
 	}
-	devs, err := e.Runtime.Devices(ctx, b)
-	if err != nil {
-		return err
-	}
+	e.look()
 	e.mu.Lock()
-	e.devices = realCards(devs, e.computer)
-	e.mu.Unlock()
+	defer e.mu.Unlock()
+	e.devices = nil
+	for i, c := range e.computer.Cards {
+		if e.cardPlaceLocked(i) >= 0 {
+			e.devices = append(e.devices, llama.Device{ID: fmt.Sprintf("card%d", len(e.devices)), Name: c.Name, Total: int(c.Memory >> 20), Free: int(c.Free >> 20)})
+		}
+	}
 	return nil
 }
 
@@ -706,7 +764,7 @@ func (e *Engine) start(r *running, m library.Model) {
 	r.err = err
 	if err != nil {
 		delete(e.running, r.id)
-		e.noteLocked("problem", "%s could not be loaded: %v.", r.name, err)
+		e.problemLocked(fmt.Sprintf("%s could not be loaded: %v.", r.name, err), err)
 	} else {
 		r.state = "ready"
 		r.used = time.Now()
@@ -760,18 +818,35 @@ func (e *Engine) forgetLocked(r *running) {
 }
 
 func (e *Engine) startModel(r *running, m library.Model) error {
-	if err := e.refreshDevices(e.ctx); err != nil {
+	if err := e.refreshCards(e.ctx, m.Pack || m.Runner != ""); err != nil {
 		return err
 	}
-	recipe, proc, err := e.startFile(r, m)
+	var recipe llama.Recipe
+	var proc *llama.Process
+	e.mu.Lock()
+	why := e.unfitWhyLocked(m)
+	e.mu.Unlock()
+	err := fmt.Errorf("it did not work here before (%s)", why)
+	if why == "" {
+		recipe, proc, err = e.startFile(r, m)
+	}
 	failed := []string{m.ID}
 	for err != nil && (m.Pack || m.Runner != "") && e.ctx.Err() == nil {
-		// Another pack of the same model comes next, and llama.cpp with a GGUF file last.
+		// Another pack of the same model comes next, and llama.cpp with a GGUF file
+		// last. When the engine itself failed, no other pack is worth a try.
+		switch kind := loadKind(err); {
+		case kind == "file":
+			e.markUnfit(m, err)
+		case kind == "engine" && m.Pack:
+			e.setPackFault(err)
+		case kind == "engine":
+			e.markUnfit(m, err)
+		}
 		other, ok := e.standIn(m, failed)
 		if !ok {
 			return fmt.Errorf("%w. llama.cpp can take over if you also get this model as a GGUF file", err)
 		}
-		e.note("problem", "%s cannot be used (%v). %s takes over.", m.Name, err, other.Name)
+		e.problem(fmt.Sprintf("%s cannot be used (%v). %s takes over.", m.Name, err, other.Name), err)
 		m, failed = other, append(failed, other.ID)
 		recipe, proc, err = e.startFile(r, m)
 	}
@@ -811,7 +886,10 @@ func (e *Engine) standIn(m library.Model, failed []string) (library.Model, bool)
 			if m.Family == "" || x.Family != m.Family || kind(x) != next || x.Error != "" || slices.Contains(failed, x.ID) {
 				continue
 			}
-			if (next == 0 && c.Refuses(x) == "") || next == 1 || (next == 2 && llama) {
+			if e.unfitWhyLocked(x) != "" {
+				continue
+			}
+			if (next == 0 && c.Refuses(x) == "" && e.packFaultLocked() == "") || next == 1 || (next == 2 && llama) {
 				return x, true
 			}
 		}
@@ -821,21 +899,55 @@ func (e *Engine) standIn(m library.Model, failed []string) (library.Model, bool)
 
 var errNonsense = errors.New("it answers with nonsense on this card")
 
+// loadKind sorts a failed load. "file": another file of the model may work,
+// because this one gave wrong answers or did not fit. "engine": the engine
+// itself stopped, so only another engine helps. "other": neither is known.
+func loadKind(err error) string {
+	switch {
+	case errors.Is(err, errNonsense), errors.Is(err, llama.ErrNoMemory):
+		return "file"
+	case fault.Of(err) == fault.Engine:
+		return "engine"
+	}
+	return "other"
+}
+
+// How long a test question may take. The first answer on a card can be slow
+// while the engine warms up, so a question that runs out of time is asked once
+// more with the longer limit. These are variables for tests.
+var (
+	answerLimit  = 3 * time.Minute
+	answerLonger = 10 * time.Minute
+)
+
+var errTooSlow = errors.New("it is too slow to answer the test questions")
+
 // sane asks a freshly loaded pack two questions of a few hundred words, once
 // for each pack and computer. Krater's makers report that on Radeon cards the
-// NVFP4 packs can break down for prompts of 255 to 1,023 tokens.
+// NVFP4 packs can break down for prompts of 255 to 1,023 tokens. Only a wrong
+// answer says that the file does not work here; a slow one does not.
 func (e *Engine) sane(m library.Model, p *llama.Process) error {
 	e.mu.Lock()
-	key := e.tuneKeyLocked(m)
+	key := e.provenKeyLocked(m)
 	proven := e.state.Proven[key]
 	e.mu.Unlock()
 	if proven {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(e.ctx, 3*time.Minute)
-	defer cancel()
+	ask := func(prompt string, limit time.Duration) (llama.Reply, error) {
+		ctx, cancel := context.WithTimeout(e.ctx, limit)
+		defer cancel()
+		return p.Ask(ctx, prompt, 400, false)
+	}
 	for _, words := range []int{230, 600} {
-		a, err := p.Ask(ctx, "Remember this: the harbour code is 7491.\n\n"+passage(int64(words), words)+"\n\nWhat is the harbour code? Reply with only the number.", 400, false)
+		prompt := "Remember this: the harbour code is 7491.\n\n" + passage(int64(words), words) + "\n\nWhat is the harbour code? Reply with only the number."
+		a, err := ask(prompt, answerLimit)
+		if errors.Is(err, context.DeadlineExceeded) && e.ctx.Err() == nil {
+			a, err = ask(prompt, answerLonger)
+		}
+		if errors.Is(err, context.DeadlineExceeded) && e.ctx.Err() == nil {
+			return errTooSlow
+		}
 		if err != nil {
 			return err
 		}
@@ -888,7 +1000,7 @@ func (e *Engine) startFile(r *running, m library.Model) (llama.Recipe, *llama.Pr
 func (e *Engine) launch(ctx context.Context, m library.Model, recipe llama.Recipe, r *running) (*llama.Process, error) {
 	need := int(m.Info.Weights()>>20)*11/10 + 1024
 	for {
-		if err := e.refreshDevices(ctx); err != nil {
+		if err := e.refreshCards(ctx, m.Pack || m.Runner != ""); err != nil {
 			return nil, err
 		}
 		e.mu.Lock()
@@ -941,24 +1053,24 @@ func (e *Engine) run(ctx context.Context, m library.Model, recipe llama.Recipe, 
 	if c.Engine != recipe.Build {
 		return nil, fmt.Errorf("%s does not fit this computer", engineName(recipe.Build))
 	}
-	gpu, reserve, name, err := func() (int, int, string, error) {
+	card, reserve, name, err := func() (machine.Card, int, string, error) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		if c.Card < 0 || c.Card >= len(e.computer.Cards) {
-			return 0, 0, "", errors.New("the graphics card is not seen any more")
+			return machine.Card{}, 0, "", errors.New("the graphics card is not seen any more")
 		}
-		gpu, place := e.computer.Cards[c.Card].Index, e.cardPlaceLocked(c.Card)
+		card, place := e.computer.Cards[c.Card], e.cardPlaceLocked(c.Card)
 		reserve, name := 0, "card"
 		if place >= 0 && place < len(e.devices) {
 			reserve, name = e.owedLocked(place), e.devices[place].ID
 		}
-		return gpu, reserve, name, nil
+		return card, reserve, name, nil
 	}()
 	if err != nil {
 		return nil, err
 	}
 	cardBefore, ramBefore := free(c.Card)
-	p, err := e.Packs.Start(ctx, m, recipe, max(gpu, 0), reserve, log)
+	p, err := e.Packs.Start(ctx, m, recipe, card, reserve, log)
 	if err != nil {
 		return nil, err
 	}
@@ -998,14 +1110,7 @@ func (e *Engine) plain(m library.Model) llama.Recipe {
 	defer e.mu.Unlock()
 	s := e.state.Settings
 	r := llama.Recipe{Build: build}
-	big := len(e.devices) > 0 && e.devices[0].Total >= 7000
-	type size struct{ context, slots int }
-	table := map[string]size{"balanced": {65536, 2}, "fast": {16384, 1}, "long": {262144, 1}, "many": {131072, 8}}
-	if !big {
-		table = map[string]size{"balanced": {8192, 1}, "fast": {4096, 1}, "long": {32768, 1}, "many": {16384, 4}}
-	}
-	t := table[s.Goal]
-	r.Context, r.Slots = t.context, t.slots
+	r.Context, r.Slots = goalSize(s.Goal, len(e.devices) > 0 && e.devices[0].Total >= 7000)
 	if s.Context > 0 {
 		r.Context = s.Context
 	}
@@ -1014,6 +1119,64 @@ func (e *Engine) plain(m library.Model) llama.Recipe {
 	}
 	r.Images = m.Images != "" && !slices.Contains(s.NoImages, m.ID)
 	return r
+}
+
+// provenKeyLocked names a passed answer check. Wrong answers come from the
+// file, the engine, the card and its driver, or the kernel, and not from the goal.
+func (e *Engine) provenKeyLocked(m library.Model) string {
+	engine := e.engineOfLocked(m)
+	var card machine.Card
+	if c := basalt.Choose(e.computer); m.Pack && c.Card >= 0 {
+		card = e.computer.Cards[c.Card]
+	} else if m.Runner == "strata" {
+		card, _ = strataCard(e.computer)
+	}
+	return strings.Join([]string{"answers", e.fileOfLocked(m), engine + "-" + e.engineVersion(engine), card.PCIID, card.Name, card.Arch, card.Driver, e.computer.OS.Kernel}, "/")
+}
+
+// migrateLocked moves what was kept under this computer's old fingerprint to
+// its new one, so that a change in how the fingerprint is made loses nothing.
+func (e *Engine) migrateLocked() bool {
+	now, moved := e.computer.Fingerprint(), false
+	for _, old := range e.computer.OldFingerprints() {
+		if old == now {
+			continue
+		}
+		for key, rec := range e.state.Tuned {
+			if strings.Contains(key, "/"+old+"/") {
+				delete(e.state.Tuned, key)
+				e.state.Tuned[strings.Replace(key, "/"+old+"/", "/"+now+"/", 1)] = rec
+				moved = true
+			}
+		}
+		for key, list := range e.state.Unfit {
+			if rest, ok := strings.CutPrefix(key, old+"/"); ok {
+				delete(e.state.Unfit, key)
+				e.state.Unfit[now+"/"+rest] = list
+				moved = true
+			}
+		}
+		for key, why := range e.state.PackFault {
+			if rest, ok := strings.CutPrefix(key, old+"/"); ok {
+				delete(e.state.PackFault, key)
+				e.state.PackFault[now+"/"+rest] = why
+				moved = true
+			}
+		}
+	}
+	return moved
+}
+
+// goalSize is the conversation length and the number of users for a goal,
+// before anything was tuned. big is a card of 7 GB or more.
+func goalSize(goal string, big bool) (context, slots int) {
+	type size struct{ context, slots int }
+	table := map[string]size{"balanced": {65536, 2}, "fast": {16384, 1}, "long": {262144, 1}, "many": {131072, 8}}
+	if !big {
+		table = map[string]size{"balanced": {8192, 1}, "fast": {4096, 1}, "long": {32768, 1}, "many": {16384, 4}}
+	}
+	t := table[goal]
+	return t.context, t.slots
 }
 
 // tuneKey names a tuning result. It changes when the computer, the model file,

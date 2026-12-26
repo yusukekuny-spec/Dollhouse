@@ -1,10 +1,12 @@
 package machine
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -83,7 +85,7 @@ func (m *Machine) scanNVIDIA(s Source, pci []pciDevice) {
 		if convErr != nil {
 			continue
 		}
-		c := Card{Vendor: NVIDIA, Index: index, PCIAddress: shortPCI(r[1]), Name: withMaker("NVIDIA", r[2]), Driver: r[5]}
+		c := Card{Vendor: NVIDIA, Index: index, ROCm: -1, PCIAddress: shortPCI(r[1]), Name: withMaker("NVIDIA", r[2]), Driver: r[5]}
 		c.Memory, c.Free = mib(r[3]), mib(r[4])
 		if c.Memory == 0 && s.Arch == "arm64" {
 			// DGX Spark: the chip has no memory of its own and reports none.
@@ -105,7 +107,7 @@ func (m *Machine) scanNVIDIA(s Source, pci []pciDevice) {
 		if pciVendors[d.vendor] != NVIDIA || seen[d.address] {
 			continue
 		}
-		c := Card{Vendor: NVIDIA, Index: -1, PCIAddress: d.address, PCIID: d.id(), Name: withMaker("NVIDIA", pciName(s, d))}
+		c := Card{Vendor: NVIDIA, Index: -1, ROCm: -1, PCIAddress: d.address, PCIID: d.id(), Name: withMaker("NVIDIA", pciName(s, d))}
 		switch {
 		case d.driver == "nouveau":
 			c.Problem = "It is using the open nouveau driver. AI engines need NVIDIA's own driver."
@@ -193,7 +195,7 @@ var amdIntegrated = map[string]bool{
 }
 
 func (m *Machine) scanAMD(s Source, pci []pciDevice) {
-	archs := kfdArchs(s)
+	archs, rocm := kfdArchs(s)
 	index := 0
 	for _, d := range pci {
 		if pciVendors[d.vendor] != AMD {
@@ -201,7 +203,7 @@ func (m *Machine) scanAMD(s Source, pci []pciDevice) {
 		}
 		dir := "/sys/bus/pci/devices/" + d.address
 		c := Card{
-			Vendor: AMD, Index: -1, PCIAddress: d.address, PCIID: d.id(), Arch: archs[d.address],
+			Vendor: AMD, Index: -1, ROCm: -1, PCIAddress: d.address, PCIID: d.id(), Arch: archs[d.address],
 			Name: withMaker("AMD", pciName(s, d)), Driver: s.read("/sys/module/amdgpu/version"),
 		}
 		total, _ := strconv.ParseUint(s.read(dir+"/mem_info_vram_total"), 10, 64)
@@ -224,7 +226,7 @@ func (m *Machine) scanAMD(s Source, pci []pciDevice) {
 		case c.Arch == "":
 			c.Problem = "The amdgpu driver does not offer this card for computing (it is missing from /sys/class/kfd)."
 		default:
-			c.Index = index
+			c.Index, c.ROCm = index, rocm[d.address]
 			index++
 			if s.CanOpen != nil {
 				if err := s.CanOpen(s.path("/dev/kfd")); err != nil {
@@ -236,11 +238,18 @@ func (m *Machine) scanAMD(s Source, pci []pciDevice) {
 	}
 }
 
-// kfdArchs reads each AMD card's architecture from the kernel, by PCI address.
-func kfdArchs(s Source) map[string]string {
+// kfdArchs reads each AMD card's architecture from the kernel, by PCI address,
+// and its place among the kernel's computing cards, which is how ROCm counts them.
+func kfdArchs(s Source) (map[string]string, map[string]int) {
 	const base = "/sys/class/kfd/kfd/topology/nodes"
-	out := map[string]string{}
-	for _, node := range s.list(base) {
+	out, place := map[string]string{}, map[string]int{}
+	nodes := s.list(base)
+	slices.SortFunc(nodes, func(a, b string) int {
+		x, _ := strconv.Atoi(a)
+		y, _ := strconv.Atoi(b)
+		return cmp.Compare(x, y)
+	})
+	for _, node := range nodes {
 		p := map[string]uint64{}
 		for _, line := range strings.Split(s.read(base+"/"+node+"/properties"), "\n") {
 			if f := strings.Fields(line); len(f) == 2 {
@@ -257,8 +266,9 @@ func kfdArchs(s Source) map[string]string {
 		addr := fmt.Sprintf("%04x:%02x:%02x.%x", p["domain"], loc>>8&0xff, loc>>3&0x1f, loc&7)
 		// 110000 is gfx1100 and 90010 is gfx90a: the last part is one hex digit.
 		out[addr] = fmt.Sprintf("gfx%d%d%x", v/10000, v/100%100, v%100)
+		place[addr] = len(place)
 	}
-	return out
+	return out, place
 }
 
 // --- Intel
@@ -269,7 +279,7 @@ func (m *Machine) scanIntel(s Source, pci []pciDevice) {
 		if pciVendors[d.vendor] != Intel {
 			continue
 		}
-		c := Card{Vendor: Intel, Index: -1, PCIAddress: d.address, PCIID: d.id(), Name: withMaker("Intel", pciName(s, d))}
+		c := Card{Vendor: Intel, Index: -1, ROCm: -1, PCIAddress: d.address, PCIID: d.id(), Name: withMaker("Intel", pciName(s, d))}
 		switch {
 		case strings.HasPrefix(d.device, "56"):
 			c.Arch = "alchemist"

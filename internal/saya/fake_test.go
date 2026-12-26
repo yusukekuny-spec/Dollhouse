@@ -66,6 +66,9 @@ func fakeServer() {
 		fmt.Println("error: this card is not supported")
 		os.Exit(78)
 	}
+	if pack { // the card that ROCm is shown
+		os.WriteFile(filepath.Join(os.Getenv("SAYA_TEST_DIR"), "rocr"), []byte(os.Getenv("ROCR_VISIBLE_DEVICES")), 0o644)
+	}
 	b, _ := json.Marshal(os.Args[1:])
 	f, _ := os.OpenFile(filepath.Join(os.Getenv("SAYA_TEST_DIR"), "started"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	fmt.Fprintln(f, string(b))
@@ -84,7 +87,25 @@ func fakeServer() {
 		k, _ := os.ReadFile(option("--api-key-file"))
 		key = strings.TrimSpace(string(k))
 	}
-	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "{}") })
+	asked := 0 // a pack server answers as Basalt and Caldera do: first before the load starts, then while loading
+	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		if !pack {
+			fmt.Fprint(w, "{}")
+			return
+		}
+		switch asked++; {
+		case asked <= 1:
+			fmt.Fprint(w, `{"service":"basalt","loaded":false,"loading":false}`)
+		case asked <= 2:
+			w.WriteHeader(503)
+			fmt.Fprint(w, `{"service":"basalt","status":"loading","loaded":false,"loading":true}`)
+		case string(broken) == "load": // the load failed; the server ends a moment later
+			fmt.Println("[server] error: HIP error: invalid device function")
+			fmt.Fprint(w, `{"service":"basalt","loaded":false,"loading":false}`)
+		default:
+			fmt.Fprint(w, `{"service":"basalt","loaded":true,"loading":false}`)
+		}
+	})
 	http.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+key {
 			w.WriteHeader(401)
@@ -115,6 +136,13 @@ func fakeServer() {
 			time.Sleep(300 * time.Millisecond)
 		}
 		write = k.reply(write)
+		// "slowfirst": the first answer of the pack is slow, as on a card that warms up. "slow": every answer is.
+		if marker := filepath.Join(os.Getenv("SAYA_TEST_DIR"), "answered"); string(broken) == "slow" || string(broken) == "slowfirst" {
+			if _, err := os.Stat(marker); err != nil || string(broken) == "slow" {
+				os.WriteFile(marker, nil, 0o644)
+				time.Sleep(400 * time.Millisecond)
+			}
+		}
 		timings := map[string]any{"prompt_per_second": 1000.0, "predicted_per_second": write, "predicted_n": 20}
 		if q.Stream {
 			w.Header().Set("Content-Type", "text/event-stream")

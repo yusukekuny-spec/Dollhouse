@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"dollhouse/engine/internal/fault"
 )
 
 // LocalClient talks to engines on this computer. It ignores proxy settings.
@@ -32,16 +34,19 @@ func Download(ctx context.Context, url, dest, sha string) error {
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("the download failed: %w", errors.Join(err, context.Cause(ctx)))
+		return fault.Newf(fault.Network, "the download failed: %w", errors.Join(err, context.Cause(ctx)))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("the download failed: %s answered %s", req.URL.Host, resp.Status)
+		return fault.Newf(fault.Network, "the download failed: %s answered %s", req.URL.Host, resp.Status)
 	}
 	body := readerFunc(func(p []byte) (int, error) {
 		n, err := resp.Body.Read(p)
 		if n > 0 {
 			stalled.Reset(time.Minute)
+		}
+		if err != nil && err != io.EOF {
+			err = fault.Newf(fault.Network, "the download stopped: %w", errors.Join(err, context.Cause(ctx)))
 		}
 		return n, err
 	})
@@ -65,17 +70,17 @@ func CopyVerified(src, dest, sha string) error {
 func writeVerified(r io.Reader, dest, sha string) error {
 	f, err := os.Create(dest)
 	if err != nil {
-		return err
+		return fault.Sort(err)
 	}
 	sum := sha256.New()
 	_, err = io.Copy(io.MultiWriter(f, sum), r)
 	if err = errors.Join(err, f.Close()); err != nil {
 		os.Remove(dest)
-		return err
+		return fault.Sort(err)
 	}
 	if got := hex.EncodeToString(sum.Sum(nil)); got != sha {
 		os.Remove(dest)
-		return fmt.Errorf("the file is not the expected one (its fingerprint is %s, not %s), so it was not installed", got, sha)
+		return fault.Newf(fault.Fingerprint, "the file is not the expected one (its fingerprint is %s, not %s), so it was not installed", got, sha)
 	}
 	return nil
 }
@@ -183,6 +188,9 @@ func (t *Tail) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+// String is all that was kept.
+func (t *Tail) String() string { return string(t.buf) }
 
 // LastLine is the last line with text in it.
 func (t *Tail) LastLine() string {

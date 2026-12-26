@@ -40,7 +40,8 @@ func Main(m *testing.M) {
 
 // New serves an archive that holds the stand-in and returns an adapter for it.
 // Files named in the returned folder change how it behaves:
-// "fail" makes it refuse to start, "mute" makes its answers wrong.
+// "fail" makes it refuse to start, "mute" makes its answers wrong, "hang"
+// makes it wait without a word.
 func New(t testing.TB) (engine *strata.Engine, control string) {
 	t.Helper()
 	control = t.TempDir()
@@ -121,6 +122,10 @@ func run(role string, args []string) int {
 	if exists(dir, "fail") {
 		fmt.Println("    Loading the model")
 		fmt.Fprintln(os.Stderr, "strata: not enough device memory")
+		return 5
+	}
+	if exists(dir, "hang") { // as when a download or a load gets stuck without a word
+		time.Sleep(time.Minute)
 		return 5
 	}
 	if exists(dir, "no-engine") {

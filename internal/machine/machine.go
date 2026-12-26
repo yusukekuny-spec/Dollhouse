@@ -37,6 +37,7 @@ type Machine struct {
 type OS struct {
 	Name   string `json:"name"`
 	ID     string `json:"id"`
+	Like   string `json:"like,omitempty"` // the systems it is built on, "arch" for CachyOS
 	Kernel string `json:"kernel"`
 	Arch   string `json:"arch"`  // Go's names: amd64, arm64
 	Glibc  string `json:"glibc"` // "2.39"; empty when this Linux has no glibc or it could not be read
@@ -76,7 +77,10 @@ type Card struct {
 	Vendor string `json:"vendor"`
 	Name   string `json:"name"`
 	// Index is the number the maker's own tools give this card, -1 when unknown.
-	Index      int    `json:"index"`
+	Index int `json:"index"`
+	// ROCm is the number ROCm gives an AMD card: its place among the kernel's
+	// computing cards, built-in graphics included. -1 when unknown.
+	ROCm       int    `json:"rocm"`
 	PCIAddress string `json:"pci_address,omitempty"`
 	PCIID      string `json:"pci_id,omitempty"` // "10de:2684"
 	// Arch is "cuda8.9" for NVIDIA and "gfx1100" for AMD; empty when unknown.
@@ -103,14 +107,25 @@ func (c Card) ID() string {
 }
 
 // Fingerprint changes when something changes that makes old settings doubtful:
-// a card, a driver, or the amount of memory. Free memory does not count.
+// a card, a driver, or the amount of memory. Free memory does not count, and
+// memory counts to the nearest 2 GiB, because kernels report it a little differently.
 func (m Machine) Fingerprint() string {
+	return m.fingerprint(fmt.Sprint((m.Memory.Usable() + 1<<30) >> 31 << 1))
+}
+
+// OldFingerprints are the fingerprints that earlier versions gave this
+// computer, so that what was kept under them can be found again.
+func (m Machine) OldFingerprints() []string {
+	return []string{m.fingerprint(fmt.Sprint(m.Memory.Usable() >> 30))} // whole GiB, before memory was rounded
+}
+
+func (m Machine) fingerprint(memory string) string {
 	var parts []string
 	for _, c := range m.Cards {
 		parts = append(parts, strings.Join([]string{c.ID(), c.PCIID, c.Name, c.Arch, c.Driver, fmt.Sprint(c.Memory >> 20)}, "|"))
 	}
 	sort.Strings(parts)
-	parts = append(parts, m.CPU.Model, fmt.Sprint(m.Memory.Usable()>>30), m.OS.Arch)
+	parts = append(parts, m.CPU.Model, memory, m.OS.Arch)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\n")))
 	return hex.EncodeToString(sum[:8])
 }

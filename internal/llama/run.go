@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/library"
 )
 
@@ -69,7 +70,8 @@ func (r Recipe) Arguments(m library.Model, port int, cards []Share) []string {
 	case r.Draft == "mtp":
 		add("--spec-type", "draft-mtp", "--spec-draft-n-max", strconv.Itoa(max(r.DraftN, 1)))
 	case r.Draft == "dflash2" && m.Draft != "":
-		add("--spec-type", "draft-dflash2", "-md", m.Draft, "--spec-draft-n-max", strconv.Itoa(max(r.DraftN, 1)))
+		// draft-dflash takes any helper of the DFlash kind; draft-dflash2 refuses the others.
+		add("--spec-type", "draft-dflash", "-md", m.Draft, "--spec-draft-n-max", strconv.Itoa(max(r.DraftN, 1)))
 	}
 	if r.MoECache {
 		add("--moe-cache-fit")
@@ -79,10 +81,7 @@ func (r Recipe) Arguments(m library.Model, port int, cards []Share) []string {
 		margin = 1024
 	}
 	if r.Images && m.Images != "" {
-		add("--mmproj", m.Images)
-		if st, err := os.Stat(m.Images); err == nil {
-			margin += int(st.Size() >> 20) // --fit does not promise to count this file
-		}
+		add("--mmproj", m.Images) // the server counts its memory in --fit-target itself
 	}
 	if len(cards) == 0 {
 		add("--fit-target", strconv.Itoa(margin))
@@ -122,6 +121,7 @@ type Process struct {
 
 	mu     sync.Mutex
 	loaded bool
+	heard  time.Time          // the start, or its last line while loading
 	usage  map[string]float64 // MiB by device
 	lines  []string
 	fault  string
@@ -175,7 +175,7 @@ func (r Runtime) Start(ctx context.Context, m library.Model, rec Recipe, cards [
 	cmd := exec.Command(r.Program(rec.Build), rec.Arguments(m, port, cards)...)
 	cmd.Env = append(environment(), "LLAMA_API_KEY="+key) // not on the command line, where others could read it
 	cmd.Dir = filepath.Dir(r.Program(rec.Build))
-	return Launch(ctx, "llama.cpp", cmd, port, key, logFile)
+	return Launch(ctx, "llama.cpp", cmd, port, key, logFile, Watch{Quiet: QuietFor(m.Info.Size)})
 }
 
 // Address makes up a free port and a key for a model server.
@@ -186,9 +186,36 @@ func Address() (port int, key string, err error) {
 	return port, hex.EncodeToString(secret), err
 }
 
+// Health reads a server's answer to /health. ready is true once the model is
+// loaded; an error means that the load failed and the server will not be ready.
+type Health func(code int, body []byte) (ready bool, err error)
+
+// Watch says how Launch knows that a server is ready.
+type Watch struct {
+	Health Health // nil: any 200 means ready
+	// Quiet is how long the server may neither be ready nor write a line
+	// before it counts as stuck. Zero means QuietLimit.
+	Quiet time.Duration
+}
+
+// QuietLimit is how long a loading server may say nothing. It is a variable for tests.
+var QuietLimit = 10 * time.Minute
+
+// ErrStuck is a server that stopped making progress while it loaded.
+var ErrStuck = errors.New("it stopped making progress while loading")
+
+// QuietFor allows a large file more time, because reading it can take minutes
+// between two lines.
+func QuietFor(size uint64) time.Duration {
+	if size > 20e9 {
+		return 2 * QuietLimit
+	}
+	return QuietLimit
+}
+
 // Launch starts a model server and returns once it can answer.
-func Launch(ctx context.Context, engine string, cmd *exec.Cmd, port int, key, logFile string) (*Process, error) {
-	p := &Process{URL: "http://127.0.0.1:" + strconv.Itoa(port), Key: key, engine: engine, cmd: cmd, done: make(chan struct{}), usage: map[string]float64{}}
+func Launch(ctx context.Context, engine string, cmd *exec.Cmd, port int, key, logFile string, watch Watch) (*Process, error) {
+	p := &Process{URL: "http://127.0.0.1:" + strconv.Itoa(port), Key: key, engine: engine, cmd: cmd, done: make(chan struct{}), usage: map[string]float64{}, heard: time.Now()}
 	out, w, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -207,15 +234,30 @@ func Launch(ctx context.Context, engine string, cmd *exec.Cmd, port int, key, lo
 	}()
 	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
+	quiet := cmpOr(watch.Quiet, QuietLimit)
 	for {
+		if p.quietFor() > quiet {
+			p.Stop()
+			return nil, fmt.Errorf("%w: %s neither answered nor wrote anything for %.0f minutes. It last said: %s", ErrStuck, engine, quiet.Minutes(), p.lastLines(3))
+		}
 		select {
 		case <-ctx.Done():
 			p.Stop()
 			return nil, ctx.Err()
 		case <-p.done:
-			return nil, errors.New(p.problem())
+			p.keepEngineLog(logFile)
+			return nil, p.problem()
 		case <-tick.C:
-			if p.Healthy(ctx) {
+			ready, err := p.health(ctx, watch.Health)
+			if err != nil {
+				p.Stop()
+				p.keepEngineLog(logFile)
+				if problem := p.problem(); !errors.As(problem, new(*fault.Error)) || p.hasReason() {
+					return nil, problem // its own words say why
+				}
+				return nil, fault.Newf(fault.Engine, "%s could not load the model: %v", engine, err)
+			}
+			if ready {
 				p.mu.Lock()
 				p.loaded = true
 				p.mu.Unlock()
@@ -261,30 +303,132 @@ func (p *Process) read(out io.ReadCloser, logFile string) {
 		if strings.Contains(line, " E ") || strings.Contains(strings.ToLower(line), "error") {
 			p.fault = strings.TrimSpace(stamp.ReplaceAllString(line, ""))
 		}
+		p.heard = time.Now()
 		if p.lines = append(p.lines, line); len(p.lines) > 40 {
 			p.lines = p.lines[1:]
 		}
-		p.loaded = strings.Contains(line, "server_on_li") || strings.Contains(line, "listening on http://127")
+		p.loaded = p.loaded || strings.Contains(line, "server_on_li") || strings.Contains(line, "listening on http://127")
 		p.mu.Unlock()
 	}
 	io.Copy(io.Discard, out) // a very long line must not block the server
 }
 
-func (p *Process) problem() string {
+// ErrNoMemory is a model that did not fit in the memory that was free.
+var ErrNoMemory = errors.New("there is not enough free memory for the model")
+
+// problem says why the server ended before it was ready. Unless it ran out of
+// memory or did not know the model, the engine itself failed.
+func (p *Process) problem() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	all := strings.ToLower(strings.Join(p.lines, "\n"))
 	switch {
-	case strings.Contains(all, "out of memory") || strings.Contains(all, "failed to allocate") || strings.Contains(all, "unable to allocate"):
-		return "there is not enough free memory for the model"
+	case strings.Contains(all, "out of memory") || strings.Contains(all, "outofmemory") || strings.Contains(all, "outofdevicememory") ||
+		strings.Contains(all, "failed to allocate") || strings.Contains(all, "unable to allocate") || strings.Contains(all, "device memory allocation of size"):
+		return ErrNoMemory // hipErrorOutOfMemory and Vulkan's ErrorOutOfDeviceMemory included
 	case strings.Contains(all, "unknown model architecture"):
-		return "this version of " + p.engine + " does not know this kind of model"
+		return errors.New("this version of " + p.engine + " does not know this kind of model")
 	}
-	last := p.fault
+	last := p.reasonLocked()
+	if last == "" {
+		last = p.fault
+	}
 	if last == "" && len(p.lines) > 0 {
 		last = stamp.ReplaceAllString(p.lines[len(p.lines)-1], "")
 	}
-	return p.engine + " stopped: " + last
+	return fault.Newf(fault.Engine, "%s stopped: %s", p.engine, last)
+}
+
+func (p *Process) quietFor() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return time.Since(p.heard)
+}
+
+// lastLines is the end of what the server wrote while loading.
+func (p *Process) lastLines(n int) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []string
+	for _, l := range p.lines[max(0, len(p.lines)-n):] {
+		out = append(out, strings.TrimSpace(stamp.ReplaceAllString(l, "")))
+	}
+	if len(out) == 0 {
+		return "nothing"
+	}
+	return strings.Join(out, " / ")
+}
+
+func cmpOr(d, fallback time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return fallback
+}
+
+// keepEngineLog copies the engine's own log, which Caldera and Basalt keep in
+// a folder of their own, beside Saya's log, so that it is among the files to send.
+func (p *Process) keepEngineLog(logFile string) {
+	p.mu.Lock()
+	from := ""
+	for _, l := range p.lines {
+		if _, path, ok := strings.Cut(l, "engine log:"); ok {
+			from = strings.TrimSpace(path)
+		}
+	}
+	p.mu.Unlock()
+	if from == "" || logFile == "" {
+		return
+	}
+	in, err := os.Open(from)
+	if err != nil {
+		return
+	}
+	defer in.Close()
+	st, err := in.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return
+	}
+	in.Seek(max(0, st.Size()-4<<20), io.SeekStart) // the end says why
+	out, err := os.Create(strings.TrimSuffix(logFile, ".log") + ".engine.log")
+	if err != nil {
+		return
+	}
+	defer out.Close()
+	io.Copy(out, in)
+}
+
+// reasonLocked is the reason that Basalt and Caldera give when a load fails.
+func (p *Process) reasonLocked() string {
+	for i := len(p.lines) - 1; i >= 0; i-- {
+		if _, why, ok := strings.Cut(p.lines[i], "[server] error:"); ok {
+			return strings.TrimSpace(why)
+		}
+	}
+	return ""
+}
+
+func (p *Process) hasReason() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.reasonLocked() != ""
+}
+
+// health asks the server whether the model is ready.
+func (p *Process) health(ctx context.Context, read Health) (bool, error) {
+	if read == nil {
+		return p.Healthy(ctx), nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, p.URL+"/health", nil)
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, nil // not listening yet
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return read(resp.StatusCode, body)
 }
 
 // SetUsage records what was measured from outside, for engines that do not say it themselves.
@@ -358,6 +502,9 @@ func Attach(engine, url, key string, stop func()) *Process {
 	return p
 }
 
+// stopWait is how long a server may take to stop cleanly before it is killed.
+const stopWait = 30 * time.Second
+
 // Stop ends the server and waits until its memory is free.
 func (p *Process) Stop() {
 	if p.stop != nil {
@@ -367,7 +514,7 @@ func (p *Process) Stop() {
 	syscall.Kill(-p.cmd.Process.Pid, syscall.SIGTERM)
 	select {
 	case <-p.done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(stopWait): // Caldera's clean stop waits for its engine to hand back the card's memory
 		syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
 		<-p.done
 	}
