@@ -147,6 +147,28 @@ func (r Runtime) Installed(build string) bool {
 	return err == nil && st.Mode().IsRegular()
 }
 
+// aside is where a build that does not run here waits.
+func (r Runtime) aside(build string) string { return r.Folder(build) + ".unusable" }
+
+// SetAside moves a build that does not run here out of the way, so that it no
+// longer counts as installed. Restore brings it back without a new download.
+func (r Runtime) SetAside(build string) error {
+	os.RemoveAll(r.aside(build))
+	return os.Rename(r.Folder(build), r.aside(build))
+}
+
+// Restore puts a build back that was set aside, to be tried again.
+func (r Runtime) Restore(build string) bool {
+	if r.Installed(build) {
+		return false
+	}
+	if _, err := os.Stat(r.aside(build)); err != nil {
+		return false
+	}
+	os.RemoveAll(r.Folder(build))
+	return os.Rename(r.aside(build), r.Folder(build)) == nil
+}
+
 // Install puts a build in place. from is a folder that already holds the files,
 // or empty to download them. progress gets the bytes done so far.
 func (r Runtime) Install(ctx context.Context, b Build, from string, progress func(done uint64)) error {

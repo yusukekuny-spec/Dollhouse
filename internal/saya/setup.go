@@ -88,7 +88,15 @@ func (e *Engine) Setup(from string) error {
 	var builds []llama.Build
 	var total uint64
 	for _, id := range e.suitable() {
-		if b, ok := llama.BuildByID(id); ok && !e.Runtime.Installed(id) {
+		b, ok := llama.BuildByID(id)
+		switch {
+		case !ok:
+		case e.Runtime.Installed(id):
+			// It may have stopped working since, for example when a driver library went missing.
+			if _, err := e.Runtime.Devices(e.ctx, id); err != nil && e.ctx.Err() == nil {
+				e.setAside(b, err)
+			}
+		default:
 			builds = append(builds, b)
 			total += b.Size()
 		}
@@ -111,9 +119,12 @@ func (e *Engine) Setup(from string) error {
 	var first error
 	for i, b := range builds { // first, because Basalt uses NVIDIA's libraries from it
 		step("Getting llama.cpp for " + b.Name)
+		e.Runtime.Restore(b.ID) // set aside earlier, and worth another try
 		err = e.Runtime.Install(ctx, b, from, func(n uint64) { e.progress(j, before+n) })
 		if err == nil {
-			_, err = e.Runtime.Devices(ctx, b.ID) // does it run at all?
+			if _, err = e.Runtime.Devices(ctx, b.ID); err != nil && ctx.Err() == nil { // does it run at all?
+				e.Runtime.SetAside(b.ID)
+			}
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -155,6 +166,14 @@ func (e *Engine) Setup(from string) error {
 	}
 	e.endJob(j, first, good)
 	return first
+}
+
+// setAside moves a llama.cpp build that does not run here out of the way, so
+// that it is not used. The next setup tries it again without a new download.
+func (e *Engine) setAside(b llama.Build, err error) {
+	if e.Runtime.SetAside(b.ID) == nil {
+		e.note("note", "llama.cpp for %s does not run here, so Saya does not use it for now: %v.", b.Name, err)
+	}
 }
 
 // Offer is what Saya would get for this computer.

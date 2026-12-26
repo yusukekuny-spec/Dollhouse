@@ -377,31 +377,38 @@ func (e *Engine) takeRoom(ctx context.Context) error {
 
 func (e *Engine) giveRoom() { <-e.room }
 
-// refreshDevices looks at the cards and their free memory.
-func (e *Engine) refreshDevices(ctx context.Context) error {
-	b := e.build()
-	if b == "" {
-		if e.packEngine() == "" {
+// refreshDevices looks at the cards and their free memory, as llama.cpp sees them.
+func (e *Engine) refreshDevices(ctx context.Context) error { return e.refreshCards(ctx, false) }
+
+// refreshCards looks at the cards and their free memory. A pack, or a model
+// that Strata keeps, never needs llama.cpp, so then the computer's own check is
+// used. That way a llama.cpp that cannot start does not stop Basalt or Caldera.
+func (e *Engine) refreshCards(ctx context.Context, pack bool) error {
+	if !pack {
+		if b := e.build(); b != "" {
+			devs, err := e.Runtime.Devices(ctx, b)
+			if err == nil {
+				e.mu.Lock()
+				e.devices = realCards(devs, e.computer)
+				e.mu.Unlock()
+				return nil
+			}
+			if e.packEngine() == "" {
+				return err
+			}
+		} else if e.packEngine() == "" {
 			return errors.New("Saya is not set up yet")
 		}
-		e.look()
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		e.devices = nil
-		for i, c := range e.computer.Cards {
-			if e.cardPlaceLocked(i) >= 0 {
-				e.devices = append(e.devices, llama.Device{ID: fmt.Sprintf("card%d", len(e.devices)), Name: c.Name, Total: int(c.Memory >> 20), Free: int(c.Free >> 20)})
-			}
-		}
-		return nil
 	}
-	devs, err := e.Runtime.Devices(ctx, b)
-	if err != nil {
-		return err
-	}
+	e.look()
 	e.mu.Lock()
-	e.devices = realCards(devs, e.computer)
-	e.mu.Unlock()
+	defer e.mu.Unlock()
+	e.devices = nil
+	for i, c := range e.computer.Cards {
+		if e.cardPlaceLocked(i) >= 0 {
+			e.devices = append(e.devices, llama.Device{ID: fmt.Sprintf("card%d", len(e.devices)), Name: c.Name, Total: int(c.Memory >> 20), Free: int(c.Free >> 20)})
+		}
+	}
 	return nil
 }
 
@@ -727,7 +734,7 @@ func (e *Engine) watch(r *running) {
 }
 
 func (e *Engine) startModel(r *running, m library.Model) error {
-	if err := e.refreshDevices(e.ctx); err != nil {
+	if err := e.refreshCards(e.ctx, m.Pack || m.Runner != ""); err != nil {
 		return err
 	}
 	recipe, proc, err := e.startFile(r, m)
@@ -855,7 +862,7 @@ func (e *Engine) startFile(r *running, m library.Model) (llama.Recipe, *llama.Pr
 func (e *Engine) launch(ctx context.Context, m library.Model, recipe llama.Recipe, r *running) (*llama.Process, error) {
 	need := int(m.Info.Weights()>>20)*11/10 + 1024
 	for {
-		if err := e.refreshDevices(ctx); err != nil {
+		if err := e.refreshCards(ctx, m.Pack || m.Runner != ""); err != nil {
 			return nil, err
 		}
 		e.mu.Lock()
