@@ -370,3 +370,34 @@ func TestSlowAnswersAreNotNonsense(t *testing.T) {
 		t.Errorf("a slow pack counts as broken: %+v", u)
 	}
 }
+
+// With a Ryzen AI Max and a real card, Caldera uses the real card, although the
+// built-in graphics count system memory as theirs.
+func TestBuiltInGraphicsDoNotBeatTheCard(t *testing.T) {
+	c := mt.Computer{RAMGiB: 128, DiskGB: 900, AMD: []mt.AMD{
+		{Device: "1586", GFX: 110501, MiB: 512, GTT: 96 << 10}, // Radeon 8060S, gfx1151
+		{Device: "744c", GFX: 110000, MiB: 24560},              // RX 7900 XTX
+	}}
+	e := newEngine(t, c)
+	if ch := e.choice(); ch.Chip != "gfx1100" {
+		t.Errorf("Caldera would run on %s (%s), not on the RX 7900 XTX", e.computer.Cards[ch.Card].Name, ch.Chip)
+	}
+}
+
+// ROCm is shown only the chosen card, so the processor's own graphics cannot be used by mistake.
+func TestCalderaSeesOnlyItsCard(t *testing.T) {
+	c := mt.Computer{RAMGiB: 64, DiskGB: 900, AMD: []mt.AMD{
+		{Device: "164e", GFX: 100306, MiB: 512, GTT: 16 << 10}, // a Ryzen 7000's graphics, gfx1036
+		{Device: "744c", GFX: 110000, MiB: 24560},
+	}}
+	e := newEngine(t, c)
+	give(t, e, qwenPack)
+	if err := e.Load(packID); err != nil {
+		t.Fatal(err)
+	}
+	all := started(t)
+	rocr, _ := os.ReadFile(filepath.Join(os.Getenv("SAYA_TEST_DIR"), "rocr"))
+	if len(all) == 0 || !has(all[len(all)-1], "--gpu", "0") || string(rocr) != "1" {
+		t.Errorf("ROCm sees %q and Caldera got %v", rocr, all)
+	}
+}

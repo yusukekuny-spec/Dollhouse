@@ -1010,14 +1010,14 @@ func (e *Engine) run(ctx context.Context, m library.Model, recipe llama.Recipe, 
 		return nil, fmt.Errorf("%s does not fit this computer", engineName(recipe.Build))
 	}
 	e.mu.Lock()
-	gpu, place := e.computer.Cards[c.Card].Index, e.cardPlaceLocked(c.Card)
+	card, place := e.computer.Cards[c.Card], e.cardPlaceLocked(c.Card)
 	reserve, name := 0, "card"
 	if place >= 0 && place < len(e.devices) {
 		reserve, name = e.owedLocked(place), e.devices[place].ID
 	}
 	e.mu.Unlock()
 	cardBefore, ramBefore := free(c.Card)
-	p, err := e.Packs.Start(ctx, m, recipe, max(gpu, 0), reserve, log)
+	p, err := e.Packs.Start(ctx, m, recipe, card, reserve, log)
 	if err != nil {
 		return nil, err
 	}

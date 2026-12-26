@@ -76,7 +76,10 @@ type Card struct {
 	Vendor string `json:"vendor"`
 	Name   string `json:"name"`
 	// Index is the number the maker's own tools give this card, -1 when unknown.
-	Index      int    `json:"index"`
+	Index int `json:"index"`
+	// ROCm is the number ROCm gives an AMD card: its place among the kernel's
+	// computing cards, built-in graphics included. -1 when unknown.
+	ROCm       int    `json:"rocm"`
 	PCIAddress string `json:"pci_address,omitempty"`
 	PCIID      string `json:"pci_id,omitempty"` // "10de:2684"
 	// Arch is "cuda8.9" for NVIDIA and "gfx1100" for AMD; empty when unknown.

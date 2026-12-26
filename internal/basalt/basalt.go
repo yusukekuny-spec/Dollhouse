@@ -86,7 +86,9 @@ type Choice struct {
 	Why    string // why neither fits
 }
 
-// Choose finds the card that Basalt or Caldera can use, the largest if there are several.
+// Choose finds the card that Basalt or Caldera can use: a real card before
+// graphics built into the processor, whose memory includes system memory, and
+// then the largest.
 func Choose(m machine.Machine) Choice {
 	best := Choice{Card: -1, Why: "Basalt and Caldera need a graphics card."}
 	for i, c := range m.Cards {
@@ -97,7 +99,11 @@ func Choose(m machine.Machine) Choice {
 			}
 			continue
 		}
-		if best.Engine == "" || c.Memory > m.Cards[best.Card].Memory {
+		if best.Engine == "" {
+			best = Choice{Engine: engine, Card: i, Chip: c.Arch}
+			continue
+		}
+		if b := m.Cards[best.Card]; (b.Integrated && !c.Integrated) || (b.Integrated == c.Integrated && c.Memory > b.Memory) {
 			best = Choice{Engine: engine, Card: i, Chip: c.Arch}
 		}
 	}
@@ -242,7 +248,7 @@ func (r Runtime) Install(ctx context.Context, id string, m machine.Machine, card
 		}
 	}
 	say("Checking "+Name(id), before)
-	if err := r.check(ctx, id); err != nil {
+	if err := r.check(ctx, id, device(id, m.Cards[card])); err != nil {
 		return err
 	}
 	return fault.Sort(os.WriteFile(r.marker(id), nil, 0o644))
@@ -389,12 +395,28 @@ func spareGiB() int {
 	return 8
 }
 
-func (r Runtime) environment(id string) []string {
+// device is the number of the card that the engine is started with: for
+// Caldera, ROCm's number, because ROCm is then shown only that card.
+func device(id string, c machine.Card) int {
+	if id == Caldera && c.ROCm >= 0 {
+		return c.ROCm
+	}
+	return max(c.Index, 0)
+}
+
+// environment is the engine's own. For Caldera, ROCm sees only the chosen card,
+// so that graphics built into the processor cannot be picked by mistake, and
+// that card is then number 0.
+func (r Runtime) environment(id string, device int) []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "BASALT_") && !strings.HasPrefix(kv, "LD_LIBRARY_PATH=") && !strings.HasPrefix(kv, "PYTHON") {
+		pick := strings.HasPrefix(kv, "ROCR_VISIBLE_DEVICES=") || strings.HasPrefix(kv, "HIP_VISIBLE_DEVICES=") || strings.HasPrefix(kv, "GPU_DEVICE_ORDINAL=")
+		if !strings.HasPrefix(kv, "BASALT_") && !strings.HasPrefix(kv, "LD_LIBRARY_PATH=") && !strings.HasPrefix(kv, "PYTHON") && !(id == Caldera && pick) {
 			env = append(env, kv)
 		}
+	}
+	if id == Caldera && device >= 0 {
+		env = append(env, "ROCR_VISIBLE_DEVICES="+strconv.Itoa(device))
 	}
 	lib := r.Libraries
 	if id == Caldera {
@@ -407,7 +429,7 @@ func (r Runtime) environment(id string) []string {
 }
 
 // check asks the engine itself whether it can work here, before a large model is downloaded for it.
-func (r Runtime) check(ctx context.Context, id string) error {
+func (r Runtime) check(ctx context.Context, id string, device int) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	args := []string{"bin/basalt", "doctor", "--json"}
@@ -415,7 +437,7 @@ func (r Runtime) check(ctx context.Context, id string) error {
 		args = []string{"bin/basalt-device"}
 	}
 	cmd := exec.CommandContext(ctx, filepath.Join(r.Folder(id), args[0]), args[1:]...)
-	cmd.Dir, cmd.Env, cmd.WaitDelay = r.Folder(id), r.environment(id), time.Second
+	cmd.Dir, cmd.Env, cmd.WaitDelay = r.Folder(id), r.environment(id, device), time.Second
 	var errs bytes.Buffer
 	cmd.Stderr = &errs
 	out, err := cmd.Output()
@@ -482,8 +504,9 @@ func Arguments(rec llama.Recipe, m library.Model, port, gpu, reserve int, keyFil
 	return a
 }
 
-// Start loads a pack and returns once it can answer.
-func (r Runtime) Start(ctx context.Context, m library.Model, rec llama.Recipe, gpu, reserve int, logFile string) (*llama.Process, error) {
+// Start loads a pack and returns once it can answer. card is the card that
+// Choose picked; reserve is memory promised to others, in MiB.
+func (r Runtime) Start(ctx context.Context, m library.Model, rec llama.Recipe, card machine.Card, reserve int, logFile string) (*llama.Process, error) {
 	if !r.Installed(rec.Build) {
 		return nil, fmt.Errorf("%s is not installed", Name(rec.Build))
 	}
@@ -501,9 +524,13 @@ func (r Runtime) Start(ctx context.Context, m library.Model, rec llama.Recipe, g
 		return nil, err
 	}
 	f.Close()
-	dir := r.Folder(rec.Build)
+	dir, gpu := r.Folder(rec.Build), device(rec.Build, card)
+	env := r.environment(rec.Build, gpu)
+	if rec.Build == Caldera {
+		gpu = 0 // the only card it sees
+	}
 	cmd := exec.Command(filepath.Join(dir, "bin", "basalt"), Arguments(rec, m, port, gpu, reserve, f.Name())...)
-	cmd.Dir, cmd.Env = dir, r.environment(rec.Build)
+	cmd.Dir, cmd.Env = dir, env
 	return llama.Launch(ctx, Name(rec.Build), cmd, port, key, logFile, llama.Watch{Health: health(), Quiet: llama.QuietFor(m.Info.Size)})
 }
 

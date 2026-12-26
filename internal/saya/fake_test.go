@@ -61,6 +61,9 @@ func fakeServer() {
 		fmt.Println("error: this card is not supported")
 		os.Exit(78)
 	}
+	if pack { // the card that ROCm is shown
+		os.WriteFile(filepath.Join(os.Getenv("SAYA_TEST_DIR"), "rocr"), []byte(os.Getenv("ROCR_VISIBLE_DEVICES")), 0o644)
+	}
 	b, _ := json.Marshal(os.Args[1:])
 	f, _ := os.OpenFile(filepath.Join(os.Getenv("SAYA_TEST_DIR"), "started"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	fmt.Fprintln(f, string(b))
