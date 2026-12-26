@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -30,11 +32,13 @@ type link struct {
 	Tokens   int       `json:"tokens"`
 	Active   int       `json:"active"` // requests being answered or waiting
 	key      string    // hash of the key given to the program Saya started
-	url      string    // reported by the module itself
-	lease    string
-	stop     func()
-	done     <-chan struct{}
-	missed   int
+	// Address is where the module said it answers, in its hello. Saya uses it
+	// only when the user set no address on the module's tab.
+	Address string `json:"address,omitempty"`
+	lease   string
+	stop    func()
+	done    <-chan struct{}
+	missed  int
 }
 
 func newID() string {
@@ -173,7 +177,7 @@ func (e *Engine) Connect(ctx context.Context, id string) error {
 		e.mu.Unlock()
 		return nil
 	}
-	l.State, l.Problem, l.missed, l.url = "connecting", "", 0, ""
+	l.State, l.Problem, l.missed, l.Address = "connecting", "", 0, ""
 	e.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
@@ -222,7 +226,7 @@ func (e *Engine) bring(ctx context.Context, m Module, l *link) error {
 	}
 	for {
 		e.mu.Lock()
-		where := l.url // the module said hello
+		where := l.Address // the module said hello
 		e.mu.Unlock()
 		if where != "" || (m.URL != "" && answers(ctx, m.URL)) {
 			return nil
@@ -326,7 +330,7 @@ func (e *Engine) Disconnect(id string) {
 func (e *Engine) drop(l *link) {
 	e.mu.Lock()
 	stop, promise := l.stop, l.lease
-	l.stop, l.lease, l.key, l.url, l.done = nil, "", "", "", nil
+	l.stop, l.lease, l.key, l.Address, l.done = nil, "", "", "", nil
 	e.mu.Unlock()
 	if stop != nil {
 		stop()
@@ -336,18 +340,23 @@ func (e *Engine) drop(l *link) {
 	}
 }
 
-// Hello is a module telling Saya that it is there and where it answers.
-func (e *Engine) Hello(id, address string) error {
+// Hello is a module on this computer telling Saya that it is there, and
+// perhaps where it answers.
+func (e *Engine) Hello(id, address string) error { return e.hello(id, address, nil) }
+
+// hello is Hello from a module that connected on this computer's own port
+// (from is nil) or on the network port (from is the caller's address).
+func (e *Engine) hello(id, address string, from net.IP) error {
 	if address != "" {
-		if _, err := webAddress(address); err != nil {
+		if err := e.mayAnswerAt(id, address, from); err != nil {
 			return err
 		}
 	}
 	e.mu.Lock()
 	l := e.linkLocked(id)
 	l.Seen = time.Now()
-	if address != "" {
-		l.url = address
+	if m, _ := e.moduleLocked(id); address != "" && m.URL == "" {
+		l.Address = address
 	}
 	if l.State == "" || l.State == "problem" {
 		l.State, l.Problem = "connected", ""
@@ -357,35 +366,110 @@ func (e *Engine) Hello(id, address string) error {
 	return nil
 }
 
-// checkLinks notices modules that went away.
+// mayAnswerAt says whether Saya may use the address a module gave in its
+// hello. Saya sends requests there, so a module must not be able to point
+// Saya at other programs, other computers or Saya itself.
+func (e *Engine) mayAnswerAt(id, address string, from net.IP) error {
+	u, err := webAddress(address)
+	if err != nil {
+		return err
+	}
+	m, _ := e.module(id)
+	if m.URL != "" {
+		if strings.TrimSuffix(address, "/") == strings.TrimSuffix(m.URL, "/") {
+			return nil
+		}
+		return fmt.Errorf("Saya uses the address set on %s's tab, %s. Change it there if it is wrong", m.Name, m.URL)
+	}
+	host, port := u.Hostname(), u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	ip := net.ParseIP(host)
+	if host == "localhost" && from == nil {
+		ip = net.IPv6loopback
+	}
+	switch {
+	case ip == nil:
+		return fmt.Errorf("give the address as numbers, such as http://127.0.0.1:8188, not as the name %q", host)
+	case ip.IsUnspecified():
+		return fmt.Errorf("%s is not an address Saya can send requests to", host)
+	case from == nil && !ip.IsLoopback():
+		return errors.New("a module that connects on this computer can only answer on this computer, at an address such as http://127.0.0.1:8188")
+	case from != nil && !ip.Equal(from):
+		return fmt.Errorf("a module on another computer can only answer at its own address, %s", from)
+	}
+	if self(ip) && slices.Contains(e.ownPorts(), port) {
+		return errors.New("that is Saya's own address")
+	}
+	return nil
+}
+
+// ownPorts are the ports Saya listens on: its own and the one for the network.
+func (e *Engine) ownPorts() []string {
+	u, err := url.Parse(e.Address)
+	if err != nil || u.Port() == "" {
+		return nil
+	}
+	p, _ := strconv.Atoi(u.Port())
+	return []string{u.Port(), strconv.Itoa(p + 1)}
+}
+
+// self is true for this computer's own addresses.
+func self(ip net.IP) bool {
+	if ip.IsLoopback() || ip.IsUnspecified() {
+		return true
+	}
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkLinks notices modules that went away. Modules with an address are
+// asked all at once, so slow ones do not hold up the rest.
 func (e *Engine) checkLinks() {
 	type item struct {
 		id, address string
 		l           *link
+		answered    bool
 	}
-	var look []item
+	var look []*item
 	e.mu.Lock()
 	for id, l := range e.links {
 		if l.State != "connected" {
 			continue
 		}
 		m, _ := e.moduleLocked(id)
-		address := l.url
+		address := m.URL // the user's own choice comes first
 		if address == "" {
-			address = m.URL
+			address = l.Address
 		}
 		if ended(l.done) {
-			look = append(look, item{id, "", l})
+			look = append(look, &item{id: id, l: l})
 		} else if address != "" {
-			look = append(look, item{id, address, l})
+			look = append(look, &item{id: id, address: address, l: l})
 		} else if time.Since(l.Seen) > 2*time.Minute { // it only has a key: its requests and hellos are the sign
 			l.State = ""
 			e.noteLocked("note", "%s has not been heard from for two minutes.", e.whoLocked(id))
 		}
 	}
 	e.mu.Unlock()
+	ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
+	var wg sync.WaitGroup
 	for _, i := range look {
-		if i.address != "" && answers(e.ctx, i.address) {
+		if i.address != "" {
+			wg.Add(1)
+			go func() { defer wg.Done(); i.answered = answers(ctx, i.address) }()
+		}
+	}
+	wg.Wait()
+	cancel()
+	for _, i := range look {
+		if i.answered {
 			e.mu.Lock()
 			i.l.missed, i.l.Seen = 0, time.Now()
 			e.mu.Unlock()

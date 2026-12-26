@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -312,8 +313,23 @@ func secret(r *http.Request) string {
 var passed = []string{"/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages", "/v1/messages/count_tokens",
 	"/v1/embeddings", "/v1/rerank", "/v1/images/generations", "/v1/audio/speech"}
 
-// ForModules is the part modules may use. Every request needs a key.
-func (e *Engine) ForModules() http.Handler {
+// ForModules is the part modules on other computers may use, on the network
+// port. Every request needs a key.
+func (e *Engine) ForModules() http.Handler { return e.forModules(true) }
+
+// callerIP is the address a request came from, or nil on this computer's own port.
+func callerIP(r *http.Request, network bool) net.IP {
+	if !network {
+		return nil
+	}
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if ip := net.ParseIP(host); ip != nil {
+		return ip
+	}
+	return net.IP{} // equal to no address a module can give
+}
+
+func (e *Engine) forModules(network bool) http.Handler {
 	mux := http.NewServeMux()
 	with := func(f func(http.ResponseWriter, *http.Request, Module)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -323,7 +339,7 @@ func (e *Engine) ForModules() http.Handler {
 				fail(w, http.StatusUnauthorized, "This key is missing or not valid. Make one in Saya, on the module's tab.")
 				return
 			}
-			e.Hello(m.ID, "")
+			e.hello(m.ID, "", callerIP(r, network))
 			f(w, r, m)
 		}
 	}
@@ -364,7 +380,7 @@ func (e *Engine) ForModules() http.Handler {
 	}))
 	mux.HandleFunc("POST /saya/v1/hello", with(func(w http.ResponseWriter, r *http.Request, m Module) {
 		if b, ok := read[struct{ URL string }](w, r); ok {
-			done(w, e.Hello(m.ID, b.URL))
+			done(w, e.hello(m.ID, b.URL, callerIP(r, network)))
 		}
 	}))
 	mux.HandleFunc("POST /saya/v1/lease", with(func(w http.ResponseWriter, r *http.Request, m Module) {
@@ -557,7 +573,7 @@ func (e *Engine) learn(r *running, l *link, tail []byte) {
 // ForUser is the GUI and its controls, for this computer only, plus everything modules may use.
 func (e *Engine) ForUser(quit func()) http.Handler {
 	mux := http.NewServeMux()
-	modules := e.ForModules()
+	modules := e.forModules(false)
 	mux.Handle("/v1/", modules)
 	mux.Handle("/saya/", modules)
 	files, _ := fs.Sub(uiFiles, "ui")

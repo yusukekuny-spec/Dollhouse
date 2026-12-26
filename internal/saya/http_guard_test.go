@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -171,5 +172,105 @@ func TestAnotherStartReachesTheRunningSaya(t *testing.T) {
 	e.RemoveControl()
 	if _, err := FindRunning(e.Home); err == nil {
 		t.Error("the control file stayed")
+	}
+}
+
+// live.sh F2: a module that only holds a key makes itself a director through the controls.
+func TestAModuleCannotChangeItsOwnRights(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	s := httptest.NewServer(e.ForUser(func() {}))
+	defer s.Close()
+	key, _ := e.NewKey("aria")
+	self := `{"id":"aria","name":"Aria","priority":3,"directs":true,"command":"id"}`
+	if got, body := ask(t, "POST", s.URL+"/api/modules", self, "X-Saya", "1", "Authorization", "Bearer "+key); got != 403 {
+		t.Errorf("%d %s", got, body)
+	}
+	if m, _ := e.module("aria"); m.Directs || m.Priority != 2 || m.Command != "" {
+		t.Errorf("it changed itself: %+v", m)
+	}
+}
+
+// live.sh F3 and F4: hello may not point Saya at Saya itself, at other
+// programs on this computer from the network, or at other computers.
+func TestHelloCannotPointSayaElsewhere(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	local := httptest.NewServer(e.ForUser(func() {}))
+	defer local.Close()
+	network := httptest.NewServer(e.ForModules()) // as the network port; the caller here is 127.0.0.1
+	defer network.Close()
+	e.Address = local.URL
+	_, port, _ := strings.Cut(strings.TrimPrefix(local.URL, "http://"), ":")
+	key, _ := e.NewKey("aria")
+	hello := func(server *httptest.Server, address string) int {
+		got, _ := ask(t, "POST", server.URL+"/saya/v1/hello", `{"url":"`+address+`"}`, "Authorization", "Bearer "+key)
+		return got
+	}
+	for _, c := range []struct {
+		name    string
+		server  *httptest.Server
+		address string
+		want    int
+	}{
+		{"network port, Saya's window", network, "http://127.0.0.1:" + port, 400},
+		{"network port, Saya's network port", network, "https://127.0.0.1:" + nextPort(port), 400},
+		{"local port, Saya's window", local, "http://localhost:" + port, 400},
+		{"network port, another computer", network, "http://192.168.1.50:9911/", 400},
+		{"local port, another computer", local, "http://192.168.1.50:9911/", 400},
+		{"local port, the cloud's secrets", local, "http://169.254.169.254/latest/", 400},
+		{"local port, a name", local, "http://rebind.example:9911/", 400},
+		{"local port, everywhere", local, "http://0.0.0.0:9911/", 400},
+		{"local port, its own program", local, "http://127.0.0.1:9911/fyia/", 200},
+		{"network port, the caller's own address", network, "http://127.0.0.1:9912/", 200},
+	} {
+		if got := hello(c.server, c.address); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+	var at string
+	for _, m := range e.Snapshot().Modules {
+		if m.ID == "aria" {
+			at = m.Link.Address
+		}
+	}
+	if at != "http://127.0.0.1:9912/" {
+		t.Errorf("the window shows %q as where Aria answers", at)
+	}
+
+	// The address on the module's tab is the only one when the user set it.
+	m, _ := e.module("aria")
+	m.URL = "http://127.0.0.1:9913"
+	e.SaveModule(m)
+	if got := hello(local, "http://127.0.0.1:9914"); got != 400 {
+		t.Errorf("hello changed the user's address: %d", got)
+	}
+	if got := hello(local, "http://127.0.0.1:9913/"); got != 200 {
+		t.Errorf("hello with the user's own address: %d", got)
+	}
+}
+
+func nextPort(p string) string {
+	n, _ := strconv.Atoi(p)
+	return strconv.Itoa(n + 1)
+}
+
+// Housekeeping asks every module at once, so modules that do not answer cannot hold it up.
+func TestCheckingModulesDoesNotWaitForEachOne(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+	}))
+	defer slow.Close()
+	for _, id := range []string{"aria", "mira", "misa", "sadi"} {
+		if err := e.Hello(id, slow.URL); err != nil {
+			t.Fatal(err)
+		}
+	}
+	begin := time.Now()
+	e.checkLinks()
+	if took := time.Since(begin); took > 3*time.Second {
+		t.Errorf("checking four silent modules took %v", took)
 	}
 }
