@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"os"
 	"os/signal"
@@ -52,8 +53,12 @@ func fakeServer() {
 		n, _ := strconv.Atoi(string(b))
 		taken += n
 	}
+	k := readKnobs()
 	if slices.Contains(os.Args, "--list-devices") {
-		fmt.Printf("Available devices:\n  Vulkan0: AMD Radeon RX 7900 XTX (%d MiB, %d MiB free)\n", fakeCard, fakeCard-1000-taken)
+		fmt.Println("Available devices:")
+		if k.firstList() {
+			fmt.Printf("  Vulkan0: AMD Radeon RX 7900 XTX (%d MiB, %d MiB free)\n", fakeCard, fakeCard-1000-taken)
+		}
 		return
 	}
 	broken, _ := os.ReadFile(filepath.Join(dir, "broken"))
@@ -109,6 +114,7 @@ func fakeServer() {
 		if strings.HasPrefix(ask, "slow") {
 			time.Sleep(300 * time.Millisecond)
 		}
+		write = k.reply(write)
 		timings := map[string]any{"prompt_per_second": 1000.0, "predicted_per_second": write, "predicted_n": 20}
 		if q.Stream {
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -212,4 +218,45 @@ func writeGGUF(t testing.TB, path, arch string) {
 	if err := os.WriteFile(path, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// knobs change the stand-in for one test, from knobs.json in the test's folder.
+type knobs struct {
+	Noise     float64 // spread of the writing speed; no setting changes it then
+	CardsOnce bool    // --list-devices names the card the first time only
+	ReplyMS   int     // each reply takes this long
+}
+
+func useKnobs(t *testing.T, k knobs) {
+	t.Helper()
+	b, _ := json.Marshal(k)
+	if err := os.WriteFile(filepath.Join(os.Getenv("SAYA_TEST_DIR"), "knobs.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readKnobs() knobs {
+	var k knobs
+	b, _ := os.ReadFile(filepath.Join(os.Getenv("SAYA_TEST_DIR"), "knobs.json"))
+	json.Unmarshal(b, &k)
+	return k
+}
+
+func (k knobs) firstList() bool {
+	if !k.CardsOnce {
+		return true
+	}
+	f, _ := os.OpenFile(filepath.Join(os.Getenv("SAYA_TEST_DIR"), "lists"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	defer f.Close()
+	f.WriteString("x")
+	n, _ := f.Seek(0, io.SeekCurrent)
+	return n == 1
+}
+
+func (k knobs) reply(write float64) float64 {
+	time.Sleep(time.Duration(k.ReplyMS) * time.Millisecond)
+	if k.Noise > 0 {
+		return 40 * (1 + k.Noise*rand.NormFloat64())
+	}
+	return write
 }

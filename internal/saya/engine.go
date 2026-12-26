@@ -496,6 +496,9 @@ func (e *Engine) owedLocked(card int) int {
 	if promised == 0 {
 		return 0
 	}
+	if card < 0 || card >= len(e.devices) {
+		return promised // a card that is not seen now gives nothing back
+	}
 	d := e.devices[card]
 	taken := max(0, d.Total-d.Free-e.oursLocked(card)-e.bases[card])
 	return max(0, promised-taken)
@@ -899,19 +902,31 @@ func (e *Engine) run(ctx context.Context, m library.Model, recipe llama.Recipe, 
 		e.look()
 		e.mu.Lock()
 		defer e.mu.Unlock()
+		if card >= len(e.computer.Cards) {
+			return 0, int(e.computer.Memory.Available >> 20)
+		}
 		return int(e.computer.Cards[card].Free >> 20), int(e.computer.Memory.Available >> 20)
 	}
 	c := e.choice()
 	if c.Engine != recipe.Build {
 		return nil, fmt.Errorf("%s does not fit this computer", engineName(recipe.Build))
 	}
-	e.mu.Lock()
-	gpu, place := e.computer.Cards[c.Card].Index, e.cardPlaceLocked(c.Card)
-	reserve, name := 0, "card"
-	if place >= 0 && place < len(e.devices) {
-		reserve, name = e.owedLocked(place), e.devices[place].ID
+	gpu, reserve, name, err := func() (int, int, string, error) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if c.Card < 0 || c.Card >= len(e.computer.Cards) {
+			return 0, 0, "", errors.New("the graphics card is not seen any more")
+		}
+		gpu, place := e.computer.Cards[c.Card].Index, e.cardPlaceLocked(c.Card)
+		reserve, name := 0, "card"
+		if place >= 0 && place < len(e.devices) {
+			reserve, name = e.owedLocked(place), e.devices[place].ID
+		}
+		return gpu, reserve, name, nil
+	}()
+	if err != nil {
+		return nil, err
 	}
-	e.mu.Unlock()
 	cardBefore, ramBefore := free(c.Card)
 	p, err := e.Packs.Start(ctx, m, recipe, max(gpu, 0), reserve, log)
 	if err != nil {
@@ -1014,28 +1029,18 @@ func (e *Engine) Lease(ctx context.Context, module string, vram, ram int, ttl ti
 			return nil, err
 		}
 	}
-	card := -1
-	e.mu.Lock()
-	if vram > 0 {
-		for i, d := range e.devices {
-			if d.Total-cardSpare >= vram && (card < 0 || d.Free-e.owedLocked(i) > e.devices[card].Free-e.owedLocked(card)) {
-				card = i
-			}
-		}
-	}
-	total := int(e.computer.Memory.Usable() >> 20)
-	e.mu.Unlock()
+	card, total := e.pickCard(vram)
 	switch {
-	case vram > 0 && card < 0:
+	case vram > 0 && card == nil:
 		return nil, fmt.Errorf("no graphics card here has %d MiB of memory to give", vram)
 	case ram > total-min(systemSpare, total/4):
 		return nil, fmt.Errorf("this computer does not have %d MiB of system memory to give", ram)
 	}
+	e.mu.Lock()
+	keep := e.state.Settings.KeepRunning // read now: the deferred function must not wait for e.mu
+	e.mu.Unlock()
 	var moved []string
 	defer func() { // bring back what had to go, now smaller
-		e.mu.Lock()
-		keep := e.state.Settings.KeepRunning
-		e.mu.Unlock()
 		if keep && len(moved) > 0 {
 			go e.Load(moved[len(moved)-1])
 		}
@@ -1046,28 +1051,10 @@ func (e *Engine) Lease(ctx context.Context, module string, vram, ram int, ttl ti
 				return nil, err
 			}
 		}
-		e.mu.Lock()
-		cardOK := vram == 0 || e.devices[card].Free-e.owedLocked(card)-cardSpare >= vram
-		ramOK := ram == 0 || e.ramLeftLocked() >= ram
-		if cardOK && ramOK {
-			l := &lease{ID: newID(), Module: module, Card: card, VRAM: vram, RAM: ram}
-			if ttl > 0 {
-				l.Until = time.Now().Add(ttl)
-			}
-			if vram > 0 && !slices.ContainsFunc(e.leases, func(x *lease) bool { return x.Card == card }) {
-				e.bases[card] = max(0, e.devices[card].Total-e.devices[card].Free-e.oursLocked(card))
-			}
-			e.leases = append(e.leases, l)
-			e.noteLocked("ok", "%s now has %s.", e.whoLocked(module), describe(vram, ram))
-			e.mu.Unlock()
-			return l, nil
+		l, r, err := e.leaseOnce(module, card, vram, ram, ttl)
+		if l != nil || err != nil {
+			return l, err
 		}
-		where := -1
-		if !cardOK {
-			where = card
-		}
-		r := e.idleLocked("", where, true)
-		e.mu.Unlock()
 		if r == nil {
 			return nil, fmt.Errorf("there is not enough free memory: other programs or modules are using it")
 		}
@@ -1076,6 +1063,68 @@ func (e *Engine) Lease(ctx context.Context, module string, vram, ram int, ttl ti
 		}
 		moved = append(moved, r.id)
 	}
+}
+
+// pickCard chooses the card with the most memory to give, and says how much
+// system memory there is in MiB.
+func (e *Engine) pickCard(vram int) (*llama.Device, int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	card := -1
+	if vram > 0 {
+		for i, d := range e.devices {
+			if d.Total-cardSpare >= vram && (card < 0 || d.Free-e.owedLocked(i) > e.devices[card].Free-e.owedLocked(card)) {
+				card = i
+			}
+		}
+	}
+	total := int(e.computer.Memory.Usable() >> 20)
+	if card < 0 {
+		return nil, total
+	}
+	d := e.devices[card]
+	return &d, total
+}
+
+// findCardLocked is the position of a card in the list as it is now. The list
+// can come back shorter or in another order, after a driver problem for example.
+func (e *Engine) findCardLocked(d *llama.Device) int {
+	if d == nil {
+		return -1
+	}
+	return slices.IndexFunc(e.devices, func(x llama.Device) bool { return x.ID == d.ID && x.Name == d.Name && x.Total == d.Total })
+}
+
+// leaseOnce makes the promise when there is room. Otherwise it names the model
+// to unload, or nil when there is none.
+func (e *Engine) leaseOnce(module string, device *llama.Device, vram, ram int, ttl time.Duration) (*lease, *running, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	card := -1
+	if vram > 0 {
+		if card = e.findCardLocked(device); card < 0 {
+			return nil, nil, fmt.Errorf("the graphics card %s is not seen any more; try again in a moment", device.Name)
+		}
+	}
+	cardOK := vram == 0 || e.devices[card].Free-e.owedLocked(card)-cardSpare >= vram
+	ramOK := ram == 0 || e.ramLeftLocked() >= ram
+	if cardOK && ramOK {
+		l := &lease{ID: newID(), Module: module, Card: card, VRAM: vram, RAM: ram}
+		if ttl > 0 {
+			l.Until = time.Now().Add(ttl)
+		}
+		if vram > 0 && !slices.ContainsFunc(e.leases, func(x *lease) bool { return x.Card == card }) {
+			e.bases[card] = max(0, e.devices[card].Total-e.devices[card].Free-e.oursLocked(card))
+		}
+		e.leases = append(e.leases, l)
+		e.noteLocked("ok", "%s now has %s.", e.whoLocked(module), describe(vram, ram))
+		return l, nil, nil
+	}
+	where := -1
+	if !cardOK {
+		where = card
+	}
+	return nil, e.idleLocked("", where, true), nil
 }
 
 func describe(vram, ram int) string {
