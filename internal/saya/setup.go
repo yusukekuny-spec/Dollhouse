@@ -1,0 +1,388 @@
+package saya
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"dollhouse/engine/internal/basalt"
+	"dollhouse/engine/internal/library"
+	"dollhouse/engine/internal/llama"
+)
+
+// Job is a download or installation the GUI can follow.
+type Job struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Step   string `json:"step,omitempty"`
+	Done   uint64 `json:"done"`
+	Total  uint64 `json:"total"`
+	Speed  uint64 `json:"speed"` // bytes per second
+	cancel context.CancelFunc
+	at     time.Time
+	from   uint64
+}
+
+func (e *Engine) startJob(id, title string, total uint64) (context.Context, *Job, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.jobs[id] != nil {
+		return nil, nil, errors.New("this is already being done")
+	}
+	ctx, cancel := context.WithCancel(e.ctx)
+	j := &Job{ID: id, Title: title, Total: total, cancel: cancel, at: time.Now()}
+	e.jobs[id] = j
+	return ctx, j, nil
+}
+
+func (e *Engine) progress(j *Job, done uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if span := time.Since(j.at); span > time.Second {
+		if done >= j.from {
+			j.Speed = uint64(float64(done-j.from) / span.Seconds())
+		}
+		j.at, j.from = time.Now(), done
+	}
+	j.Done = done
+}
+
+func (e *Engine) endJob(j *Job, err error, good string) {
+	j.cancel()
+	e.mu.Lock()
+	delete(e.jobs, j.ID)
+	switch {
+	case err == nil:
+		e.noteLocked("ok", "%s", good)
+	case errors.Is(err, context.Canceled):
+		e.noteLocked("note", "%s was stopped. It carries on from there next time.", j.Title)
+	default:
+		e.noteLocked("problem", "%s failed: %v.", j.Title, err)
+	}
+	e.mu.Unlock()
+}
+
+// CancelJob stops a download.
+func (e *Engine) CancelJob(id string) {
+	e.mu.Lock()
+	if j := e.jobs[id]; j != nil {
+		j.cancel()
+	}
+	e.mu.Unlock()
+}
+
+// Setup installs what suits this computer: Basalt or Caldera when one of them
+// fits the card, and llama.cpp for everything they cannot run. from may be a
+// folder that already holds the files.
+func (e *Engine) Setup(from string) error {
+	c := e.choice()
+	e.mu.Lock()
+	computer := e.computer
+	e.mu.Unlock()
+	packs := c.Engine != "" && !e.Packs.Installed(c.Engine)
+	var builds []llama.Build
+	var total uint64
+	for _, id := range e.suitable() {
+		if b, ok := llama.BuildByID(id); ok && !e.Runtime.Installed(id) {
+			builds = append(builds, b)
+			total += b.Size()
+		}
+	}
+	if packs {
+		total += basalt.Size(c.Engine, computer, c.Card)
+	} else if len(builds) == 0 {
+		return nil
+	}
+	ctx, j, err := e.startJob("setup", "Setting up the engine", total)
+	if err != nil {
+		return err
+	}
+	step := func(s string) {
+		e.mu.Lock()
+		j.Step = s
+		e.mu.Unlock()
+	}
+	var before uint64
+	var first error
+	for i, b := range builds { // first, because Basalt uses NVIDIA's libraries from it
+		step("Getting llama.cpp for " + b.Name)
+		err = e.Runtime.Install(ctx, b, from, func(n uint64) { e.progress(j, before+n) })
+		if err == nil {
+			_, err = e.Runtime.Devices(ctx, b.ID) // does it run at all?
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				first = ctx.Err()
+				break
+			}
+			if i == 0 {
+				first = err
+			}
+			// The second build is only there to be compared with the first.
+			e.note("note", "%s is left out: %v.", b.Name, err)
+		}
+		before += b.Size()
+	}
+	if packs && ctx.Err() == nil {
+		log := filepath.Join(e.Home.Logs(), c.Engine+".setup.log")
+		err = e.Packs.Install(ctx, c.Engine, computer, c.Card, from, log, func(s string, n uint64) { step(s); e.progress(j, before+n) })
+		switch {
+		case ctx.Err() != nil:
+			first = ctx.Err()
+		case err != nil:
+			e.mu.Lock()
+			e.packFault = err.Error()
+			e.mu.Unlock()
+			e.note("problem", "%s could not be set up, so llama.cpp is used instead: %v.", basalt.Name(c.Engine), err)
+		default:
+			first = nil // the better engine works, so a missing last resort does not matter now
+			e.mu.Lock()
+			e.packFault = ""
+			e.mu.Unlock()
+		}
+	}
+	if first == nil {
+		first = e.refreshDevices(ctx)
+	}
+	good := "The engine is set up."
+	if n := e.packEngine(); n != "" {
+		good = basalt.Name(n) + " is set up, with llama.cpp as the last resort."
+	}
+	e.endJob(j, first, good)
+	return first
+}
+
+// Offer is what Saya would get for this computer.
+type Offer struct {
+	Engine string `json:"engine"` // "basalt", "caldera", "strata" or "llama"
+	library.Advice
+}
+
+// offerLocked picks the best version of a known model: a pack when Basalt or
+// Caldera can run it, otherwise a GGUF file.
+func (e *Engine) offerLocked(x library.Entry) Offer {
+	c := basalt.Choose(e.computer)
+	ram := e.computer.Memory.Usable()
+	if c.Engine != "" && e.packFault == "" {
+		if v := x.Pack(c.Engine, c.Chip, e.computer.Cards[c.Card].Memory, ram, e.unfit); v != nil {
+			return Offer{c.Engine, library.Advice{Variant: v.Name, Fit: "card", Why: basalt.Name(c.Engine) + " is the fastest engine for your card, and this is the best size for it.", Download: v.Total()}}
+		}
+	}
+	if cfg, err := e.strataFits(); err == nil && x.ID == strataFamily && !slices.Contains(e.unfit, "strata") {
+		return Offer{"strata", library.Advice{Variant: "Strata " + cfg.Model, Fit: "card", Why: "Caldera cannot run this model on your card, and Strata can.", Download: cfg.Download}}
+	}
+	var card uint64
+	for _, k := range e.computer.Cards {
+		if k.Problem == "" && !k.Integrated {
+			card += k.Memory
+		}
+	}
+	context := 65536
+	if card < 7<<30 {
+		context = 8192
+	}
+	o := Offer{"llama", library.Advise(x, card, ram, context)}
+	if c.Engine == "" || e.packFault != "" || slices.ContainsFunc(x.Packs, func(v library.Variant) bool { return v.RunsOn(c.Engine, c.Chip) }) {
+		return o
+	}
+	o.Why = basalt.Name(c.Engine) + " cannot run this model on your card, so llama.cpp does. " + o.Why
+	return o
+}
+
+// Get downloads one size of a known model, with its helper files.
+func (e *Engine) Get(entryID, variant string) (string, error) {
+	i := slices.IndexFunc(library.Catalog(), func(x library.Entry) bool { return x.ID == entryID })
+	if i < 0 {
+		return "", errors.New("Saya does not know that model")
+	}
+	entry := library.Catalog()[i]
+	if strings.HasPrefix(variant, "Strata ") {
+		return e.getStrata()
+	}
+	repo, revision, size := entry.Repo, entry.Revision, library.Variant{}
+	files := slices.Clone(entry.Extras)
+	if v := slices.IndexFunc(entry.Variants, func(x library.Variant) bool { return x.Name == variant }); v >= 0 {
+		size = entry.Variants[v]
+	} else {
+		c := e.choice()
+		v := slices.IndexFunc(entry.Packs, func(x library.Variant) bool { return x.Name == variant && x.RunsOn(c.Engine, c.Chip) })
+		if v < 0 {
+			return "", errors.New("that size does not exist for this computer")
+		}
+		size, files = entry.Packs[v], nil // a pack has everything in one file
+		repo, revision = size.Repo, size.Revision
+	}
+	files = append(files, size.Files...) // the model last: it only shows up when complete
+	folder := filepath.Join(e.Home.Models(), repo)
+	var total, have uint64
+	for _, f := range files {
+		total += f.Size
+		if st, err := os.Stat(filepath.Join(folder, f.Path)); err == nil && uint64(st.Size()) == f.Size {
+			have += f.Size
+		}
+	}
+	e.mu.Lock()
+	free := e.computer.Disk.Free
+	e.mu.Unlock()
+	if need := total - have; free > 0 && need+(2<<30) > free {
+		return "", fmt.Errorf("the drive has %.0f GB free and this needs %.0f GB", float64(free)/1e9, float64(need)/1e9)
+	}
+	ctx, j, err := e.startJob("get-"+entryID, "Getting "+entry.Name, total)
+	if err != nil {
+		return "", err
+	}
+	var before uint64
+	for _, f := range files {
+		dest := filepath.Join(folder, f.Path)
+		if st, serr := os.Stat(dest); serr == nil && uint64(st.Size()) == f.Size {
+			before += f.Size
+			continue
+		}
+		address := "https://huggingface.co/" + repo + "/resolve/" + revision + "/" + f.Path
+		if err = llama.Fetch(ctx, address, dest, f.Size, f.SHA256, func(n uint64) { e.progress(j, before+n) }); err != nil {
+			break
+		}
+		before += f.Size
+	}
+	if err == nil {
+		e.Rescan()
+	}
+	e.endJob(j, err, entry.Name+" is here.")
+	if err != nil {
+		return "", err
+	}
+	main := filepath.Join(folder, size.Files[0].Path)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, m := range e.models {
+		if m.Path == main {
+			if m.Error != "" {
+				return "", errors.New(m.Error)
+			}
+			return m.ID, nil
+		}
+	}
+	return "", errors.New("the model was downloaded but not found")
+}
+
+// Begin does everything a new computer needs: the engine, a model, and loading
+// it. Without a variant Saya picks one. If Basalt or Caldera cannot run the
+// model after all, llama.cpp gets its own version of it.
+func (e *Engine) Begin(entryID, variant string) error {
+	if err := e.Setup(""); err != nil {
+		return err
+	}
+	if entryID == "" {
+		return nil
+	}
+	i := slices.IndexFunc(library.Catalog(), func(x library.Entry) bool { return x.ID == entryID })
+	if i < 0 {
+		return errors.New("Saya does not know that model")
+	}
+	entry := library.Catalog()[i]
+	own := variant == ""
+	for {
+		e.mu.Lock()
+		offer := e.offerLocked(entry)
+		e.mu.Unlock()
+		if own {
+			variant = offer.Variant
+		}
+		if variant == "" {
+			err := errors.New(offer.Why)
+			e.note("problem", "%s cannot be used: %v", entry.Name, err)
+			return err
+		}
+		id, err := e.Get(entryID, variant)
+		if err != nil && offer.Engine != "strata" {
+			return err
+		}
+		if err == nil {
+			err = e.Load(id)
+		}
+		if err == nil || !own || offer.Engine == "llama" || e.ctx.Err() != nil || e.build() == "" {
+			return err
+		}
+		e.mu.Lock()
+		if offer.Engine == "strata" {
+			e.unfit = append(e.unfit, "strata")
+		}
+		for _, p := range entry.Packs {
+			if p.Name == variant {
+				e.unfit = append(e.unfit, p.Files[0].SHA256)
+			}
+		}
+		e.noteLocked("note", "Getting another version of %s.", entry.Name)
+		e.mu.Unlock()
+	}
+}
+
+// SaveSettings checks and keeps the user's choices, and applies them to loaded models.
+func (e *Engine) SaveSettings(s Settings) error {
+	if !slices.Contains(Goals, s.Goal) {
+		return errors.New("unknown goal")
+	}
+	if s.Context != 0 && (s.Context < 1024 || s.Context > 1<<20) {
+		return errors.New("the conversation length must be between 1,024 and 1,048,576")
+	}
+	s.SleepAfter = min(max(s.SleepAfter, 0), 24*60)
+	folders := []string{}
+	for _, f := range s.Folders {
+		f = strings.TrimSpace(f)
+		if rest, ok := strings.CutPrefix(f, "~/"); ok {
+			h, _ := os.UserHomeDir()
+			f = filepath.Join(h, rest)
+		}
+		if f == "" {
+			continue
+		}
+		if st, err := os.Stat(f); err != nil || !st.IsDir() {
+			return fmt.Errorf("there is no folder %s", f)
+		}
+		folders = append(folders, filepath.Clean(f))
+	}
+	s.Folders = folders
+	if s.NoImages == nil {
+		s.NoImages = []string{}
+	}
+	var old Settings
+	err := e.change(func(st *State) error { old = st.Settings; st.Settings = s; return nil })
+	if err != nil {
+		return err
+	}
+	e.Rescan()
+	if old.Goal != s.Goal || old.Context != s.Context || !slices.Equal(old.NoImages, s.NoImages) {
+		go e.restart()
+	}
+	return nil
+}
+
+// restart loads the models again so that new settings count.
+func (e *Engine) restart() {
+	if e.takeRoom(e.ctx) != nil {
+		return
+	}
+	var again []string
+	e.mu.Lock()
+	var now []*running
+	for _, r := range e.running {
+		if r.server == nil && r.state == "ready" {
+			now = append(now, r)
+		}
+	}
+	e.mu.Unlock()
+	for _, r := range now {
+		if e.evict(e.ctx, r, "to use the new settings") == nil {
+			again = append(again, r.id)
+		}
+	}
+	e.giveRoom()
+	for _, id := range again {
+		e.Load(id)
+	}
+}

@@ -1,0 +1,439 @@
+[
+ {
+  "id": "qwen4-35b",
+  "name": "Qwen 4 35B",
+  "maker": "Qwen",
+  "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+  "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+  "licence": "Apache 2.0",
+  "about": "Mixture of experts: only 3 billion of its 35 billion parameters work on each word, so it stays quick even when part of it sits in system memory.",
+  "moe": true,
+  "kv_bytes_per_token": 28000,
+  "kv_base": 600000000,
+  "extras": [
+   {
+    "path": "mmproj-F16.gguf",
+    "size": 899283200,
+    "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6"
+   }
+  ],
+  "names": "qwen4-35b-a3b",
+  "variants": [
+   {
+    "name": "UD-IQ1_S",
+    "files": [
+     {
+      "path": "UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf",
+      "size": 9752076384,
+      "sha256": "4356054864a5999aabbf931e13198f0c05bc3e9a65f95ab625caa412a2ce25ee"
+     },
+     {
+      "path": "UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf",
+      "size": 11520258240,
+      "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+     }
+    ]
+   },
+   {
+    "name": "UD-IQ2_XXS",
+    "files": [
+     {
+      "path": "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
+      "size": 11876524128,
+      "sha256": "a3279790ac5ed52479275f9d7877f473f98261620541184d51a46d4414e2cc3b"
+     },
+     {
+      "path": "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf",
+      "size": 11520258240,
+      "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+     }
+    ]
+   },
+   {
+    "name": "UD-IQ2_M",
+    "files": [
+     {
+      "path": "UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+      "size": 15092736096,
+      "sha256": "8d1e8959bfc6d8311ddb67caf71b3334fccff0d74550abccf89b92babd1327cd"
+     },
+     {
+      "path": "UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00002-of-00002.gguf",
+      "size": 11520258240,
+      "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+     }
+    ]
+   },
+   {
+    "name": "UD-IQ3_XXS",
+    "files": [
+     {
+      "path": "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+      "size": 17214963808,
+      "sha256": "baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30"
+     },
+     {
+      "path": "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",
+      "size": 11520258240,
+      "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+     }
+    ]
+   },
+   {
+    "name": "UD-IQ4_XS",
+    "files": [
+     {
+      "path": "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+      "size": 20516282464,
+      "sha256": "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832"
+     },
+     {
+      "path": "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+      "size": 11520258240,
+      "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+     }
+    ]
+   },
+   {
+    "name": "UD-Q4_K_XL",
+    "files": [
+     {
+      "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+      "size": 24719106144,
+      "sha256": "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6"
+     },
+     {
+      "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+      "size": 11520258240,
+      "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+     }
+    ]
+   },
+   {
+    "name": "UD-Q5_K_XL",
+    "files": [
+     {
+      "path": "UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf",
+      "size": 27838636640,
+      "sha256": "22db74d363c3e30d1c5d6aee2a73cecbf845cb4d072119bafe2b942cd26639a3"
+     },
+     {
+      "path": "UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00002-of-00002.gguf",
+      "size": 15360344256,
+      "sha256": "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e"
+     }
+    ]
+   },
+   {
+    "name": "UD-Q6_K_XL",
+    "files": [
+     {
+      "path": "UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+      "size": 30450999392,
+      "sha256": "106ea147064cf7844dd3c078c294542cdf71280bb71cd9fed33a3cfebbf41f33"
+     },
+     {
+      "path": "UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf",
+      "size": 21760487616,
+      "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+     }
+    ]
+   },
+   {
+    "name": "UD-Q8_K_XL",
+    "files": [
+     {
+      "path": "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf",
+      "size": 40530169952,
+      "sha256": "30782cc438e6bf541166a1794252426276413fcb038ad1acd742ebc543011ee8"
+     },
+     {
+      "path": "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf",
+      "size": 21760487616,
+      "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+     }
+    ]
+   }
+  ],
+  "packs": [
+   {
+    "name": "STQ 2.0",
+    "engines": [
+     "basalt"
+    ],
+    "repo": "florian862-art/Qwen4-35B-A3B-STQ-Basalt",
+    "revision": "da978ed9ea0e2a787b4ae80e759f1f51949d5762",
+    "card_gib": 6,
+    "ram_gib": 32,
+    "files": [
+     {
+      "path": "Qwen4-35B-A3B-STQ-2.000bpw-6GB-8GB.basalt",
+      "size": 24484660676,
+      "sha256": "41ad456ae5041dcb445e7176f10ad5f04c5b05e569d8eaa1a2ee0eee07662985"
+     }
+    ]
+   },
+   {
+    "name": "STQ 2.5",
+    "engines": [
+     "basalt"
+    ],
+    "repo": "florian862-art/Qwen4-35B-A3B-STQ-Basalt",
+    "revision": "da978ed9ea0e2a787b4ae80e759f1f51949d5762",
+    "card_gib": 8,
+    "ram_gib": 32,
+    "files": [
+     {
+      "path": "Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt",
+      "size": 26497926593,
+      "sha256": "2b43b76944a5e5f2f2403db5a8868b5981d1a39c7733f8aa27f47525dae49d87"
+     }
+    ]
+   },
+   {
+    "name": "STQ 2.75",
+    "engines": [
+     "basalt"
+    ],
+    "repo": "florian862-art/Qwen4-35B-A3B-STQ-Basalt",
+    "revision": "da978ed9ea0e2a787b4ae80e759f1f51949d5762",
+    "card_gib": 12,
+    "ram_gib": 32,
+    "files": [
+     {
+      "path": "Qwen4-35B-A3B-STQ-2.750bpw-12GB.basalt",
+      "size": 27504559555,
+      "sha256": "59da9b6fe58703615bb3c912536e3465d3b95000a357cabf30a267a2c9f8cfbf"
+     }
+    ]
+   },
+   {
+    "name": "STQ 3.0",
+    "engines": [
+     "basalt"
+    ],
+    "repo": "florian862-art/Qwen4-35B-A3B-STQ-Basalt",
+    "revision": "da978ed9ea0e2a787b4ae80e759f1f51949d5762",
+    "card_gib": 16,
+    "ram_gib": 16,
+    "files": [
+     {
+      "path": "Qwen4-35B-A3B-STQ-3.000bpw-16GB.basalt",
+      "size": 28511192485,
+      "sha256": "14b16ffb561d76d23ea2adb5700294f5392e88f6ac3ac967667fb97207a6457b"
+     }
+    ]
+   },
+   {
+    "name": "STQ 3.0",
+    "engines": [
+     "caldera"
+    ],
+    "repo": "yassinsolim/Qwen4-35B-A3B-Caldera",
+    "revision": "de932e8ec844d1f9bafbe58a927ca2dcc5096db8",
+    "card_gib": 16,
+    "ram_gib": 16,
+    "files": [
+     {
+      "path": "Qwen4-35B-A3B-STQ-3.000bpw-16GB.basalt",
+      "size": 28514016766,
+      "sha256": "68764eee99973f03d2e5a1a52f89d29207b8abf6f7c2b84c7f9f8319d48b8703"
+     }
+    ],
+    "not_on": [
+     "gfx103"
+    ]
+   },
+   {
+    "name": "STQ 4.0",
+    "engines": [
+     "basalt"
+    ],
+    "repo": "florian862-art/Qwen4-35B-A3B-STQ-Basalt",
+    "revision": "da978ed9ea0e2a787b4ae80e759f1f51949d5762",
+    "card_gib": 24,
+    "ram_gib": 16,
+    "files": [
+     {
+      "path": "Qwen4-35B-A3B-STQ-4.000bpw-24GB.basalt",
+      "size": 32537724296,
+      "sha256": "c9ae003c1aac2af2afe771a63830e9cc8651805addd3cf2baf85a521e4a517cd"
+     }
+    ]
+   },
+   {
+    "name": "NVFP4",
+    "engines": [
+     "caldera"
+    ],
+    "repo": "yassinsolim/Qwen4-35B-A3B-Caldera",
+    "revision": "de932e8ec844d1f9bafbe58a927ca2dcc5096db8",
+    "card_gib": 24,
+    "ram_gib": 16,
+    "files": [
+     {
+      "path": "Qwen4-35B-A3B-NVFP4.basalt",
+      "size": 34384266513,
+      "sha256": "09bc931b1a7b8e2544fcc2b9d8c567f72e778fd4b4cbad0d7c21f7a74e3d07c0"
+     }
+    ],
+    "not_on": [
+     "gfx103"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "muse-glimmer-1.5",
+  "name": "Muse Glimmer 1.5",
+  "maker": "Meta",
+  "repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+  "revision": "3fd47b689ebdc2e160b537717cae869a85e1811a",
+  "licence": "Apache 2.0",
+  "about": "A dense 30 billion parameter model: every part works on every word, so it is at its best when it fits completely on the graphics card.",
+  "moe": false,
+  "kv_bytes_per_token": 13500,
+  "kv_base": 300000000,
+  "extras": [
+   {
+    "path": "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+    "size": 1664293824,
+    "sha256": "117d56155de6e58119cc05d29ec1a7a9870c27430ec519648c3323bd3179a629"
+   },
+   {
+    "path": "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+    "size": 1883987232,
+    "sha256": "06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9"
+   }
+  ],
+  "names": "muse-glimmer-1.5-30b",
+  "variants": [
+   {
+    "name": "UD-IQ2_XXS",
+    "files": [
+     {
+      "path": "Muse-Glimmer-1.5-30B-UD-IQ2_XXS.gguf",
+      "size": 10740580128,
+      "sha256": "e47bd96abd79f277b86a73869b8cdcd29236b8a3a292940aff608cf5ea921339"
+     }
+    ]
+   },
+   {
+    "name": "UD-IQ2_M",
+    "files": [
+     {
+      "path": "Muse-Glimmer-1.5-30B-UD-IQ2_M.gguf",
+      "size": 12251578656,
+      "sha256": "83973dd66f8775abfddc37c5cf19c84be5e5834fd07ae50c1cfbe0dcfacd5043"
+     }
+    ]
+   },
+   {
+    "name": "UD-IQ3_M",
+    "files": [
+     {
+      "path": "Muse-Glimmer-1.5-30B-UD-IQ3_M.gguf",
+      "size": 13354025248,
+      "sha256": "35f3b01dde6e168d973ce8af4b6a7495acd92c4d05eb116af53f991168e71595"
+     }
+    ]
+   },
+   {
+    "name": "UD-Q4_K_XL",
+    "files": [
+     {
+      "path": "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+      "size": 15686273120,
+      "sha256": "638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa"
+     }
+    ]
+   },
+   {
+    "name": "UD-Q5_K_XL",
+    "files": [
+     {
+      "path": "Muse-Glimmer-1.5-30B-UD-Q5_K_XL.gguf",
+      "size": 21777060128,
+      "sha256": "875403b2b9fa8764ad62953b323f196814361ef3067f50e645f329f31869cb54"
+     }
+    ]
+   },
+   {
+    "name": "UD-Q6_K_XL",
+    "files": [
+     {
+      "path": "Muse-Glimmer-1.5-30B-UD-Q6_K_XL.gguf",
+      "size": 26245435936,
+      "sha256": "0ebdc4f468f57a18a26afb9bb1d62cef9afb8d98d88c2dc669a6632412606bfc"
+     }
+    ]
+   },
+   {
+    "name": "Q8_0",
+    "files": [
+     {
+      "path": "Muse-Glimmer-1.5-30B-Q8_0.gguf",
+      "size": 29612982336,
+      "sha256": "3ecb6a111c87cd1ebf51898b2f5472d2d4faeb639ca9dfa058d34fac19a3e77f"
+     }
+    ]
+   }
+  ],
+  "packs": [
+   {
+    "name": "STQ 2.0",
+    "engines": [
+     "basalt",
+     "caldera"
+    ],
+    "repo": "florian862-art/Muse-Glimmer-1.5-30B-STQ-Basalt",
+    "revision": "7cfaedadfe876f23af60180c475714a3da9bebab",
+    "card_gib": 12,
+    "ram_gib": 16,
+    "files": [
+     {
+      "path": "Muse-Glimmer-1.5-30B-STQ-2.00bpw-Attn2.50.basalt",
+      "size": 11735059552,
+      "sha256": "6d146e1eaf01decb1660f032704699cd3129d6cff3f37e939eac5516821d038e"
+     }
+    ]
+   },
+   {
+    "name": "STQ 3.0",
+    "engines": [
+     "basalt",
+     "caldera"
+    ],
+    "repo": "florian862-art/Muse-Glimmer-1.5-30B-STQ-Basalt",
+    "revision": "7cfaedadfe876f23af60180c475714a3da9bebab",
+    "card_gib": 16,
+    "ram_gib": 16,
+    "files": [
+     {
+      "path": "Muse-Glimmer-1.5-30B-STQ-3.00bpw-Attn3.50.basalt",
+      "size": 14878690804,
+      "sha256": "5331df43e820378e271b54d5f964c0a4f6859ce45cc21c9a21c9a3fdf40182ed"
+     }
+    ]
+   },
+   {
+    "name": "STQ 3.5",
+    "engines": [
+     "basalt",
+     "caldera"
+    ],
+    "repo": "florian862-art/Muse-Glimmer-1.5-30B-STQ-Basalt",
+    "revision": "7cfaedadfe876f23af60180c475714a3da9bebab",
+    "card_gib": 24,
+    "ram_gib": 16,
+    "files": [
+     {
+      "path": "Muse-Glimmer-1.5-30B-STQ-3.50bpw-Attn4.00.basalt",
+      "size": 16449457670,
+      "sha256": "fe98f7c78d2a61eb1adf5f296472741af2b61e3b7bf3ca89992d68fcf751536a"
+     }
+    ]
+   }
+  ]
+ }
+]

@@ -1,0 +1,215 @@
+package saya
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"dollhouse/engine/internal/adapter/strata/stratatest"
+	"dollhouse/engine/internal/llama"
+	mt "dollhouse/engine/internal/machine/machinetest"
+)
+
+// The tests run the engine against stand-ins for llama-server and Basalt: this
+// test program itself, started under their names.
+func TestMain(m *testing.M) {
+	switch filepath.Base(os.Args[0]) {
+	case "llama-server", "basalt":
+		fakeServer()
+		return
+	}
+	stratatest.Main(m)
+}
+
+func option(name string) string {
+	if i := slices.Index(os.Args, name); i > 0 && i+1 < len(os.Args) {
+		return os.Args[i+1]
+	}
+	return ""
+}
+
+const fakeCard = 24560
+
+// fakeServer behaves as the file fake.json beside it says.
+func fakeServer() {
+	dir := filepath.Dir(os.Args[0])
+	pack := filepath.Base(os.Args[0]) == "basalt"
+	uses, _ := filepath.Glob(filepath.Join(os.Getenv("SAYA_TEST_DIR"), "*.use"))
+	taken := 0
+	for _, u := range uses {
+		b, _ := os.ReadFile(u)
+		n, _ := strconv.Atoi(string(b))
+		taken += n
+	}
+	if slices.Contains(os.Args, "--list-devices") {
+		fmt.Printf("Available devices:\n  Vulkan0: AMD Radeon RX 7900 XTX (%d MiB, %d MiB free)\n", fakeCard, fakeCard-1000-taken)
+		return
+	}
+	broken, _ := os.ReadFile(filepath.Join(dir, "broken"))
+	if string(broken) == "start" {
+		fmt.Println("error: this card is not supported")
+		os.Exit(78)
+	}
+	b, _ := json.Marshal(os.Args[1:])
+	f, _ := os.OpenFile(filepath.Join(os.Getenv("SAYA_TEST_DIR"), "started"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	fmt.Fprintln(f, string(b))
+	size, _ := f.Seek(0, io.SeekEnd)
+	first := size == int64(len(b)+1)
+	f.Close()
+	use := filepath.Join(os.Getenv("SAYA_TEST_DIR"), fmt.Sprint(os.Getpid(), ".use"))
+	need := min(15000, max(500, fakeCard-1000-taken-1024))
+	os.WriteFile(use, []byte(strconv.Itoa(need)), 0o644)
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGTERM)
+	go func() { <-quit; os.Remove(use); os.Exit(0) }()
+	fmt.Printf("load_tensors:      Vulkan0 model buffer size = %d.00 MiB\nload_tensors:   CPU_Mapped model buffer size = 700.00 MiB\n", need)
+	key := os.Getenv("LLAMA_API_KEY")
+	if pack {
+		k, _ := os.ReadFile(option("--api-key-file"))
+		key = strings.TrimSpace(string(k))
+	}
+	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "{}") })
+	http.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			w.WriteHeader(401)
+			return
+		}
+		var q struct {
+			Messages []struct{ Content string }
+			Max      int `json:"max_tokens"`
+			Stream   bool
+		}
+		json.NewDecoder(r.Body).Decode(&q)
+		ask := q.Messages[len(q.Messages)-1].Content
+		text := "43 lantern 7491"
+		if string(broken) == "nonsense" && len(ask) > 600 {
+			text = "!!!!!!!!"
+		}
+		write := 40.0
+		if option("--drafter") == "dflash2" || option("-ub") == "1024" {
+			write = 90
+		}
+		// "busy": another program slows only the first start, and no setting helps.
+		if _, err := os.Stat(filepath.Join(os.Getenv("SAYA_TEST_DIR"), "busy")); err == nil {
+			if write = 40; first {
+				write = 5
+			}
+		}
+		if strings.HasPrefix(ask, "slow") {
+			time.Sleep(300 * time.Millisecond)
+		}
+		timings := map[string]any{"prompt_per_second": 1000.0, "predicted_per_second": write, "predicted_n": 20}
+		if q.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, word := range strings.SplitAfter("Hello from the harbour. The lantern is lit and the boats are in.", " ") {
+				b, _ := json.Marshal(word)
+				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%s}}]}\n\n", b)
+				w.(http.Flusher).Flush()
+			}
+			b, _ := json.Marshal(map[string]any{"choices": []any{}, "timings": timings})
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", b)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": text}}}, "timings": timings})
+	})
+	http.ListenAndServe("127.0.0.1:"+option("--port"), nil)
+}
+
+var (
+	rx7900xtx = mt.Computer{RAMGiB: 64, DiskGB: 900, AMD: []mt.AMD{{Device: "744c", GFX: 110000, MiB: fakeCard}}}
+	rx6900xt  = mt.Computer{RAMGiB: 32, DiskGB: 500, AMD: []mt.AMD{{Device: "73bf", GFX: 100300, MiB: 16368}}}
+)
+
+// newEngine is Saya on a made-up computer, with stand-in engines already set up.
+func newEngine(t *testing.T, c mt.Computer) *Engine {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("SAYA_TEST_DIR", dir)
+	home := Home(filepath.Join(dir, "home"))
+	e, err := New(home, c.Source(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	e.Address = "http://127.0.0.1:1"
+	self, _ := os.Executable()
+	link := func(p string) {
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.Symlink(self, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link(filepath.Join(home.Engines(), llama.Version, "vulkan", "llama-server"))
+	if ch := e.choice(); ch.Engine != "" {
+		folder := e.Packs.Folder(ch.Engine)
+		link(filepath.Join(folder, "bin", "basalt"))
+		os.WriteFile(filepath.Join(folder, "saya-ready"), nil, 0o644)
+	}
+	return e
+}
+
+func breakPacks(t *testing.T, e *Engine, how string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(e.Packs.Folder("caldera"), "bin", "broken"), []byte(how), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writePack makes a pack without weights.
+func writePack(t testing.TB, path, arch string) {
+	t.Helper()
+	meta, _ := json.Marshal(map[string]any{"name": "Test", "gguf_kv": map[string]any{"general.architecture": arch, arch + ".block_count": 4, arch + ".context_length": 262144, arch + ".expert_count": 256}})
+	const at = 2 << 20
+	file := make([]byte, at+len(meta))
+	copy(file, "BASALTMF")
+	binary.LittleEndian.PutUint32(file[8:], 2)
+	binary.LittleEndian.PutUint32(file[12:], 2)
+	binary.LittleEndian.PutUint64(file[16:], uint64(len(file)))
+	entry := func(i int, name string, n int) {
+		e := file[64+i*128:]
+		copy(e, name)
+		binary.LittleEndian.PutUint64(e[64:], at)
+		binary.LittleEndian.PutUint64(e[72:], uint64(n))
+	}
+	entry(0, "meta", len(meta))
+	entry(1, "vision/mmproj", 0)
+	copy(file[at:], meta)
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	if err := os.WriteFile(path, file, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeGGUF makes a GGUF file without weights.
+func writeGGUF(t testing.TB, path, arch string) {
+	t.Helper()
+	b := []byte("GGUF")
+	u32 := func(n uint32) { b = binary.LittleEndian.AppendUint32(b, n) }
+	u64 := func(n uint64) { b = binary.LittleEndian.AppendUint64(b, n) }
+	str := func(s string) { u64(uint64(len(s))); b = append(b, s...) }
+	u32(3)
+	u64(0)
+	u64(2)
+	str("general.architecture")
+	u32(8)
+	str(arch)
+	str(arch + ".context_length")
+	u32(4)
+	u32(262144)
+	b = append(b, make([]byte, 64)...)
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

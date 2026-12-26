@@ -49,6 +49,7 @@ type Engine struct {
 	Release  string
 	Archives map[string]archive
 	Port     int
+	Extra    []string // more options for "strata launch"
 }
 
 func New() *Engine { return &Engine{Release: release, Archives: archives, Port: port} }
@@ -347,7 +348,7 @@ func (e *Engine) arguments(p adapter.Paths, c adapter.Config, from string) []str
 		}
 		args = append(args, "--gpu", strings.Join(n, ","))
 	}
-	return args
+	return append(args, e.Extra...)
 }
 
 func (e *Engine) command(ctx context.Context, p adapter.Paths, key string, args ...string) *exec.Cmd {
