@@ -443,12 +443,12 @@ func (r Runtime) Devices(ctx context.Context, build string) ([]Device, error) {
 	return parseDevices(string(out)), nil
 }
 
-// environment leaves out the user's own llama.cpp settings, which would
-// silently change what Saya measured.
+// environment leaves out the user's own llama.cpp and Vulkan settings, such as
+// GGML_VK_VISIBLE_DEVICES, which would silently change what Saya measured.
 func environment() []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "LLAMA_") {
+		if !strings.HasPrefix(kv, "LLAMA_") && !strings.HasPrefix(kv, "GGML_VK_") {
 			env = append(env, kv)
 		}
 	}

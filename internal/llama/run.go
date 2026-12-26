@@ -70,7 +70,8 @@ func (r Recipe) Arguments(m library.Model, port int, cards []Share) []string {
 	case r.Draft == "mtp":
 		add("--spec-type", "draft-mtp", "--spec-draft-n-max", strconv.Itoa(max(r.DraftN, 1)))
 	case r.Draft == "dflash2" && m.Draft != "":
-		add("--spec-type", "draft-dflash2", "-md", m.Draft, "--spec-draft-n-max", strconv.Itoa(max(r.DraftN, 1)))
+		// draft-dflash takes any helper of the DFlash kind; draft-dflash2 refuses the others.
+		add("--spec-type", "draft-dflash", "-md", m.Draft, "--spec-draft-n-max", strconv.Itoa(max(r.DraftN, 1)))
 	}
 	if r.MoECache {
 		add("--moe-cache-fit")
@@ -80,10 +81,7 @@ func (r Recipe) Arguments(m library.Model, port int, cards []Share) []string {
 		margin = 1024
 	}
 	if r.Images && m.Images != "" {
-		add("--mmproj", m.Images)
-		if st, err := os.Stat(m.Images); err == nil {
-			margin += int(st.Size() >> 20) // --fit does not promise to count this file
-		}
+		add("--mmproj", m.Images) // the server counts its memory in --fit-target itself
 	}
 	if len(cards) == 0 {
 		add("--fit-target", strconv.Itoa(margin))
