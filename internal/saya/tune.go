@@ -131,9 +131,20 @@ func (e *Engine) tune(ctx context.Context, t *tuning, m library.Model) {
 		e.Home.save(e.state)
 	}
 	e.mu.Unlock()
-	if e.ctx.Err() == nil && (err == nil || len(reload) > 0) {
-		if err := e.Load(m.ID); err != nil {
-			e.note("problem", "%s could not be loaded after tuning: %v.", m.Name, err)
+	// Bring back every model that was unloaded, the one used last at the end.
+	if err == nil && !slices.Contains(reload, m.ID) {
+		reload = append(reload, m.ID)
+	}
+	for _, id := range reload {
+		if e.ctx.Err() != nil {
+			return
+		}
+		if err := e.Load(id); err != nil {
+			name := id
+			if x, _, ok := e.model(id); ok {
+				name = x.Name
+			}
+			e.note("problem", "%s could not be loaded after tuning: %v.", name, err)
 		}
 	}
 }

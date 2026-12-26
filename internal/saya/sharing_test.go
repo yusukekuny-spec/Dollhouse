@@ -197,3 +197,29 @@ func TestTuningDoesNotKeepNoise(t *testing.T) {
 		t.Errorf("in %d of %d runs tuning kept a setting that changes nothing", kept, runs)
 	}
 }
+
+// Tuning unloads every model to measure on a quiet computer, and loads every
+// one of them again afterwards.
+func TestTuningBringsBackEveryModel(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenPack, qwenGGUF)
+	for _, id := range []string{packID, ggufID} {
+		if err := e.Load(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.Tune(ggufID, false); err != nil {
+		t.Fatal(err)
+	}
+	waitTuned(e)
+	ok := waitFor(5*time.Second, func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.running[packID] != nil && e.running[ggufID] != nil
+	})
+	if !ok {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		t.Errorf("after tuning, loaded: pack %v, model file %v", e.running[packID] != nil, e.running[ggufID] != nil)
+	}
+}
