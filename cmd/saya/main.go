@@ -103,7 +103,7 @@ func listen(port *int) (net.Listener, error) {
 	if *port != 0 {
 		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
 		if err != nil {
-			return nil, fmt.Errorf("port %d is used by another program; choose another with --port: %w", *port, err)
+			return nil, portTaken{*port, err}
 		}
 		return l, nil
 	}
@@ -116,8 +116,26 @@ func listen(port *int) (net.Listener, error) {
 		}
 		last = err
 	}
-	return nil, fmt.Errorf("no free port was found: %w", last)
+	return nil, noFreePort{last}
 }
+
+// The ways in which Saya can fail to start, for the page that says so.
+type portTaken struct {
+	port int
+	err  error
+}
+
+func (p portTaken) Error() string {
+	return fmt.Sprintf("Port %d is used by another program. Choose another with --port: %v", p.port, p.err)
+}
+func (p portTaken) Unwrap() error { return p.err }
+
+type noFreePort struct{ err error }
+
+func (p noFreePort) Error() string { return "No free port was found: " + p.err.Error() }
+func (p noFreePort) Unwrap() error { return p.err }
+
+var errNoAnswer = errors.New("Saya is already running, but it does not answer")
 
 func serve(home saya.Home, port int, network bool, from string, window bool) error {
 	if err := os.MkdirAll(string(home), 0o700); err != nil {
@@ -133,7 +151,7 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 			if at := answering(home, 10*time.Second); at != "" {
 				return open(at)
 			}
-			return errors.New("Saya is already running, but it does not answer. Restart the computer, then open Saya again")
+			return errNoAnswer
 		}
 		return errors.New("Saya is already running")
 	}

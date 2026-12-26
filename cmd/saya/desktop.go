@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"html"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -201,14 +203,49 @@ func quitRunning(home saya.Home) {
 
 // showProblem opens a page that says what went wrong.
 func showProblem(home saya.Home, problem error) {
-	page := "<!doctype html><meta charset=utf-8><title>Saya</title><style>body{font:18px/1.5 system-ui,sans-serif;max-width:36em;margin:4em auto;padding:0 1em;color-scheme:light dark}</style><h1>Saya could not start</h1><p>" +
-		html.EscapeString(problem.Error()) + ".</p>"
+	page := problemPage(problem, home.Logs())
 	path := filepath.Join(string(home), "problem.html")
 	if os.MkdirAll(string(home), 0o700) != nil || os.WriteFile(path, []byte(page), 0o600) != nil {
 		return
 	}
 	start("xdg-open", (&url.URL{Scheme: "file", Path: path}).String())
 	time.Sleep(time.Second) // xdg-open must have read its orders before this program ends
+}
+
+// problemPage says in plain words why Saya did not start and what to do, and
+// gives the raw text for whoever helps the user.
+func problemPage(problem error, logs string) string {
+	var what, next string
+	var taken portTaken
+	var none noFreePort
+	switch {
+	case errors.As(problem, &taken):
+		what = fmt.Sprintf("Another program is using port %d, which Saya was told to use.", taken.port)
+		next = "Close that program, or open Saya from your applications menu, which finds a free port by itself."
+	case errors.As(problem, &none):
+		what = fmt.Sprintf("Other programs are using every port that Saya can choose from (%d to %d).", firstPort, firstPort+90)
+		next = "Close programs you do not need, or restart the computer, then open Saya again."
+	case errors.Is(problem, errNoAnswer):
+		what = "Saya is already running, but it does not answer."
+		next = "Wait a minute, then open Saya again. If it still does not answer, stop the old Saya: open a terminal, run the command below, then open Saya again."
+	case errors.Is(problem, fs.ErrPermission):
+		what = "Saya was not allowed to write to its folder."
+		next = "Check that your user owns the folder named below, then open Saya again."
+	default:
+		what = "Something went wrong while Saya was starting."
+		next = "Open Saya again. If this keeps happening, copy the text below and send it to whoever helps you with Saya."
+	}
+	raw := problem.Error()
+	if r := []rune(raw); len(r) > 0 {
+		raw = strings.ToUpper(string(r[0])) + string(r[1:])
+	}
+	page := "<!doctype html><meta charset=utf-8><title>Saya could not start</title><style>body{font:18px/1.5 system-ui,sans-serif;max-width:36em;margin:4em auto;padding:0 1em;color-scheme:light dark}" +
+		"code,pre{font:15px/1.45 ui-monospace,monospace;background:#8882;padding:2px 6px;border-radius:6px;user-select:all}pre{padding:10px 14px;white-space:pre-wrap;overflow-wrap:anywhere}h2{font-size:18px;margin-top:2em}</style>" +
+		"<h1>Saya could not start</h1><p>" + html.EscapeString(what) + "</p><p>" + html.EscapeString(next) + "</p>"
+	if errors.Is(problem, errNoAnswer) {
+		page += "<pre>pkill -ix saya</pre>"
+	}
+	return page + "<h2>What happened, for support</h2><pre>" + html.EscapeString(strings.TrimSuffix(raw, ".")+".") + "\nSaya " + saya.Version + "\nLogs: " + html.EscapeString(logs) + "</pre>"
 }
 
 // news is what the new window should say about the first start: that Saya is
