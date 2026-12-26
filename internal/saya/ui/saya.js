@@ -133,15 +133,16 @@ function fillFirst() {
   picked ??= (runsWell() || S.catalog.find((x) => x.offer.variant))?.id;
   const x = S.catalog.find((y) => y.id === picked), need = S.builds.reduce((n, b) => n + (b.installed ? 0 : b.size), 0) + (x?.offer.download || 0);
   const none = !busy && !S.catalog.some((y) => y.offer.variant);
-  put("f-model", busy ? "" : none ? nothingFits() : `<div class="pick">${S.catalog.map((x) => `<label><input type="radio" name="first" value="${esc(x.id)}" ${picked === x.id ? "checked" : ""} ${x.offer.variant ? "" : "disabled"}><b>${esc(x.name)}</b>${x.offer.fit === "good" ? `<p class="small soft" style="margin-top:6px">${esc(x.about)}</p>` : fitNote(x)}</label>`).join("")}</div>`);
+  const rec = runsWell();
+  put("f-model", busy ? "" : none ? nothingFits() : `<h2 class="h3">Choose a model</h2><div class="pick">${S.catalog.map((x) => `<label><input type="radio" name="first" value="${esc(x.id)}" ${picked === x.id ? "checked" : ""} ${x.offer.variant ? "" : "disabled"}><b>${esc(x.name)}</b>${x === rec ? ' <span class="tag first">Recommended for your computer</span>' : ""}<p class="small" style="margin-top:6px">${esc(uses[x.id] || x.about)}</p>${x.offer.variant ? `<p class="small soft num" style="margin-top:4px">${size(x.offer.download)} to download</p>` : ""}${x.offer.fit === "good" ? "" : fitNote(x)}</label>`).join("")}</div>`);
   const wait = loaded().find((m) => m.state === "loading");
   const bad = failure();
   put("f-go", none ? "" : busy
     ? (S.jobs.length ? overall(need - (x?.offer.download || 0), x?.offer.download || 0) : `<b>${wait ? "Starting " + esc(wait.name) : "Getting ready"}</b><progress aria-label="Getting ready"></progress>`) + '<p class="soft" style="margin-top:14px">You can keep using your computer. If you close Saya or turn the computer off, it carries on the next time you open it.</p>'
-    : `<div class="acts" style="margin-top:22px">${btn("begin", bad ? "Try again" : "Set everything up", picked, "go big", x ? "" : "disabled")}<span class="soft num">${!x ? "" : size(need) + " to download"}${x && main.compiles && !main.installed ? ", then up to an hour of preparation" : ""}</span></div>${c.disk_free && need + 2e9 > c.disk_free ? `<p class="small" style="color:var(--bad);margin-top:10px">The drive has only ${size(c.disk_free)} free. Please make room first.</p>` : ""}`);
+    : `${x ? `<p style="margin-top:20px">${esc(planLine(x))}</p>` : ""}<div class="acts" style="margin-top:12px">${btn("begin", bad ? "Try again" : "Set everything up", picked, "go big", x ? "" : "disabled")}<span class="soft num">${!x ? "" : size(need) + " to download"}${x && main.compiles && !main.installed ? ", then Saya builds its engine for your card, which can take up to an hour" : ""}</span></div>${c.disk_free && need + 2e9 > c.disk_free ? `<p class="small" style="color:var(--bad);margin-top:10px">The drive has only ${size(c.disk_free)} free. Please make room first.</p>` : ""}`);
   put("activity", warnings() + (bad && !busy ? `<div class="sheet pad" style="margin-top:18px" role="alert"><h2 class="h3">The setup did not finish</h2><p style="margin-top:6px">${esc(bad.text)}</p>${causeHint[bad.cause] ? `<p class="soft" style="margin-top:6px">${esc(causeHint[bad.cause])}</p>` : ""}${technical([bad])}</div>` : ""));
   put("f-details", fold("first", "Details", `<dl class="facts" style="margin-top:12px"><dt>Computer</dt><dd>${c.cards.filter((k) => !k.problem).map((k) => `${esc(k.name)} with ${gb(k.total)}`).join(", ") || "No graphics card that Saya can use"}, ${gb(c.memory)} of system memory, ${size(c.disk_free)} free on the drive</dd>
-    <dt>Engine</dt><dd>${main.id ? `${esc(main.name)}, the fastest one for your card${extra.length ? ", and llama.cpp as the last resort" : ""}` : "llama.cpp. " + esc(main.why)}</dd>${x ? `<dt>Model</dt><dd>${offer(x)}. <span class="soft">${esc(x.offer.why)}</span></dd>` : ""}</dl>
+    <dt>Engine</dt><dd>${engineLine(x, main, extra)}</dd>${x ? `<dt>Model</dt><dd>${offer(x)}. <span class="soft">${esc(x.offer.why)} ${esc(x.about)}</span></dd>` : ""}${x && need ? `<dt>Download</dt><dd class="num">${esc(holds(x))}</dd>` : ""}</dl>
     ${busy ? "" : `<p class="small soft" style="margin:14px 0">Already have model files? ${btn("engineonly", "Set up only the engine")}</p>`}${S.events.length ? events(6) : ""}`));
 }
 // When no model fits at all, say what would be enough and what this computer has.
@@ -161,6 +162,31 @@ const fitNote = (x) => {
   const other = runsWell(x);
   return `<p style="margin-top:8px">${fitTag[x.offer.fit]}</p><p class="small soft" style="margin-top:6px">${esc(x.offer.why)}${other ? ` <b>${esc(other.name)} runs well here.</b>` : ""}</p>`;
 };
+// One line on what each known model is good for.
+const uses = { "qwen4-35b": "Fast, good for most work.", "muse-glimmer-1.5": "Slower, and it uses all of itself for every word." };
+const planLine = (x) => {
+  const card = S.computer.cards.some((k) => !k.problem);
+  const kind = x.offer.engine !== "llama" ? "made for your card" : card ? "that suits your card" : "that runs on the processor";
+  return `${x.name}, the version ${kind} (${size(x.offer.download)}).`;
+};
+// The engine that runs the chosen model, not just the one Saya would use first.
+function engineLine(x, main, extra) {
+  const last = extra.length ? ", with llama.cpp as the last resort" : "";
+  if (!x || x.offer.engine === main.id) return main.id ? `${esc(main.name)}, the fastest one for your card${last}` : "llama.cpp. " + esc(main.why);
+  if (x.offer.engine === "strata") return `Strata, the best one for this model on your card${last}`;
+  return `llama.cpp${main.id ? `, because ${esc(main.name)} has no version of this model that fits` : ". " + esc(main.why)}`;
+}
+// What the download holds: each engine that the setup gets, then the model.
+function holds(x) {
+  const parts = S.builds.filter((b) => !b.installed && b.size).map((b) => `${b.main ? b.name + ", the engine for your card" : b.name}, ${size(b.size)}`);
+  if (x.offer.download) parts.push(`the model, ${size(x.offer.download)}`);
+  return parts.join("; ") + ".";
+}
+// The steps of the setup in plain words. The exact names stay in the log.
+const plainStep = (s) => String(s || "")
+  .replace(/^Getting llama\.cpp.*$/, "Getting the backup engine")
+  .replace(/^Getting Python$/, "Getting the engine's helper tools")
+  .replace(/\b(Caldera|Basalt)( for your card)?/, "the engine for your card");
 const engineLabel = { basalt: "Basalt", caldera: "Caldera", strata: "Strata", llama: "llama.cpp" };
 const offer = (x) => (x.offer.variant ? `<b>${esc(x.offer.variant)}</b> on ${engineLabel[x.offer.engine]}, <span class="num">${size(x.offer.download)}</span>` : esc(x.offer.why));
 const warnings = (but) => [...S.warnings, ...S.computer.cards.filter((c) => c.problem && c !== but).map((c) => c.name + ": " + c.problem)].map((w) => `<p class="small" style="color:var(--bad);margin-top:6px">${esc(w)}</p>`).join("");
@@ -198,7 +224,7 @@ function overall(engineSize, modelSize) {
   const p = plan || { engine: engineSize, model: modelSize };
   const engine = Math.max(p.engine, setup?.total || 0), model = Math.max(p.model, get?.total || 0);
   const done = (setup ? setup.done : engine) + (get ? get.done : 0), total = Math.max(engine + model, done);
-  const step = setup ? setup.step || "Getting the engine" : get ? "Getting the model" : now.title;
+  const step = setup ? plainStep(setup.step) || "Getting the engine" : get ? "Getting the model" : now.title;
   return `<div class="row"><b>Setting up Saya</b>${btn("canceljob", "Stop", now.id)}</div><progress ${total ? `max="${total}" value="${done}"` : ""} aria-label="Setting up Saya"></progress>
     <p class="num">${total ? `${size(done)} of ${size(total)}` : ""}${now.speed && done < total ? `, ${left((total - done) / now.speed)}` : ""}</p><p class="small soft" aria-live="polite">Now: ${esc(step)}${now.speed ? `, ${(now.speed / 1e6).toFixed(0)} MB per second` : ""}</p>`;
 }
