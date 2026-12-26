@@ -58,8 +58,11 @@ type Module struct {
 	RAM      int    `json:"ram"`      // MiB
 	Priority int    `json:"priority"` // 1 low, 2 normal, 3 high
 	Model    string `json:"model"`    // preferred model
-	Directs  bool   `json:"directs"`  // may connect, disconnect and call other modules
-	KeyHash  string `json:"key_hash,omitempty"`
+	// Directs is kept so that older saya.json files load. It does nothing now:
+	// the raw relay between modules is gone, and the message bus will give
+	// modules rights of their own.
+	Directs bool   `json:"directs"`
+	KeyHash string `json:"key_hash,omitempty"`
 }
 
 // Record is what tuning found for one model on this computer.

@@ -10,8 +10,6 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -416,44 +414,6 @@ func (e *Engine) ForModules() http.Handler {
 			return
 		}
 		done(w, nil)
-	}))
-	directs := func(f func(http.ResponseWriter, *http.Request, Module)) http.HandlerFunc {
-		return with(func(w http.ResponseWriter, r *http.Request, m Module) {
-			if !m.Directs {
-				fail(w, http.StatusForbidden, m.Name+" may not direct other modules. You can allow it on its tab in Saya.")
-				return
-			}
-			f(w, r, m)
-		})
-	}
-	mux.HandleFunc("POST /saya/v1/modules/{id}/connect", directs(func(w http.ResponseWriter, r *http.Request, m Module) {
-		if err := e.Connect(r.Context(), r.PathValue("id")); err != nil {
-			fail(w, http.StatusConflict, err.Error())
-			return
-		}
-		done(w, nil)
-	}))
-	mux.HandleFunc("POST /saya/v1/modules/{id}/disconnect", directs(func(w http.ResponseWriter, r *http.Request, m Module) {
-		e.Disconnect(r.PathValue("id"))
-		done(w, nil)
-	}))
-	mux.HandleFunc("/saya/v1/modules/{id}/call/{path...}", directs(func(w http.ResponseWriter, r *http.Request, m Module) {
-		base, err := e.moduleURL(r.PathValue("id"))
-		if err != nil {
-			fail(w, http.StatusConflict, err.Error())
-			return
-		}
-		to, _ := url.Parse(base)
-		p := &httputil.ReverseProxy{FlushInterval: -1, Transport: straight, Rewrite: func(q *httputil.ProxyRequest) {
-			q.Out.URL.Scheme, q.Out.URL.Host, q.Out.Host = to.Scheme, to.Host, to.Host
-			q.Out.URL.Path, q.Out.URL.RawPath = strings.TrimSuffix(to.Path, "/")+"/"+r.PathValue("path"), ""
-			q.Out.Header.Del("Authorization")
-			q.Out.Header.Del("X-Api-Key")
-			q.Out.Header.Set("X-Saya-From", m.ID)
-		}, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-			fail(w, http.StatusBadGateway, "The module did not answer.")
-		}}
-		p.ServeHTTP(w, r)
 	}))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "This address does not exist here.")

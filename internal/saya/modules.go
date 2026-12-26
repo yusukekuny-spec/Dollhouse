@@ -357,27 +357,6 @@ func (e *Engine) Hello(id, address string) error {
 	return nil
 }
 
-// moduleURL is where a connected module answers.
-func (e *Engine) moduleURL(id string) (string, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	m, ok := e.moduleLocked(id)
-	if !ok {
-		return "", fmt.Errorf("there is no module %q", id)
-	}
-	l := e.links[id]
-	if l == nil || l.State != "connected" {
-		return "", fmt.Errorf("%s is not connected", m.Name)
-	}
-	if l.url != "" {
-		return l.url, nil
-	}
-	if m.URL != "" {
-		return m.URL, nil
-	}
-	return "", fmt.Errorf("%s has not said where it answers", m.Name)
-}
-
 // checkLinks notices modules that went away.
 func (e *Engine) checkLinks() {
 	type item struct {
