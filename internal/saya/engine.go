@@ -143,7 +143,7 @@ func (e *Engine) Run() {
 		}
 		if id := e.lastModel(); id != "" && e.Ready() {
 			if err := e.Load(id); err != nil {
-				e.note("problem", "%s could not be loaded again: %v", id, err)
+				e.problem(fmt.Sprintf("%s could not be loaded again: %v.", id, err), err)
 			}
 		}
 	}()
@@ -746,7 +746,7 @@ func (e *Engine) start(r *running, m library.Model) {
 	r.err = err
 	if err != nil {
 		delete(e.running, r.id)
-		e.noteLocked("problem", "%s could not be loaded: %v.", r.name, err)
+		e.problemLocked(fmt.Sprintf("%s could not be loaded: %v.", r.name, err), err)
 	} else {
 		r.state = "ready"
 		r.used = time.Now()

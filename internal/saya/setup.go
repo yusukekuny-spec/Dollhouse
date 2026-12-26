@@ -494,7 +494,7 @@ func (e *Engine) begin(entryID, variant string) error {
 		}
 		switch {
 		case offer.Engine == "strata":
-			e.addUnfit("strata", Unfit{File: "strata", Model: strataID, Name: "Strata", Reason: err.Error(), At: time.Now()}, kind == "engine")
+			e.addUnfit("strata", Unfit{File: "strata", Model: strataID, Name: "Strata", Reason: err.Error(), At: time.Now()}, !errors.Is(err, llama.ErrNoMemory))
 		case kind == "engine":
 			e.setPackFault(err)
 		default:
