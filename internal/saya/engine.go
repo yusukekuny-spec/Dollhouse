@@ -801,12 +801,13 @@ func (e *Engine) sane(m library.Model, p *llama.Process) error {
 	}
 	ctx, cancel := context.WithTimeout(e.ctx, 3*time.Minute)
 	defer cancel()
-	for _, words := range []int{230, 600} {
-		a, err := p.Ask(ctx, "Remember this: the harbour code is 7491.\n\n"+passage(int64(words), words)+"\n\nWhat is the harbour code? Reply with only the number.", 400, false)
+	for i, words := range []int{230, 600} {
+		code := []string{"7491", "2863"}[i]
+		a, err := p.Ask(ctx, "Remember this: the harbour code is " + code + ".\n\n"+passage(int64(words), words)+"\n\nWhat is the harbour code? Reply with only the number.", 400, false)
 		if err != nil {
 			return err
 		}
-		if !strings.Contains(a.Text, "7491") {
+		if strings.TrimSpace(a.Text) != code {
 			return errNonsense
 		}
 	}
@@ -980,7 +981,7 @@ func (e *Engine) tuneKeyLocked(m library.Model) string {
 	} else if m.Runner != "" {
 		version = m.Runner + e.strata().Info().Version
 	}
-	return strings.Join([]string{m.ID, fmt.Sprint(m.Info.Size), e.computer.Fingerprint(), e.state.Settings.Goal, version}, "/")
+	return strings.Join([]string{"exact-v2", m.ID, fmt.Sprint(m.Info.Size), e.computer.Fingerprint(), e.state.Settings.Goal, version}, "/")
 }
 
 // recipe is the tuned one when there is one, with the user's own choices on top.
