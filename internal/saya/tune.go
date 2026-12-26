@@ -269,7 +269,10 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record
 		if ctx.Err() != nil {
 			return rec, context.Canceled
 		}
-		if err == nil {
+		if err != nil {
+			return rec, fmt.Errorf("baseline verification failed: %w", err)
+		}
+		{
 			x := Trial{Label: "Starting settings again", Speed: again.speed, Uses: start}
 			now := seconds(goal, again.speed)
 			if now < seconds(goal, rec.Before) {
@@ -403,11 +406,11 @@ func (e *Engine) try(ctx context.Context, m library.Model, rec llama.Recipe, siz
 			if err != nil {
 				return out, err
 			}
-			if strings.Contains(strings.ToLower(a.Text), c.want) {
+			if strings.EqualFold(strings.TrimSpace(a.Text), c.want) {
 				out.passed++
 			}
 		}
-		if out.passed < mustPass {
+		if out.passed != len(checks) {
 			return out, errWrong
 		}
 	}
