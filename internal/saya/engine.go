@@ -871,9 +871,20 @@ func loadKind(err error) string {
 	return "other"
 }
 
+// How long a test question may take. The first answer on a card can be slow
+// while the engine warms up, so a question that runs out of time is asked once
+// more with the longer limit. These are variables for tests.
+var (
+	answerLimit  = 3 * time.Minute
+	answerLonger = 10 * time.Minute
+)
+
+var errTooSlow = errors.New("it is too slow to answer the test questions")
+
 // sane asks a freshly loaded pack two questions of a few hundred words, once
 // for each pack and computer. Krater's makers report that on Radeon cards the
-// NVFP4 packs can break down for prompts of 255 to 1,023 tokens.
+// NVFP4 packs can break down for prompts of 255 to 1,023 tokens. Only a wrong
+// answer says that the file does not work here; a slow one does not.
 func (e *Engine) sane(m library.Model, p *llama.Process) error {
 	e.mu.Lock()
 	key := e.tuneKeyLocked(m)
@@ -882,10 +893,20 @@ func (e *Engine) sane(m library.Model, p *llama.Process) error {
 	if proven {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(e.ctx, 3*time.Minute)
-	defer cancel()
+	ask := func(prompt string, limit time.Duration) (llama.Reply, error) {
+		ctx, cancel := context.WithTimeout(e.ctx, limit)
+		defer cancel()
+		return p.Ask(ctx, prompt, 400, false)
+	}
 	for _, words := range []int{230, 600} {
-		a, err := p.Ask(ctx, "Remember this: the harbour code is 7491.\n\n"+passage(int64(words), words)+"\n\nWhat is the harbour code? Reply with only the number.", 400, false)
+		prompt := "Remember this: the harbour code is 7491.\n\n" + passage(int64(words), words) + "\n\nWhat is the harbour code? Reply with only the number."
+		a, err := ask(prompt, answerLimit)
+		if errors.Is(err, context.DeadlineExceeded) && e.ctx.Err() == nil {
+			a, err = ask(prompt, answerLonger)
+		}
+		if errors.Is(err, context.DeadlineExceeded) && e.ctx.Err() == nil {
+			return errTooSlow
+		}
 		if err != nil {
 			return err
 		}

@@ -127,6 +127,13 @@ func fakeServer() {
 		if strings.HasPrefix(ask, "slow") {
 			time.Sleep(300 * time.Millisecond)
 		}
+		// "slowfirst": the first answer of the pack is slow, as on a card that warms up. "slow": every answer is.
+		if marker := filepath.Join(os.Getenv("SAYA_TEST_DIR"), "answered"); string(broken) == "slow" || string(broken) == "slowfirst" {
+			if _, err := os.Stat(marker); err != nil || string(broken) == "slow" {
+				os.WriteFile(marker, nil, 0o644)
+				time.Sleep(400 * time.Millisecond)
+			}
+		}
 		timings := map[string]any{"prompt_per_second": 1000.0, "predicted_per_second": write, "predicted_n": 20}
 		if q.Stream {
 			w.Header().Set("Content-Type", "text/event-stream")

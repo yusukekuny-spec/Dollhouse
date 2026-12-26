@@ -343,3 +343,30 @@ func TestStuckStrataIsGivenUpOn(t *testing.T) {
 	}
 }
 
+// A slow first answer is asked again with more time. An engine that stays too
+// slow is not counted as broken.
+func TestSlowAnswersAreNotNonsense(t *testing.T) {
+	limit, longer := answerLimit, answerLonger
+	t.Cleanup(func() { answerLimit, answerLonger = limit, longer })
+	answerLimit, answerLonger = 200*time.Millisecond, 2*time.Second
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenPack, qwenGGUF)
+	breakPacks(t, e, "slowfirst")
+	if err := e.Load(packID); err != nil {
+		t.Fatal(err)
+	}
+	if b := e.running[packID].recipe.Build; b != "caldera" {
+		t.Errorf("a slow first answer made Saya give up on the pack: it runs on %s", b)
+	}
+
+	answerLonger = 300 * time.Millisecond
+	e = newEngine(t, rx7900xtx)
+	give(t, e, qwenPack, qwenGGUF)
+	breakPacks(t, e, "slow")
+	if err := e.Load(packID); err != nil {
+		t.Fatal(err)
+	}
+	if u := e.Snapshot().Unfit; len(u) != 0 {
+		t.Errorf("a slow pack counts as broken: %+v", u)
+	}
+}
