@@ -64,3 +64,25 @@ func TestWrongFileIsNotKept(t *testing.T) {
 		t.Error("the wrong file was left behind")
 	}
 }
+
+// A link inside the folder cannot be used to make another link point outside
+// it: "s" leads to ".", so "s/s/s/out" really sits at the top, and "../../.."
+// from there would leave the folder.
+func TestUntarLinkCannotLeaveTheFolder(t *testing.T) {
+	src := pack(t,
+		tar.Header{Name: "s", Typeflag: tar.TypeSymlink, Linkname: "."},
+		tar.Header{Name: "s/s/s/out", Typeflag: tar.TypeSymlink, Linkname: "../../.."})
+	dest := filepath.Join(t.TempDir(), "a", "b", "c", "tree")
+	if err := Untar(src, dest); err == nil {
+		t.Error("the archive was unpacked")
+	}
+	if _, err := os.Lstat(filepath.Join(dest, "out")); err == nil {
+		t.Error("the link that points outside was made")
+	}
+	ok := pack(t,
+		tar.Header{Name: "lib/libx.so.1", Typeflag: tar.TypeReg},
+		tar.Header{Name: "lib/libx.so", Typeflag: tar.TypeSymlink, Linkname: "libx.so.1"})
+	if err := Untar(ok, t.TempDir()); err != nil {
+		t.Errorf("an ordinary link: %v", err)
+	}
+}
