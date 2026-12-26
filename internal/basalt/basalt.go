@@ -504,7 +504,7 @@ func (r Runtime) Start(ctx context.Context, m library.Model, rec llama.Recipe, g
 	dir := r.Folder(rec.Build)
 	cmd := exec.Command(filepath.Join(dir, "bin", "basalt"), Arguments(rec, m, port, gpu, reserve, f.Name())...)
 	cmd.Dir, cmd.Env = dir, r.environment(rec.Build)
-	return llama.Launch(ctx, Name(rec.Build), cmd, port, key, logFile, llama.Watch{Health: health()})
+	return llama.Launch(ctx, Name(rec.Build), cmd, port, key, logFile, llama.Watch{Health: health(), Quiet: llama.QuietFor(m.Info.Size)})
 }
 
 // health reads Basalt's and Caldera's /health. They answer 200 before the load

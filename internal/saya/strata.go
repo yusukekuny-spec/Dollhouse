@@ -177,10 +177,21 @@ func (e *Engine) runStrata(ctx context.Context, recipe llama.Recipe, log string)
 	defer stop()
 	out, err := os.Create(log)
 	if err != nil {
+		e.quietJob(j)
 		return nil, err
 	}
 	defer out.Close()
+	// A start that neither answers nor writes for a long while is stuck. While
+	// Strata downloads the model it keeps writing, so that does not count.
+	jobCtx, stuck := context.WithCancelCause(jobCtx)
+	defer stuck(nil)
+	limit := llama.QuietFor(cfg.Download)
+	timer := time.AfterFunc(limit, func() {
+		stuck(fmt.Errorf("%w: Strata neither answered nor wrote anything for %.0f minutes", llama.ErrStuck, limit.Minutes()))
+	})
+	defer timer.Stop()
 	end, err := s.Start(jobCtx, e.strataPaths(), cfg, "", key, io.MultiWriter(out, stepWriter{func(line string) {
+		timer.Reset(limit)
 		e.mu.Lock()
 		j.Step = line
 		e.mu.Unlock()
@@ -210,6 +221,9 @@ func (e *Engine) runStrata(ctx context.Context, recipe llama.Recipe, log string)
 				err = fault.Newf(fault.Engine, "Strata stopped while loading the model")
 			}
 		}
+	}
+	if cause := context.Cause(jobCtx); errors.Is(cause, llama.ErrStuck) {
+		err = cause
 	}
 	halt()
 	e.quietJob(j)

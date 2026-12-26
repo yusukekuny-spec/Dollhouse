@@ -123,6 +123,7 @@ type Process struct {
 
 	mu     sync.Mutex
 	loaded bool
+	heard  time.Time          // the start, or its last line while loading
 	usage  map[string]float64 // MiB by device
 	lines  []string
 	fault  string
@@ -176,7 +177,7 @@ func (r Runtime) Start(ctx context.Context, m library.Model, rec Recipe, cards [
 	cmd := exec.Command(r.Program(rec.Build), rec.Arguments(m, port, cards)...)
 	cmd.Env = append(environment(), "LLAMA_API_KEY="+key) // not on the command line, where others could read it
 	cmd.Dir = filepath.Dir(r.Program(rec.Build))
-	return Launch(ctx, "llama.cpp", cmd, port, key, logFile, Watch{})
+	return Launch(ctx, "llama.cpp", cmd, port, key, logFile, Watch{Quiet: QuietFor(m.Info.Size)})
 }
 
 // Address makes up a free port and a key for a model server.
@@ -194,11 +195,29 @@ type Health func(code int, body []byte) (ready bool, err error)
 // Watch says how Launch knows that a server is ready.
 type Watch struct {
 	Health Health // nil: any 200 means ready
+	// Quiet is how long the server may neither be ready nor write a line
+	// before it counts as stuck. Zero means QuietLimit.
+	Quiet time.Duration
+}
+
+// QuietLimit is how long a loading server may say nothing. It is a variable for tests.
+var QuietLimit = 10 * time.Minute
+
+// ErrStuck is a server that stopped making progress while it loaded.
+var ErrStuck = errors.New("it stopped making progress while loading")
+
+// QuietFor allows a large file more time, because reading it can take minutes
+// between two lines.
+func QuietFor(size uint64) time.Duration {
+	if size > 20e9 {
+		return 2 * QuietLimit
+	}
+	return QuietLimit
 }
 
 // Launch starts a model server and returns once it can answer.
 func Launch(ctx context.Context, engine string, cmd *exec.Cmd, port int, key, logFile string, watch Watch) (*Process, error) {
-	p := &Process{URL: "http://127.0.0.1:" + strconv.Itoa(port), Key: key, engine: engine, cmd: cmd, done: make(chan struct{}), usage: map[string]float64{}}
+	p := &Process{URL: "http://127.0.0.1:" + strconv.Itoa(port), Key: key, engine: engine, cmd: cmd, done: make(chan struct{}), usage: map[string]float64{}, heard: time.Now()}
 	out, w, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -217,7 +236,12 @@ func Launch(ctx context.Context, engine string, cmd *exec.Cmd, port int, key, lo
 	}()
 	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
+	quiet := cmpOr(watch.Quiet, QuietLimit)
 	for {
+		if p.quietFor() > quiet {
+			p.Stop()
+			return nil, fmt.Errorf("%w: %s neither answered nor wrote anything for %.0f minutes. It last said: %s", ErrStuck, engine, quiet.Minutes(), p.lastLines(3))
+		}
 		select {
 		case <-ctx.Done():
 			p.Stop()
@@ -279,6 +303,7 @@ func (p *Process) read(out io.ReadCloser, logFile string) {
 		if strings.Contains(line, " E ") || strings.Contains(strings.ToLower(line), "error") {
 			p.fault = strings.TrimSpace(stamp.ReplaceAllString(line, ""))
 		}
+		p.heard = time.Now()
 		if p.lines = append(p.lines, line); len(p.lines) > 40 {
 			p.lines = p.lines[1:]
 		}
@@ -311,6 +336,33 @@ func (p *Process) problem() error {
 		last = stamp.ReplaceAllString(p.lines[len(p.lines)-1], "")
 	}
 	return fault.Newf(fault.Engine, "%s stopped: %s", p.engine, last)
+}
+
+func (p *Process) quietFor() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return time.Since(p.heard)
+}
+
+// lastLines is the end of what the server wrote while loading.
+func (p *Process) lastLines(n int) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []string
+	for _, l := range p.lines[max(0, len(p.lines)-n):] {
+		out = append(out, strings.TrimSpace(stamp.ReplaceAllString(l, "")))
+	}
+	if len(out) == 0 {
+		return "nothing"
+	}
+	return strings.Join(out, " / ")
+}
+
+func cmpOr(d, fallback time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return fallback
 }
 
 // reasonLocked is the reason that Basalt and Caldera give when a load fails.

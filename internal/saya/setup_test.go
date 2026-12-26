@@ -11,8 +11,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"dollhouse/engine/internal/adapter"
+	"dollhouse/engine/internal/adapter/strata/stratatest"
 	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
@@ -314,3 +316,30 @@ func TestCalderaIsReadyOnlyWhenLoaded(t *testing.T) {
 		t.Errorf("the engine's own reason is missing: %+v", e.events)
 	}
 }
+
+// A Strata start that says nothing for a long while is given up on.
+func TestStuckStrataIsGivenUpOn(t *testing.T) {
+	quiet := llama.QuietLimit
+	llama.QuietLimit = 500 * time.Millisecond
+	t.Cleanup(func() { llama.QuietLimit = quiet })
+	e := newEngine(t, rx6900xt)
+	base, control := stratatest.New(t)
+	e.strataBase = base
+	give(t, e, qwenGGUF)
+	os.WriteFile(filepath.Join(control, "hang"), nil, 0o644)
+	id, err := e.Get("qwen4-35b", "Strata Compact")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := e.running[id].recipe.Build; b != "vulkan" {
+		t.Errorf("runs on %s", b)
+	}
+	said := false
+	for _, ev := range e.events {
+		said = said || strings.Contains(ev.Text, "neither answered nor wrote")
+	}
+	if !said {
+		t.Errorf("%+v", e.events)
+	}
+}
+
