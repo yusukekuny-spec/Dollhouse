@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"dollhouse/engine/internal/basalt"
+	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
 )
@@ -62,7 +63,7 @@ func (e *Engine) endJob(j *Job, err error, good string) {
 	case errors.Is(err, context.Canceled):
 		e.noteLocked("note", "%s was stopped. It carries on from there next time.", j.Title)
 	default:
-		e.noteLocked("problem", "%s failed: %v.", j.Title, err)
+		e.problemLocked(fmt.Sprintf("%s failed: %v.", j.Title, err), err)
 	}
 	e.mu.Unlock()
 }
@@ -145,11 +146,16 @@ func (e *Engine) Setup(from string) error {
 		switch {
 		case ctx.Err() != nil:
 			first = ctx.Err()
-		case err != nil:
+		case fault.Of(err) == fault.Engine:
+			// Its files are in place but it does not work here, so llama.cpp takes over.
 			e.mu.Lock()
 			e.packFault = err.Error()
+			e.problemLocked(basalt.Name(c.Engine)+" does not run on this computer, so Saya uses llama.cpp instead.", err)
 			e.mu.Unlock()
-			e.note("problem", "%s could not be set up, so llama.cpp is used instead: %v.", basalt.Name(c.Engine), err)
+		case err != nil:
+			// A download or a missing program: nothing is wrong with the engine,
+			// so the setup stops here and carries on next time.
+			first = err
 		default:
 			first = nil // the better engine works, so a missing last resort does not matter now
 			e.mu.Lock()
@@ -286,7 +292,9 @@ func (e *Engine) Get(entryID, variant string) (string, error) {
 	free := e.computer.Disk.Free
 	e.mu.Unlock()
 	if need := total - have; free > 0 && need+(2<<30) > free {
-		return "", fmt.Errorf("the drive has %.0f GB free and this needs %.0f GB", float64(free)/1e9, float64(need)/1e9)
+		err := noRoom(free, need)
+		e.problem("", err)
+		return "", err
 	}
 	ctx, j, err := e.startJob("get-"+entryID, "Getting "+entry.Name, total)
 	if err != nil {
@@ -326,6 +334,22 @@ func (e *Engine) Get(entryID, variant string) (string, error) {
 	return "", errors.New("the model was downloaded but not found")
 }
 
+// noRoom says that the drive is too full for a download.
+func noRoom(free, need uint64) error {
+	err := fmt.Errorf("the drive has %.0f GB free and this needs %.0f GB", float64(free)/1e9, float64(need)/1e9)
+	return fault.Say(fault.Disk, fmt.Sprintf("The drive has %.0f GB free and this needs %.0f GB. Free some space, then press Try again.", float64(free)/1e9, float64(need)/1e9), err)
+}
+
+// carriesOn says whether a failed setup is worth carrying on with next time,
+// because nothing is wrong with the engine or the model.
+func carriesOn(err error) bool {
+	switch fault.Of(err) {
+	case fault.Network, fault.Disk, fault.Fingerprint, fault.Permission, fault.Tools:
+		return true
+	}
+	return false
+}
+
 // Begin does everything a new computer needs: the engine, a model, and loading
 // it. Without a variant Saya picks one. If Basalt or Caldera cannot run the
 // model after all, llama.cpp gets its own version of it.
@@ -338,7 +362,7 @@ func (e *Engine) Begin(entryID, variant string) error {
 		return err
 	}
 	err := e.begin(entryID, variant)
-	if e.ctx.Err() == nil { // else Saya was closed, and carries on next time
+	if e.ctx.Err() == nil && !carriesOn(err) { // else Saya was closed or a download failed, and it carries on next time
 		remember("")
 	}
 	return err
@@ -370,8 +394,8 @@ func (e *Engine) begin(entryID, variant string) error {
 			return err
 		}
 		id, err := e.Get(entryID, variant)
-		if err != nil && offer.Engine != "strata" {
-			return err
+		if err != nil && (offer.Engine != "strata" || fault.Of(err) != fault.Engine) {
+			return err // only Strata that does not work here is a reason to try something else
 		}
 		if err == nil {
 			err = e.Load(id)

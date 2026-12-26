@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"dollhouse/engine/internal/adapter"
+	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/machine"
 )
 
@@ -302,11 +303,11 @@ func (e *Engine) Install(ctx context.Context, p adapter.Paths, from string, log 
 	}
 	dest := e.dir(p)
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return err
+		return fault.Sort(err)
 	}
 	work, err := os.MkdirTemp(filepath.Dir(dest), ".incoming-")
 	if err != nil {
-		return err
+		return fault.Sort(err)
 	}
 	defer os.RemoveAll(work)
 
@@ -323,7 +324,7 @@ func (e *Engine) Install(ctx context.Context, p adapter.Paths, from string, log 
 	}
 	tree := filepath.Join(work, "tree")
 	if err := adapter.Untar(packed, tree); err != nil {
-		return fmt.Errorf("Strata's archive could not be unpacked: %w", err)
+		return fmt.Errorf("Strata's archive could not be unpacked: %w", fault.Sort(err))
 	}
 	// The archive holds either the program folder itself or one folder around it.
 	if _, err := os.Stat(filepath.Join(tree, "bin", "strata")); err != nil {
@@ -394,12 +395,13 @@ func (e *Engine) Start(ctx context.Context, p adapter.Paths, c adapter.Config, f
 		if ctx.Err() != nil {
 			return end, ctx.Err()
 		}
-		return end, fmt.Errorf("Strata did not start: %s", cmp.Or(tail.LastLine(), err.Error()))
+		// Its first start downloads the model, so the cause may be the network or the drive.
+		return end, fault.Or(fault.Sort(fmt.Errorf("Strata did not start: %s", cmp.Or(tail.LastLine(), err.Error()))), fault.Engine)
 	}
 	// Strata also ends without an error when it has no engine for the card, so
 	// only its server's own answer counts.
 	if st := e.Status(ctx, end); !st.Running {
-		return end, fmt.Errorf("Strata finished but its server does not answer. It said: %s", tail.LastLine())
+		return end, fault.Newf(fault.Engine, "Strata finished but its server does not answer. It said: %s", tail.LastLine())
 	}
 	return end, nil
 }

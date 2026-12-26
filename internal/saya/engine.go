@@ -14,6 +14,7 @@ import (
 
 	"dollhouse/engine/internal/adapter/strata"
 	"dollhouse/engine/internal/basalt"
+	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
 	"dollhouse/engine/internal/machine"
@@ -57,7 +58,11 @@ type lease struct {
 type Event struct {
 	At   time.Time `json:"at"`
 	Kind string    `json:"kind"` // "ok", "note", "problem"
-	Text string    `json:"text"`
+	Text string    `json:"text"` // one plain sentence for the user
+	// Cause sorts a problem: "network", "disk", "fingerprint", "permission",
+	// "tools" or "engine", empty when it is not known.
+	Cause  string `json:"cause,omitempty"`
+	Detail string `json:"detail,omitempty"` // the error itself, for the technical details
 }
 
 // Engine is Saya.
@@ -210,10 +215,49 @@ func (e *Engine) note(kind, format string, a ...any) {
 }
 
 func (e *Engine) noteLocked(kind, format string, a ...any) {
-	e.events = append(e.events, Event{time.Now(), kind, fmt.Sprintf(format, a...)})
+	e.addLocked(Event{At: time.Now(), Kind: kind, Text: fmt.Sprintf(format, a...)})
+}
+
+func (e *Engine) addLocked(ev Event) {
+	e.events = append(e.events, ev)
 	if len(e.events) > 200 {
 		e.events = e.events[len(e.events)-200:]
 	}
+}
+
+func (e *Engine) problem(text string, err error) {
+	e.mu.Lock()
+	e.problemLocked(text, err)
+	e.mu.Unlock()
+}
+
+// problemLocked adds a problem with its cause. When the cause is one the user
+// can do something about, text gives way to a plain sentence that says what,
+// and the error itself goes to the details.
+func (e *Engine) problemLocked(text string, err error) {
+	ev := Event{At: time.Now(), Kind: "problem", Text: text, Cause: string(fault.Of(err)), Detail: err.Error()}
+	if say := plainText(err); say != "" {
+		ev.Text = say
+	}
+	e.addLocked(ev)
+}
+
+// plainText is what the user is told for a cause, or empty when only the caller knows what to say.
+func plainText(err error) string {
+	c := fault.Of(err)
+	if c == fault.Engine {
+		return ""
+	}
+	if say := fault.PlainOf(err); say != "" {
+		return say
+	}
+	return map[fault.Cause]string{
+		fault.Network:     "Saya could not reach the internet. Check the connection, then press Try again. Nothing is lost: the download carries on where it stopped.",
+		fault.Disk:        "The drive is full. Free some space, then press Try again. Nothing is lost: the download carries on where it stopped.",
+		fault.Fingerprint: "A downloaded file was not the expected one, so Saya threw it away. Press Try again to download it once more.",
+		fault.Permission:  "Saya is not allowed to use a file or a device that it needs. The details say which one.",
+		fault.Tools:       "A program that Saya needs for the setup is missing. Install it, then press Try again.",
+	}[c]
 }
 
 // change edits what is remembered and writes it down.

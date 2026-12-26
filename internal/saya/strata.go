@@ -100,7 +100,9 @@ func (e *Engine) getStrata() (string, error) {
 		return "", err
 	}
 	if !e.strataHere() && free > 0 && free < cfg.Disk {
-		return "", fmt.Errorf("the drive has %.0f GB free and this needs %.0f GB", float64(free)/1e9, float64(cfg.Disk)/1e9)
+		err := noRoom(free, cfg.Disk)
+		e.problem("", err)
+		return "", err
 	}
 	ctx, j, err := e.startJob("get-"+strataFamily, "Getting Strata", 0)
 	if err != nil {

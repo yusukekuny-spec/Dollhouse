@@ -23,6 +23,7 @@ import (
 
 	"dollhouse/engine/internal/adapter"
 	"dollhouse/engine/internal/choose"
+	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
 	"dollhouse/engine/internal/machine"
@@ -197,7 +198,7 @@ func (r Runtime) Install(ctx context.Context, id string, m machine.Machine, card
 	os.MkdirAll(filepath.Dir(logFile), 0o755)
 	log, err := os.Create(logFile)
 	if err != nil {
-		return err
+		return fault.Sort(err)
 	}
 	defer log.Close()
 	var before uint64
@@ -219,7 +220,7 @@ func (r Runtime) Install(ctx context.Context, id string, m machine.Machine, card
 		}
 		say("Setting up Basalt", before)
 		if err := r.run(ctx, log, dir, nil, "uv", "sync", "--frozen", "--python", "3.13"); err != nil {
-			return err
+			return fault.Or(err, fault.Network) // it gets Basalt's Python packages
 		}
 	case Caldera:
 		arch := m.Cards[card].Arch
@@ -228,7 +229,7 @@ func (r Runtime) Install(ctx context.Context, id string, m machine.Machine, card
 		}
 		found, err := r.bundled(dir, arch)
 		if err != nil {
-			return err
+			return fault.Sort(err)
 		}
 		if found {
 			say("Setting up Caldera", before)
@@ -244,7 +245,7 @@ func (r Runtime) Install(ctx context.Context, id string, m machine.Machine, card
 	if err := r.check(ctx, id); err != nil {
 		return err
 	}
-	return os.WriteFile(r.marker(id), nil, 0o644)
+	return fault.Sort(os.WriteFile(r.marker(id), nil, 0o644))
 }
 
 // unpack puts the folder that holds "inner" at dest.
@@ -268,13 +269,13 @@ func unpack(ctx context.Context, p llama.Piece, from, inner, dest string, progre
 	os.MkdirAll(work, 0o755)
 	// The system's tar, because AMD's archive holds links that a strict unpacker refuses.
 	if out, err := exec.CommandContext(ctx, "tar", "-xzf", file, "-C", work, "--no-same-owner").CombinedOutput(); err != nil {
-		return fmt.Errorf("%s could not be unpacked: %s", base, bytes.TrimSpace(out))
+		return fault.Sort(fmt.Errorf("%s could not be unpacked: %s", base, bytes.TrimSpace(out)))
 	}
 	if _, err := os.Stat(filepath.Join(work, inner)); err == nil {
-		return os.Rename(work, dest)
+		return fault.Sort(os.Rename(work, dest))
 	}
 	if found, _ := filepath.Glob(filepath.Join(work, "*", inner)); len(found) == 1 {
-		return os.Rename(filepath.Dir(found[0]), dest)
+		return fault.Sort(os.Rename(filepath.Dir(found[0]), dest))
 	}
 	return fmt.Errorf("%s does not hold what was expected", base)
 }
@@ -293,7 +294,7 @@ func (r Runtime) build(ctx context.Context, log *os.File, dir, arch string, say 
 		// A commit's name is the fingerprint of everything in it, so git itself checks the source.
 		for _, a := range [][]string{{"init", "-q"}, {"fetch", "-q", "--depth", "1", "https://github.com/yassinsolim/caldera", calderaVersion}, {"checkout", "-q", "FETCH_HEAD"}} {
 			if err := r.run(ctx, log, dir, nil, "git", a...); err != nil {
-				return err
+				return fault.Or(err, fault.Network)
 			}
 		}
 	}
@@ -304,26 +305,28 @@ func (r Runtime) build(ctx context.Context, log *os.File, dir, arch string, say 
 		{"pip", "install", "-q", "--python", filepath.Join(tools, "bin", "python"), "cmake==4.5.1", "ninja==1.13.2"},
 	} {
 		if err := r.run(ctx, log, dir, nil, "uv", a...); err != nil {
-			return err
+			return fault.Or(err, fault.Network)
 		}
 	}
 	if err := r.python(ctx, log, dir); err != nil {
 		return err
 	}
 	say("Building Caldera for your card")
-	return r.run(ctx, log, dir, func(line string) {
+	// The tools are there, so a failed build means that Caldera does not build for this card.
+	return fault.Or(r.run(ctx, log, dir, func(line string) {
 		if m := ninja.FindStringSubmatch(line); m != nil {
 			say("Building Caldera for your card, " + m[1] + " of " + m[2])
 		}
-	}, "./scripts/install.sh", "--arch", arch, "--models", "qwen4exp;museglimmer", "--skip-doctor")
+	}, "./scripts/install.sh", "--arch", arch, "--models", "qwen4exp;museglimmer", "--skip-doctor"), fault.Engine)
 }
 
 // python gives Caldera's server the Python packages it needs.
 func (r Runtime) python(ctx context.Context, log *os.File, dir string) error {
+	// Both steps download: Python itself, then the packages.
 	if err := r.run(ctx, log, dir, nil, "uv", "venv", "-q", "--allow-existing", "--python", "3.13", filepath.Join(dir, ".venv")); err != nil {
-		return err
+		return fault.Or(err, fault.Network)
 	}
-	return r.run(ctx, log, dir, nil, "uv", "pip", "install", "-q", "--python", filepath.Join(dir, ".venv", "bin", "python"), "-r", "requirements.txt")
+	return fault.Or(r.run(ctx, log, dir, nil, "uv", "pip", "install", "-q", "--python", filepath.Join(dir, ".venv", "bin", "python"), "-r", "requirements.txt"), fault.Network)
 }
 
 // run runs one installation step and keeps what it says in the log.
@@ -365,7 +368,11 @@ func (r Runtime) run(ctx context.Context, log *os.File, dir string, watch func(s
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("%s failed: %s (details in %s)", filepath.Base(name), strings.TrimSpace(tail.LastLine()), log.Name())
+		err := fmt.Errorf("%s failed: %s (details in %s)", filepath.Base(name), strings.TrimSpace(tail.LastLine()), log.Name())
+		if c := fault.FromText(tail.String()); c != "" {
+			return fault.New(c, err)
+		}
+		return err
 	}
 	return nil
 }
@@ -416,11 +423,11 @@ func (r Runtime) check(ctx context.Context, id string) error {
 		if err != nil {
 			tail := adapter.Tail{Max: 2000}
 			tail.Write(append(out, errs.Bytes()...))
-			return fmt.Errorf("Caldera does not run here: %s", strings.TrimSpace(tail.LastLine()+" "+err.Error()))
+			return fault.Newf(fault.Engine, "Caldera does not run here: %s", strings.TrimSpace(tail.LastLine()+" "+err.Error()))
 		}
 		return nil
 	}
-	return verdict(out, err)
+	return fault.Or(verdict(out, err), fault.Engine)
 }
 
 // verdict reads Basalt's own report. Only what a model needs counts.
