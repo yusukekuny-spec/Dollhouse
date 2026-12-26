@@ -161,3 +161,7 @@ dialog p { margin: 8px 0 18px; color: var(--soft); }
 .h3 { font-size: 16px; font-weight: 650; }
 pre.detail { font: 13px/1.45 ui-monospace, monospace; background: var(--well); padding: 10px 14px; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16em; overflow-y: auto; margin: 6px 0 0; }
 .fault { color: var(--bad); font-weight: 550; margin-top: 8px; flex-basis: 100%; }
+.hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* lamps differ in shape too: a ring while busy, a diamond for a problem */
+.dot.busy { background: none; border: 2px solid #e0b25f; }
+.dot.bad { border-radius: 2px; transform: rotate(45deg); }

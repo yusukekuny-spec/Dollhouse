@@ -58,14 +58,16 @@ const job = (id) => S.jobs.find((j) => j.id === id);
 // --- the lateral tabs
 
 function drawSide() {
-  const lamp = (c) => `<span class="dot ${c}"></span>`;
+  const lamp = (c, words) => `<span class="dot ${c}" title="${esc(words[c])}"><span class="hide">, ${esc(words[c])}</span></span>`;
+  const mineWords = { on: "running", busy: "busy", "": "nothing running" };
+  const theirs = { on: "connected", busy: "connecting", bad: "problem", "": "not connected" };
   const one = (id, mark, name, role, light, color, cls = "") =>
     `<button class="tab ${cls}" data-act="tab" data-id="${esc(id)}" style="--c:${esc(color)}" ${tab === id ? 'aria-current="page"' : ""}>${mark}<span><b>${esc(name)}</b><small>${esc(role)}</small></span>${light}</button>`;
   const mine = S.jobs.length || S.tuning || loaded().some((m) => m.state === "loading") ? "busy" : loaded().length ? "on" : "";
-  let h = one("saya", '<img src="icon.svg" alt="">', "Saya", "The engine", lamp(mine), "var(--saya)", "main") + '<div class="group">Modules</div>';
+  let h = one("saya", '<img src="icon.svg" alt="">', "Saya", "The engine", lamp(mine, mineWords), "var(--saya)", "main") + '<div class="group">Modules</div>';
   for (const m of S.modules) {
     const light = { connected: "on", connecting: "busy", problem: "bad" }[m.link.state] || (active(m) ? "on" : "");
-    h += one(m.id, `<span class="mark">${esc(m.name[0].toUpperCase())}</span>`, m.name, m.role, lamp(light), m.color);
+    h += one(m.id, `<span class="mark" aria-hidden="true">${esc(m.name[0].toUpperCase())}</span>`, m.name, m.role, lamp(light, theirs), m.color);
   }
   h += one("new", '<span class="mark">+</span>', "Add a module", "", "", "", "add");
   put("side", h);
@@ -134,7 +136,7 @@ function news() {
 
 function firstFrame() {
   return `<header class="top"><div><h1>Welcome to Saya</h1><p id="f-intro"></p></div></header>
-  <div class="sheet pad"><div id="f-model"></div><div id="f-go"></div></div>
+  <div class="sheet pad"><div id="f-model"></div><div id="f-go"></div><p class="hide" id="f-now" aria-live="polite"></p></div>
   <div id="activity"></div><div id="f-details"></div>`;
 }
 function fillFirst() {
@@ -155,7 +157,8 @@ function fillFirst() {
   const rec = runsWell();
   put("f-model", busy ? "" : none ? nothingFits() : `<h2 class="h3">Choose a model</h2><div class="pick">${S.catalog.map((x) => `<label><input type="radio" name="first" value="${esc(x.id)}" ${picked === x.id ? "checked" : ""} ${x.offer.variant ? "" : "disabled"}><b>${esc(x.name)}</b>${x === rec ? ' <span class="tag first">Recommended for your computer</span>' : ""}<p class="small" style="margin-top:6px">${esc(uses[x.id] || x.about)}</p>${x.offer.variant ? `<p class="small soft num" style="margin-top:4px">${size(x.offer.download)} to download</p>` : ""}${x.offer.fit === "good" ? "" : fitNote(x)}</label>`).join("")}</div>`);
   const wait = loaded().find((m) => m.state === "loading");
-  const bad = failure();
+  const bad = failure(), setup = job("setup");
+  put("f-now", !busy ? "" : setup ? plainStep(setup.step) || "Getting the engine" : S.jobs.length ? "Getting the model" : wait ? "Starting " + esc(wait.name) : "Getting ready");
   put("f-go", none ? "" : busy
     ? (S.jobs.length ? overall(need - (x?.offer.download || 0), x?.offer.download || 0) : `<b>${wait ? "Starting " + esc(wait.name) : "Getting ready"}</b><progress aria-label="Getting ready"></progress>`) + '<p class="soft" style="margin-top:14px">You can keep using your computer. If you close Saya or turn the computer off, it carries on the next time you open it.</p>'
     : `${x ? `<p style="margin-top:20px">${esc(planLine(x))}</p>` : ""}<div class="acts" style="margin-top:12px">${btn("begin", bad ? "Try again" : "Set everything up", picked, "go big", x ? "" : "disabled")}<span class="soft num">${!x ? "" : size(need) + " to download"}${x && main.compiles && !main.installed ? ", then Saya builds its engine for your card, which can take up to an hour" : ""}</span></div>${c.disk_free && need + 2e9 > c.disk_free ? `<p class="small" style="color:var(--bad);margin-top:10px">The drive has only ${size(c.disk_free)} free. Please make room first.</p>` : ""}`);
@@ -245,7 +248,7 @@ function overall(engineSize, modelSize) {
   const done = (setup ? setup.done : engine) + (get ? get.done : 0), total = Math.max(engine + model, done);
   const step = setup ? plainStep(setup.step) || "Getting the engine" : get ? "Getting the model" : now.title;
   return `<div class="row"><b>Setting up Saya</b>${btn("canceljob", "Stop", now.id)}</div><progress ${total ? `max="${total}" value="${done}"` : ""} aria-label="Setting up Saya"></progress>
-    <p class="num">${total ? `${size(done)} of ${size(total)}` : ""}${now.speed && done < total ? `, ${left((total - done) / now.speed)}` : ""}</p><p class="small soft" aria-live="polite">Now: ${esc(step)}${now.speed ? `, ${(now.speed / 1e6).toFixed(0)} MB per second` : ""}</p>`;
+    <p class="num">${total ? `${size(done)} of ${size(total)}` : ""}${now.speed && done < total ? `, ${left((total - done) / now.speed)}` : ""}</p><p class="small soft">Now: ${esc(step)}${now.speed ? `, ${(now.speed / 1e6).toFixed(0)} MB per second` : ""}</p>`;
 }
 const left = (s) => (s < 90 ? "about a minute left" : s < 5400 ? Math.round(s / 60) + " minutes left" : (s / 3600).toFixed(1) + " hours left");
 
@@ -264,13 +267,14 @@ function sayaFrame() {
       <form class="write" data-form="talk"><textarea id="t-text" aria-label="Your message" placeholder="Write a message"></textarea><span id="t-send"></span></form></section>`,
     settings: settingsFrame(),
   }[view];
-  return `<header class="top" id="head"></header><div class="views" role="tablist">${Object.entries(views).map(([k, v]) => `<button role="tab" aria-selected="${k === view}" data-act="view" data-id="${k}">${v}</button>`).join("")}</div>${body}`;
+  return `<header class="top"><div><h1>Saya</h1><p id="say" aria-live="polite"></p></div><div class="acts" id="headacts"></div></header><div class="views" role="tablist">${Object.entries(views).map(([k, v]) => `<button role="tab" aria-selected="${k === view}" data-act="view" data-id="${k}">${v}</button>`).join("")}</div>${body}`;
 }
 function fillSaya() {
   const on = loaded(), ready = on.filter((m) => m.state !== "loading"), wait = on.find((m) => m.state === "loading");
   const usable = S.models.some((m) => !m.error);
   const say = wait ? `Starting ${esc(wait.name)}. This can take a minute.` : S.tuning ? `Making ${esc(S.tuning.name)} faster. ${S.tuning.auto ? "You can use it at any time." : "Requests wait until it is done."}` : ready.length ? `Ready. ${ready.map((m) => esc(m.name)).join(", ")} ${ready.length > 1 ? "are" : "is"} running.` : usable ? "Ready. A model starts by itself when it is needed." : "Get a model to begin.";
-  put("head", `<div><h1>Saya</h1><p>${say}</p></div><div class="acts">${view === "talk" ? "" : usable ? btn("view", "Chat", "talk", "go") : view === "models" ? "" : btn("view", "Get a model", "models", "go")}${btn("quit", "Quit Saya")}</div>`);
+  put("say", say);
+  put("headacts", `${view === "talk" ? "" : usable ? btn("view", "Chat", "talk", "go") : view === "models" ? "" : btn("view", "Get a model", "models", "go")}${btn("quit", "Quit Saya")}`);
   put("busy", (S.jobs.length ? `<section class="sheet pad">${jobs()}</section>` : "") + missing() + tuning());
   if (view === "overview" || (view === "talk" && justSetUp)) put("keepnote", closingNote());
   if (view === "overview") {
