@@ -110,19 +110,26 @@ function firstFrame() {
 function fillFirst() {
   const c = S.computer, main = S.builds.find((b) => b.main), extra = S.builds.filter((b) => !b.main);
   const busy = S.beginning || S.jobs.length;
-  picked ??= S.catalog.find((x) => x.offer.variant)?.id;
+  picked ??= (runsWell() || S.catalog.find((x) => x.offer.variant))?.id;
   const x = S.catalog.find((y) => y.id === picked), need = S.builds.reduce((n, b) => n + (b.installed ? 0 : b.size), 0) + (x?.offer.download || 0);
-  put("f-model", busy ? "" : `<div class="pick">${S.catalog.map((x) => `<label><input type="radio" name="first" value="${esc(x.id)}" ${picked === x.id ? "checked" : ""} ${x.offer.variant ? "" : "disabled"}><b>${esc(x.name)}</b><p class="small soft" style="margin-top:6px">${esc(x.offer.variant ? x.about : x.offer.why)}</p></label>`).join("")}</div>`);
+  put("f-model", busy ? "" : `<div class="pick">${S.catalog.map((x) => `<label><input type="radio" name="first" value="${esc(x.id)}" ${picked === x.id ? "checked" : ""} ${x.offer.variant ? "" : "disabled"}><b>${esc(x.name)}</b>${x.offer.fit === "good" ? `<p class="small soft" style="margin-top:6px">${esc(x.about)}</p>` : fitNote(x)}</label>`).join("")}</div>`);
   const wait = loaded().find((m) => m.state === "loading");
   put("f-go", busy
     ? (S.jobs.length ? jobs() : `<b>${wait ? "Starting " + esc(wait.name) : "Getting ready"}</b><progress aria-label="Getting ready"></progress>`) + '<p class="soft" style="margin-top:14px">You can keep using your computer. If you close Saya or turn the computer off, it carries on the next time you open it.</p>'
-    : `<div class="acts" style="margin-top:22px">${btn("begin", "Set everything up", picked, "go big", x ? "" : "disabled")}<span class="soft num">${size(need)} to download${main.compiles && !main.installed ? ", then up to an hour of preparation" : ""}</span></div>`);
+    : `<div class="acts" style="margin-top:22px">${btn("begin", "Set everything up", picked, "go big", x ? "" : "disabled")}<span class="soft num">${!x ? "" : size(need) + " to download"}${x && main.compiles && !main.installed ? ", then up to an hour of preparation" : ""}</span></div>${c.disk_free && need + 2e9 > c.disk_free ? `<p class="small" style="color:var(--bad);margin-top:10px">The drive has only ${size(c.disk_free)} free. Please make room first.</p>` : ""}`);
   const bad = S.events.filter((e) => e.kind === "problem");
   put("activity", warnings() + (bad.length && !busy ? `<div class="sheet pad" style="margin-top:18px"><h3>The setup did not finish</h3><p class="soft">${esc(bad.at(-1).text)}</p></div>` : ""));
   put("f-details", fold("first", "Details", `<dl class="facts" style="margin-top:12px"><dt>Computer</dt><dd>${c.cards.filter((k) => !k.problem).map((k) => `${esc(k.name)} with ${gb(k.total)}`).join(", ") || "No graphics card that Saya can use"}, ${gb(c.memory)} of system memory, ${size(c.disk_free)} free on the drive</dd>
-    <dt>Engine</dt><dd>${main.id ? `${esc(main.name)}, the fastest one for your card${extra.length ? ", and llama.cpp as the last resort" : ""}` : "llama.cpp. " + esc(main.why)}</dd>${x ? `<dt>Model</dt><dd>${offer(x)}</dd>` : ""}</dl>
+    <dt>Engine</dt><dd>${main.id ? `${esc(main.name)}, the fastest one for your card${extra.length ? ", and llama.cpp as the last resort" : ""}` : "llama.cpp. " + esc(main.why)}</dd>${x ? `<dt>Model</dt><dd>${offer(x)}. <span class="soft">${esc(x.offer.why)}</span></dd>` : ""}</dl>
     ${busy ? "" : `<p class="small soft" style="margin:14px 0">Already have model files? ${btn("engineonly", "Set up only the engine")}</p>`}${S.events.length ? events(6) : ""}`));
 }
+// What suits this computer, and in plain words what does not.
+const runsWell = (not) => S.catalog.find((x) => x.offer.fit === "good" && x !== not);
+const fitTag = { good: "", slow: '<span class="tag first">Slow on this computer</span>', none: '<span class="tag bad">Too big for this computer</span>' };
+const fitNote = (x) => {
+  const other = runsWell(x);
+  return `<p style="margin-top:8px">${fitTag[x.offer.fit]}</p><p class="small soft" style="margin-top:6px">${esc(x.offer.why)}${other ? ` <b>${esc(other.name)} runs well here.</b>` : ""}</p>`;
+};
 const engineLabel = { basalt: "Basalt", caldera: "Caldera", strata: "Strata", llama: "llama.cpp" };
 const offer = (x) => (x.offer.variant ? `<b>${esc(x.offer.variant)}</b> on ${engineLabel[x.offer.engine]}, <span class="num">${size(x.offer.download)}</span>` : esc(x.offer.why));
 const warnings = () => [...S.warnings, ...S.computer.cards.filter((c) => c.problem).map((c) => c.name + ": " + c.problem)].map((w) => `<p class="small" style="color:var(--bad);margin-top:6px">${esc(w)}</p>`).join("");
@@ -224,8 +231,8 @@ function modelRow(m, all) {
 function catalogRow(x) {
   const have = (v) => S.models.find((m) => m.id === v.have);
   const mine = x.variants.find((v) => v.name === x.offer.variant), busy = job("get-" + x.id);
-  const table = `<div class="wide"><table><tr><th>Size</th><th>Engine</th><th class="right">Download</th><th></th></tr>${x.variants.map((v) => `<tr><td>${esc(v.name)} ${v === mine ? '<span class="tag first">Best for you</span>' : ""}</td><td>${esc(v.engine)}</td><td class="right num">${size(v.download)}</td><td class="right">${have(v) ? '<span class="tag good">Here</span>' : btn("get", "Get", x.id + "|" + v.name, "", busy ? "disabled" : "")}</td></tr>`).join("")}</table></div>`;
-  return `<div class="row"><div class="grow"><h3>${esc(x.name)} <span class="soft" style="font-weight:400">by ${esc(x.maker)}</span></h3><p class="small soft" style="max-width:66ch">${esc(x.about)}</p><p class="small soft num" style="margin-top:6px">${x.offer.variant ? (mine && have(mine) ? "" : size(x.offer.download) + " to download") : esc(x.offer.why)}</p></div>${mine ? (have(mine) ? '<span class="tag good">Here</span>' : btn("get", "Get", x.id + "|" + mine.name, "go", busy ? "disabled" : "")) : ""}<div style="flex-basis:100%">${fold("sizes-" + x.id, "Other versions", `<p class="small soft" style="margin:8px 0">For you: ${offer(x)}. ${x.offer.variant ? esc(x.offer.why) : ""} Licence: ${esc(x.licence)}.</p>` + table)}</div></div>`;
+  const table = `<div class="wide"><table><tr><th>Size</th><th>Engine</th><th>On this computer</th><th class="right">Download</th><th></th></tr>${x.variants.map((v) => `<tr><td>${esc(v.name)} ${v === mine ? '<span class="tag first">Best for you</span>' : ""}</td><td>${esc(v.engine)}</td><td title="${esc(v.why)}">${{ good: "Runs well", slow: "Slow", none: "Does not fit" }[v.fit]}</td><td class="right num">${size(v.download)}</td><td class="right">${have(v) ? '<span class="tag good">Here</span>' : v.fit === "none" ? "" : btn("get", "Get", x.id + "|" + v.name, "", busy ? "disabled" : "")}</td></tr>`).join("")}</table></div>`;
+  return `<div class="row"><div class="grow"><h3>${esc(x.name)} <span class="soft" style="font-weight:400">by ${esc(x.maker)}</span></h3><p class="small soft" style="max-width:66ch">${esc(x.about)}</p><p class="small soft num" style="margin-top:6px">${mine && !have(mine) ? size(x.offer.download) + " to download" : ""}</p>${x.offer.fit === "good" || (mine && have(mine)) ? "" : fitNote(x)}</div>${mine ? (have(mine) ? '<span class="tag good">Here</span>' : btn("get", "Get", x.id + "|" + mine.name, "go", busy ? "disabled" : "")) : ""}<div style="flex-basis:100%">${fold("sizes-" + x.id, "Other versions", `<p class="small soft" style="margin:8px 0">For you: ${offer(x)}. ${x.offer.fit === "good" ? esc(x.offer.why) : ""} Licence: ${esc(x.licence)}.</p>` + table)}</div></div>`;
 }
 const events = (n) => `<ul class="log">${S.events.slice(-n).reverse().map((e) => `<li class="${e.kind}"><span class="soft small num">${new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span><span>${esc(e.text)}</span></li>`).join("")}</ul>`;
 

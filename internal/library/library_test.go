@@ -31,7 +31,7 @@ func TestCatalogIsComplete(t *testing.T) {
 			}
 		}
 		for _, v := range e.Packs {
-			if !rev.MatchString(v.Revision) || v.Repo == "" || v.Card == 0 || v.RAM == 0 || len(v.Engines) == 0 {
+			if !rev.MatchString(v.Revision) || v.Repo == "" || v.Card == 0 || v.Weights == 0 || len(v.Engines) == 0 {
 				t.Errorf("%s %s: %+v", e.ID, v.Name, v)
 			}
 		}

@@ -10,6 +10,7 @@
   "moe": true,
   "kv_bytes_per_token": 28000,
   "kv_base": 600000000,
+  "server_gib": 9.4,
   "extras": [
    {
     "path": "mmproj-F16.gguf",
@@ -164,7 +165,7 @@
     "repo": "florian862-art/Qwen4-35B-A3B-STQ-Basalt",
     "revision": "da978ed9ea0e2a787b4ae80e759f1f51949d5762",
     "card_gib": 6,
-    "ram_gib": 32,
+    "weights_gib": 12.15,
     "files": [
      {
       "path": "Qwen4-35B-A3B-STQ-2.000bpw-6GB-8GB.basalt",
@@ -181,7 +182,7 @@
     "repo": "florian862-art/Qwen4-35B-A3B-STQ-Basalt",
     "revision": "da978ed9ea0e2a787b4ae80e759f1f51949d5762",
     "card_gib": 8,
-    "ram_gib": 32,
+    "weights_gib": 14.02,
     "files": [
      {
       "path": "Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt",
@@ -198,7 +199,7 @@
     "repo": "florian862-art/Qwen4-35B-A3B-STQ-Basalt",
     "revision": "da978ed9ea0e2a787b4ae80e759f1f51949d5762",
     "card_gib": 12,
-    "ram_gib": 32,
+    "weights_gib": 14.96,
     "files": [
      {
       "path": "Qwen4-35B-A3B-STQ-2.750bpw-12GB.basalt",
@@ -215,7 +216,7 @@
     "repo": "florian862-art/Qwen4-35B-A3B-STQ-Basalt",
     "revision": "da978ed9ea0e2a787b4ae80e759f1f51949d5762",
     "card_gib": 16,
-    "ram_gib": 16,
+    "weights_gib": 15.9,
     "files": [
      {
       "path": "Qwen4-35B-A3B-STQ-3.000bpw-16GB.basalt",
@@ -232,7 +233,7 @@
     "repo": "yassinsolim/Qwen4-35B-A3B-Caldera",
     "revision": "de932e8ec844d1f9bafbe58a927ca2dcc5096db8",
     "card_gib": 16,
-    "ram_gib": 16,
+    "weights_gib": 15.9,
     "files": [
      {
       "path": "Qwen4-35B-A3B-STQ-3.000bpw-16GB.basalt",
@@ -252,7 +253,7 @@
     "repo": "florian862-art/Qwen4-35B-A3B-STQ-Basalt",
     "revision": "da978ed9ea0e2a787b4ae80e759f1f51949d5762",
     "card_gib": 24,
-    "ram_gib": 16,
+    "weights_gib": 19.65,
     "files": [
      {
       "path": "Qwen4-35B-A3B-STQ-4.000bpw-24GB.basalt",
@@ -269,7 +270,7 @@
     "repo": "yassinsolim/Qwen4-35B-A3B-Caldera",
     "revision": "de932e8ec844d1f9bafbe58a927ca2dcc5096db8",
     "card_gib": 24,
-    "ram_gib": 16,
+    "weights_gib": 21.4,
     "files": [
      {
       "path": "Qwen4-35B-A3B-NVFP4.basalt",
@@ -294,6 +295,7 @@
   "moe": false,
   "kv_bytes_per_token": 13500,
   "kv_base": 300000000,
+  "server_gib": 8,
   "extras": [
    {
     "path": "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
@@ -389,7 +391,7 @@
     "repo": "florian862-art/Muse-Glimmer-1.5-30B-STQ-Basalt",
     "revision": "7cfaedadfe876f23af60180c475714a3da9bebab",
     "card_gib": 12,
-    "ram_gib": 16,
+    "weights_gib": 9.28,
     "files": [
      {
       "path": "Muse-Glimmer-1.5-30B-STQ-2.00bpw-Attn2.50.basalt",
@@ -407,7 +409,7 @@
     "repo": "florian862-art/Muse-Glimmer-1.5-30B-STQ-Basalt",
     "revision": "7cfaedadfe876f23af60180c475714a3da9bebab",
     "card_gib": 16,
-    "ram_gib": 16,
+    "weights_gib": 12.21,
     "files": [
      {
       "path": "Muse-Glimmer-1.5-30B-STQ-3.00bpw-Attn3.50.basalt",
@@ -425,7 +427,7 @@
     "repo": "florian862-art/Muse-Glimmer-1.5-30B-STQ-Basalt",
     "revision": "7cfaedadfe876f23af60180c475714a3da9bebab",
     "card_gib": 24,
-    "ram_gib": 16,
+    "weights_gib": 13.67,
     "files": [
      {
       "path": "Muse-Glimmer-1.5-30B-STQ-3.50bpw-Attn4.00.basalt",

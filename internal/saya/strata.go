@@ -56,7 +56,26 @@ func (e *Engine) strataFits() (adapter.Config, error) {
 	if err != nil {
 		return adapter.Config{}, err
 	}
-	return e.strata().Configure(e.computer, []machine.Card{card}, adapter.Settings{Goal: e.state.Settings.Goal})
+	return e.strata().Configure(e.computer, []machine.Card{card}, adapter.Settings{Goal: e.state.Settings.Goal, Context: e.contextLocked()})
+}
+
+// strataOfferLocked judges Strata by its own rule: when the system memory is
+// too small, it reads part of the model from the drive for every word.
+func (e *Engine) strataOfferLocked() (Offer, bool) {
+	cfg, err := e.strataFits()
+	if err != nil {
+		return Offer{}, false
+	}
+	a := library.Advice{Variant: "Strata " + cfg.Model, Fit: library.Good, Download: cfg.Download, Why: "Caldera cannot run this model on your card, and Strata can."}
+	have := machine.GiB(e.computer.Memory.Usable())
+	switch {
+	case cfg.RAM > have:
+		a.Fit = library.Slow
+		a.Why = fmt.Sprintf("It needs about %.0f GB of system memory and this computer has %.0f GB. The drive has to help out, so replies come slowly.", cfg.RAM, have)
+	case cfg.RAM+2 > have: // Strata's own margin
+		a.Why += fmt.Sprintf(" It needs about %.0f of the %.0f GB of system memory, so close other large programs while you use it.", cfg.RAM, have)
+	}
+	return Offer{"strata", a}, true
 }
 
 // strataModel is the list entry for the model that Strata keeps.

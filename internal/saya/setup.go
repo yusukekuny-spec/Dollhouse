@@ -163,34 +163,59 @@ type Offer struct {
 	library.Advice
 }
 
-// offerLocked picks the best version of a known model: a pack when Basalt or
-// Caldera can run it, otherwise a GGUF file.
+// roomLocked is the memory that one card, or llama.cpp with all cards, can use.
+func (e *Engine) roomLocked(card int) library.Room {
+	r := library.Room{RAM: e.computer.Memory.Usable()}
+	for i, k := range e.computer.Cards {
+		if card == i || (card < 0 && k.Problem == "" && !k.Integrated) {
+			r.Card += k.Memory
+			r.Shared = r.Shared || k.Shared
+		}
+	}
+	return r
+}
+
+// contextLocked is how long conversations are before anything was tuned.
+func (e *Engine) contextLocked() int {
+	if e.roomLocked(-1).Card < 7<<30 {
+		return 8192
+	}
+	return 65536
+}
+
+// offerLocked picks the best version of a known model that runs well in the
+// memory there is: a pack when Basalt or Caldera can run it, then Strata, then
+// a GGUF file. When none runs well it says so.
 func (e *Engine) offerLocked(x library.Entry) Offer {
-	c := basalt.Choose(e.computer)
-	ram := e.computer.Memory.Usable()
+	c, context := basalt.Choose(e.computer), e.contextLocked()
+	made := false // is there a pack for this engine and card at all?
 	if c.Engine != "" && e.packFault == "" {
-		if v := x.Pack(c.Engine, c.Chip, e.computer.Cards[c.Card].Memory, ram, e.unfit); v != nil {
-			return Offer{c.Engine, library.Advice{Variant: v.Name, Fit: "card", Why: basalt.Name(c.Engine) + " is the fastest engine for your card, and this is the best size for it.", Download: v.Total()}}
+		made = slices.ContainsFunc(x.Packs, func(v library.Variant) bool { return v.RunsOn(c.Engine, c.Chip) })
+		room := e.roomLocked(c.Card)
+		if v := x.Pack(c.Engine, c.Chip, room, context, e.unfit); v != nil {
+			a := x.RatePack(*v, room, context)
+			a.Why = basalt.Name(c.Engine) + " is the fastest engine for your card, and this is the best size for it. " + a.Why
+			return Offer{c.Engine, a}
 		}
 	}
-	if cfg, err := e.strataFits(); err == nil && x.ID == strataFamily && !slices.Contains(e.unfit, "strata") {
-		return Offer{"strata", library.Advice{Variant: "Strata " + cfg.Model, Fit: "card", Why: "Caldera cannot run this model on your card, and Strata can.", Download: cfg.Download}}
+	strata, there := Offer{}, false
+	if x.ID == strataFamily && !slices.Contains(e.unfit, "strata") {
+		strata, there = e.strataOfferLocked()
 	}
-	var card uint64
-	for _, k := range e.computer.Cards {
-		if k.Problem == "" && !k.Integrated {
-			card += k.Memory
+	if there && strata.Fit == library.Good {
+		return strata
+	}
+	o := Offer{"llama", x.Advise(e.roomLocked(-1), context)}
+	if there && o.Fit != library.Good {
+		return strata
+	}
+	if c.Engine != "" && e.packFault == "" && o.Fit != library.None {
+		why := " cannot run this model on your card"
+		if made {
+			why = " has no size of this model that fits this computer"
 		}
+		o.Why = basalt.Name(c.Engine) + why + ", so llama.cpp does. " + o.Why
 	}
-	context := 65536
-	if card < 7<<30 {
-		context = 8192
-	}
-	o := Offer{"llama", library.Advise(x, card, ram, context)}
-	if c.Engine == "" || e.packFault != "" || slices.ContainsFunc(x.Packs, func(v library.Variant) bool { return v.RunsOn(c.Engine, c.Chip) }) {
-		return o
-	}
-	o.Why = basalt.Name(c.Engine) + " cannot run this model on your card, so llama.cpp does. " + o.Why
 	return o
 }
 
@@ -208,6 +233,12 @@ func (e *Engine) Get(entryID, variant string) (string, error) {
 	files := slices.Clone(entry.Extras)
 	if v := slices.IndexFunc(entry.Variants, func(x library.Variant) bool { return x.Name == variant }); v >= 0 {
 		size = entry.Variants[v]
+		e.mu.Lock()
+		a := entry.Rate(size, e.roomLocked(-1), e.contextLocked())
+		e.mu.Unlock()
+		if a.Fit == library.None {
+			return "", errors.New("this version does not fit this computer. " + strings.TrimSuffix(a.Why, "."))
+		}
 	} else {
 		c := e.choice()
 		v := slices.IndexFunc(entry.Packs, func(x library.Variant) bool { return x.Name == variant && x.RunsOn(c.Engine, c.Chip) })
@@ -215,6 +246,12 @@ func (e *Engine) Get(entryID, variant string) (string, error) {
 			return "", errors.New("that size does not exist for this computer")
 		}
 		size, files = entry.Packs[v], nil // a pack has everything in one file
+		e.mu.Lock()
+		a := entry.RatePack(size, e.roomLocked(c.Card), e.contextLocked())
+		e.mu.Unlock()
+		if a.Fit == library.None {
+			return "", errors.New("this version does not fit this computer. " + strings.TrimSuffix(a.Why, "."))
+		}
 		repo, revision = size.Repo, size.Revision
 	}
 	files = append(files, size.Files...) // the model last: it only shows up when complete

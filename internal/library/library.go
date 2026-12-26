@@ -176,13 +176,13 @@ type File struct {
 type Variant struct {
 	Name  string `json:"name"`
 	Files []File `json:"files"`
-	// The rest is only for packs. The GiB are what a computer should have for it.
+	// The rest is only for packs.
 	Engines  []string `json:"engines,omitempty"`
 	NotOn    []string `json:"not_on,omitempty"` // chip families it does not run on, "gfx103"
 	Repo     string   `json:"repo,omitempty"`
 	Revision string   `json:"revision,omitempty"`
-	Card     uint64   `json:"card_gib,omitempty"`
-	RAM      uint64   `json:"ram_gib,omitempty"`
+	Card     uint64   `json:"card_gib,omitempty"`    // the smallest card its makers name
+	Weights  float64  `json:"weights_gib,omitempty"` // what it puts on a card that has the room, without the conversation
 }
 
 // Entry is a model Saya knows how to get.
@@ -197,6 +197,7 @@ type Entry struct {
 	MoE      bool      `json:"moe"`
 	PerToken uint64    `json:"kv_bytes_per_token"`
 	Base     uint64    `json:"kv_base"`
+	Server   float64   `json:"server_gib"` // system memory that Basalt and Caldera take for themselves
 	Extras   []File    `json:"extras"`
 	Files    string    `json:"names"` // how its files' names begin
 	Variants []Variant `json:"variants"`
@@ -206,19 +207,6 @@ type Entry struct {
 // RunsOn says whether a pack is made for an engine and a chip.
 func (v Variant) RunsOn(engine, chip string) bool {
 	return slices.Contains(v.Engines, engine) && !slices.ContainsFunc(v.NotOn, func(f string) bool { return strings.HasPrefix(chip, f) })
-}
-
-// Pack picks the best pack for an engine and a card, or nil when none suits.
-// except lists the fingerprints of packs that already failed.
-func (e Entry) Pack(engine, chip string, card, ram uint64, except []string) *Variant {
-	var best *Variant
-	for i, v := range e.Packs { // smallest first
-		// A "16 GB" card reports a little less, and so does system memory.
-		if v.RunsOn(engine, chip) && !slices.Contains(except, v.Files[0].SHA256) && card >= v.Card*gib*95/100 && ram >= v.RAM*gib*90/100 {
-			best = &e.Packs[i]
-		}
-	}
-	return best
 }
 
 //go:embed catalog.json
@@ -231,60 +219,6 @@ func Catalog() []Entry {
 		panic(err) // the file is part of the program and covered by a test
 	}
 	return out
-}
-
-// Advice is the size of a model that suits a computer.
-type Advice struct {
-	Variant  string `json:"variant"`
-	Fit      string `json:"fit"` // "card", "shared", "processor" or "none"
-	Why      string `json:"why"`
-	Download uint64 `json:"download"`
-}
-
-const gib = 1 << 30
-
-// Advise picks the best size for the memory there is. card and ram are in bytes.
-func Advise(e Entry, card, ram uint64, context int) Advice {
-	kv := e.Base + e.PerToken*uint64(context)
-	extras := uint64(0)
-	for _, f := range e.Extras {
-		extras += f.Size
-	}
-	ramFree := ram - min(ram, 4*gib) // left for the system
-	pick := func(fits func(weights uint64) bool) *Variant {
-		var best *Variant
-		for i := range e.Variants { // smallest first
-			if fits(e.Variants[i].Files[0].Size) {
-				best = &e.Variants[i]
-			}
-		}
-		return best
-	}
-	advice := func(v *Variant, fit, why string) Advice { return Advice{v.Name, fit, why, v.Total() + extras} }
-	if card >= 6*gib {
-		room := card - gib // drawing the screen and working space
-		full := pick(func(w uint64) bool { return w+kv+extras <= room })
-		if e.MoE {
-			// Experts may spill into system memory: a sharper model for a little speed.
-			mixed := pick(func(w uint64) bool {
-				spill := uint64(0)
-				if w+kv+extras > room {
-					spill = w + kv + extras - room
-				}
-				return spill <= w*35/100 && spill <= ramFree*7/10
-			})
-			if mixed != nil && (full == nil || mixed.Name != full.Name) {
-				return advice(mixed, "shared", "Most of it goes on the graphics card and the rest in system memory.")
-			}
-		}
-		if full != nil {
-			return advice(full, "card", "It fits completely on the graphics card, which is fastest.")
-		}
-	}
-	if v := pick(func(w uint64) bool { return w+kv <= ramFree*8/10+card*9/10 }); v != nil {
-		return advice(v, "processor", "There is not enough graphics memory, so the processor does most of the work. Expect slow replies.")
-	}
-	return Advice{Fit: "none", Why: "This computer does not have enough memory for any size of this model."}
 }
 
 // Total is the download size without the helper files.

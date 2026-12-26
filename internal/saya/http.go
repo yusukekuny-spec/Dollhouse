@@ -114,6 +114,8 @@ type sizeView struct {
 	Engine   string `json:"engine"`
 	Download uint64 `json:"download"`
 	Have     string `json:"have,omitempty"` // id of the model when it is here
+	Fit      string `json:"fit"`            // "good", "slow" or "none"
+	Why      string `json:"why"`
 }
 
 type moduleView struct {
@@ -133,7 +135,7 @@ type tuningView struct {
 }
 
 // Version of Saya.
-const Version = "0.3.0"
+const Version = "0.4.0"
 
 var catalog = library.Catalog()
 
@@ -224,10 +226,11 @@ func (e *Engine) Snapshot() Snapshot {
 	for _, x := range e.state.Servers {
 		add(library.Model{ID: x.ID, Name: x.Name}, &x)
 	}
+	context := e.contextLocked()
 	for _, x := range catalog {
 		v := catalogView{ID: x.ID, Name: x.Name, Maker: x.Maker, Licence: x.Licence, About: x.About, Offer: e.offerLocked(x), Variants: []sizeView{}}
-		size := func(engine, repo string, z library.Variant, extra uint64) {
-			view := sizeView{Name: z.Name, Engine: engine, Download: z.Total() + extra}
+		size := func(engine, repo string, z library.Variant, a library.Advice) {
+			view := sizeView{Name: z.Name, Engine: engine, Download: a.Download, Fit: a.Fit, Why: a.Why}
 			for _, m := range e.models {
 				if m.Error == "" && strings.HasSuffix(m.Path, "/"+repo+"/"+z.Files[0].Path) {
 					view.Have = m.ID
@@ -237,22 +240,18 @@ func (e *Engine) Snapshot() Snapshot {
 		}
 		for _, z := range x.Packs {
 			if z.RunsOn(choice.Engine, choice.Chip) {
-				size(basalt.Name(choice.Engine), z.Repo, z, 0)
+				size(basalt.Name(choice.Engine), z.Repo, z, x.RatePack(z, e.roomLocked(choice.Card), context))
 			}
 		}
-		if v.Offer.Engine == "strata" {
-			z := sizeView{Name: v.Offer.Variant, Engine: "Strata", Download: v.Offer.Download}
+		if o, ok := e.strataOfferLocked(); ok && x.ID == strataFamily {
+			z := sizeView{Name: o.Variant, Engine: "Strata", Download: o.Download, Fit: o.Fit, Why: o.Why}
 			if e.state.Strata {
 				z.Have = strataID
 			}
 			v.Variants = append(v.Variants, z)
 		}
-		var extra uint64
-		for _, f := range x.Extras {
-			extra += f.Size
-		}
 		for _, z := range x.Variants {
-			size("llama.cpp", x.Repo, z, extra)
+			size("llama.cpp", x.Repo, z, x.Rate(z, e.roomLocked(-1), context))
 		}
 		s.Catalog = append(s.Catalog, v)
 	}

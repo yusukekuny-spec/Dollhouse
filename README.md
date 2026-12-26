@@ -37,6 +37,7 @@ Saya takes the first engine that can run the model on the card in the computer. 
 | Other Radeon RX 7000 and 9000 cards | Caldera | Caldera | llama.cpp |
 | Everything else, or no card | llama.cpp | llama.cpp | |
 
+- **What fits:** before downloading, Saya reads the graphics memory and the system memory and picks an engine and a file size that fit both. A model that would be slow, or too big, says so in the window, together with the one that runs well. The needs come from the engines' makers. How fast system memory is, is an estimate (`internal/library/fit.go`).
 - **Files:** Basalt and Caldera use `.basalt` packs. llama.cpp uses GGUF files. Strata downloads its own files.
 - **Caldera** comes ready inside the download for the RX 7900 XTX and RX 6900 XT (chips gfx1100 and gfx1030). For other Radeon cards it is built on the computer from fixed source code, which needs git and a C++ compiler and takes up to an hour.
 - **Strata on the RX 6900 XT** is expected to work, not proven. Its makers say they built their RX 6000 package but did not test it on a real card. One person measured 104 tokens per second on this card, with a changed build and the larger Q6_K file. Saya uses the normal release, so it may be slower, and llama.cpp may turn out faster.

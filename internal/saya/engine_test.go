@@ -59,32 +59,67 @@ func has(args []string, name, value string) bool {
 	return i >= 0 && i+1 < len(args) && args[i+1] == value
 }
 
+// Every engine and size is chosen by the card and the system memory together.
 func TestWhatSuitsEachComputer(t *testing.T) {
-	rtx := mt.Computer{RAMGiB: 64, DiskGB: 900, Driver: "595.10", NVIDIA: []mt.NVIDIA{{Name: "NVIDIA GeForce RTX 5090", CUDA: "12.0", MiB: 32607}}}
-	older := mt.Computer{RAMGiB: 64, DiskGB: 900, Driver: "595.10", NVIDIA: []mt.NVIDIA{{Name: "NVIDIA GeForce RTX 4090", CUDA: "8.9", MiB: 24564}}}
-	for name, c := range map[string]struct {
+	amd := func(ram int, device string, gfx, mib int) mt.Computer {
+		return mt.Computer{RAMGiB: ram, DiskGB: 900, AMD: []mt.AMD{{Device: device, GFX: gfx, MiB: mib}}}
+	}
+	nvidia := func(ram int, name, cuda string, mib int) mt.Computer {
+		return mt.Computer{RAMGiB: ram, DiskGB: 900, Driver: "595.10", NVIDIA: []mt.NVIDIA{{Name: "NVIDIA GeForce " + name, CUDA: cuda, MiB: mib}}}
+	}
+	rx6900 := func(ram int) mt.Computer { return amd(ram, "73bf", 100300, 16368) }
+	rx7900 := func(ram int) mt.Computer { return amd(ram, "744c", 110000, 24560) }
+	const qwen, muse = "qwen4-35b", "muse-glimmer-1.5"
+	for _, c := range []struct {
+		name     string
 		computer mt.Computer
 		model    string
-		engine   string
-		variant  string
+		want     string // engine, size and how well it runs
+		says     string
 	}{
-		"7900 XTX, Qwen": {rx7900xtx, "qwen4-35b", "caldera", "NVFP4"},
-		"7900 XTX, Muse": {rx7900xtx, "muse-glimmer-1.5", "caldera", "STQ 3.5"},
-		"6900 XT, Qwen":  {rx6900xt, "qwen4-35b", "strata", "Strata Compact"}, // Caldera has no kernels for it there
-		"6900 XT, Muse":  {rx6900xt, "muse-glimmer-1.5", "caldera", "STQ 3.0"},
-		"5090, Qwen":     {rtx, "qwen4-35b", "basalt", "STQ 4.0"},
-		"5090, Muse":     {rtx, "muse-glimmer-1.5", "basalt", "STQ 3.5"},
-		"4090, Qwen":     {older, "qwen4-35b", "llama", ""},
-		"no card":        {mt.Computer{RAMGiB: 64, DiskGB: 900}, "qwen4-35b", "llama", ""},
+		{"6900 XT, 8 GB", rx6900(8), qwen, "llama UD-IQ2_XXS good", ""}, // Strata would read from the drive
+		{"6900 XT, 16 GB", rx6900(16), qwen, "strata Strata Compact good", "close other large programs"},
+		{"6900 XT, 32 GB", rx6900(32), qwen, "strata Strata Compact good", ""},
+		{"6900 XT, 64 GB", rx6900(64), qwen, "strata Strata Compact good", ""},
+		{"6900 XT, 16 GB", rx6900(16), muse, "caldera STQ 3.0 good", ""},
+		{"6900 XT, 32 GB", rx6900(32), muse, "caldera STQ 3.0 good", ""},
+		{"6900 XT, 64 GB", rx6900(64), muse, "caldera STQ 3.0 good", ""},
+		{"7900 XTX, 8 GB", rx7900(8), qwen, "llama UD-IQ4_XS good", "no size of this model that fits"},
+		{"7900 XTX, 16 GB", rx7900(16), qwen, "caldera NVFP4 good", "completely"},
+		{"7900 XTX, 64 GB", rx7900(64), qwen, "caldera NVFP4 good", ""},
+		{"7900 XTX, 16 GB", rx7900(16), muse, "caldera STQ 3.5 good", ""},
+		{"RX 6600, 8 GB", amd(8, "73ff", 100302, 8176), qwen, "strata Strata Compact slow", "The drive has to help"},
+		{"RX 6600, 16 GB", amd(16, "73ff", 100302, 8176), qwen, "llama UD-IQ2_XXS good", ""},
+		{"RX 6600, 64 GB", amd(64, "73ff", 100302, 8176), muse, "llama UD-IQ2_XXS slow", "replies come slowly"},
+		{"5090", nvidia(64, "RTX 5090", "12.0", 32607), qwen, "basalt STQ 4.0 good", ""},
+		{"5090", nvidia(64, "RTX 5090", "12.0", 32607), muse, "basalt STQ 3.5 good", ""},
+		{"5060, 16 GB", nvidia(16, "RTX 5060", "12.0", 8151), qwen, "llama UD-IQ2_XXS good", ""}, // Basalt keeps the rest in system memory
+		{"5060, 32 GB", nvidia(32, "RTX 5060", "12.0", 8151), qwen, "basalt STQ 2.5 good", ""},
+		{"4090", nvidia(64, "RTX 4090", "8.9", 24564), qwen, "llama UD-Q6_K_XL good", ""},
+		{"4060, 64 GB", nvidia(64, "RTX 4060", "8.9", 8188), qwen, "llama UD-IQ3_XXS good", ""}, // not the 63 GB file
+		{"4060, 64 GB", nvidia(64, "RTX 4060", "8.9", 8188), muse, "llama UD-IQ2_XXS slow", "graphics card and this one has 8 GB"},
+		{"4060, 8 GB", nvidia(8, "RTX 4060", "8.9", 8188), qwen, "llama  none", "Even the smallest"},
+		{"no card, 64 GB", mt.Computer{RAMGiB: 64, DiskGB: 900}, qwen, "llama UD-IQ2_XXS slow", "Without a graphics card"},
+		{"no card, 8 GB", mt.Computer{RAMGiB: 8, DiskGB: 900}, qwen, "llama  none", "system memory"},
+		{"container on a big computer", mt.Computer{RAMGiB: 64, LimitGiB: 8, DiskGB: 900}, qwen, "llama  none", "has 8 GB"},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(c.name+", "+c.model, func(t *testing.T) {
 			e := newEngine(t, c.computer)
 			i := slices.IndexFunc(catalog, func(x library.Entry) bool { return x.ID == c.model })
 			o := e.offerLocked(catalog[i])
-			if o.Engine != c.engine || o.Variant == "" || (c.variant != "" && o.Variant != c.variant) {
-				t.Errorf("got %+v", o)
+			if got := o.Engine + " " + o.Variant + " " + o.Fit; got != c.want || !strings.Contains(o.Why, c.says) || o.Why == "" {
+				t.Errorf("got %s, want %s: %s", got, c.want, o.Why)
 			}
 		})
+	}
+}
+
+func TestDoesNotDownloadWhatCannotFit(t *testing.T) {
+	e := newEngine(t, mt.Computer{RAMGiB: 16, DiskGB: 900, Driver: "595.10", NVIDIA: []mt.NVIDIA{{Name: "NVIDIA GeForce RTX 5060", CUDA: "12.0", MiB: 8151}}})
+	for _, v := range []string{"UD-Q8_K_XL", "STQ 4.0", "STQ 2.5"} {
+		if _, err := e.Get("qwen4-35b", v); err == nil || !strings.Contains(err.Error(), "does not fit this computer") {
+			t.Errorf("%s: %v", v, err)
+		}
 	}
 }
 
