@@ -37,6 +37,7 @@ type Machine struct {
 type OS struct {
 	Name   string `json:"name"`
 	ID     string `json:"id"`
+	Like   string `json:"like,omitempty"` // the systems it is built on, "arch" for CachyOS
 	Kernel string `json:"kernel"`
 	Arch   string `json:"arch"`  // Go's names: amd64, arm64
 	Glibc  string `json:"glibc"` // "2.39"; empty when this Linux has no glibc or it could not be read

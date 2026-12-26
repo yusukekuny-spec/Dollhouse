@@ -215,6 +215,12 @@ func (r Runtime) Install(ctx context.Context, id string, m machine.Machine, card
 		}
 		return unpack(ctx, p, from, inner, dest, func(n uint64) { say(step, before+n) })
 	}
+	if id == Caldera && !r.Carries(m.Cards[card].Arch) {
+		// It is built here, so the tools must be there before anything is downloaded.
+		if err := buildTools(m.OS, r.Folder(id)); err != nil {
+			return err
+		}
+	}
 	if err := bring(uv[m.OS.Arch], "uv", r.uv(), "Getting Python"); err != nil {
 		return err
 	}
@@ -287,6 +293,44 @@ func unpack(ctx context.Context, p llama.Piece, from, inner, dest string, progre
 }
 
 var ninja = regexp.MustCompile(`^\[(\d+)/(\d+)\]`)
+
+// lookPath finds a program. It is a variable for tests.
+var lookPath = exec.LookPath
+
+// buildTools checks for the programs that building Caldera needs from the
+// system: git, unless the source is already there, and a C++ compiler.
+func buildTools(o machine.OS, dir string) error {
+	var missing []string
+	if _, err := os.Stat(filepath.Join(dir, "scripts", "install.sh")); err != nil {
+		if _, err := lookPath("git"); err != nil {
+			missing = append(missing, "git")
+		}
+	}
+	if !slices.ContainsFunc([]string{"c++", "g++", "clang++"}, func(p string) bool { _, err := lookPath(p); return err == nil }) {
+		missing = append(missing, "a C++ compiler")
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	what := strings.Join(missing, " and ")
+	plain := "Saya has to build Caldera for your card, and that needs " + what + ". Install them with your system's package manager, then press Try again."
+	if c := installCommand(o); c != "" {
+		plain = "Saya has to build Caldera for your card, and that needs " + what + ". Install them with this command, then press Try again: " + c
+	}
+	return fault.Say(fault.Tools, plain, fmt.Errorf("building Caldera needs %s, and this computer does not have it", what))
+}
+
+// installCommand is how this Linux installs git and a compiler, from /etc/os-release.
+func installCommand(o machine.OS) string {
+	kind := " " + o.ID + " " + o.Like + " "
+	switch {
+	case strings.Contains(kind, " arch "):
+		return "sudo pacman -S --needed git base-devel"
+	case strings.Contains(kind, " ubuntu "), strings.Contains(kind, " debian "):
+		return "sudo apt install git build-essential"
+	}
+	return ""
+}
 
 // build compiles Caldera for one chip, because its makers only publish the source.
 func (r Runtime) build(ctx context.Context, log *os.File, dir, arch string, say func(string)) error {

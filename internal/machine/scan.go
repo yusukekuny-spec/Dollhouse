@@ -53,6 +53,8 @@ func scanOS(s Source) OS {
 			o.Name = value
 		case "ID":
 			o.ID = value
+		case "ID_LIKE":
+			o.Like = value
 		}
 	}
 	if out, err := s.Run("getconf", "GNU_LIBC_VERSION"); err == nil {
