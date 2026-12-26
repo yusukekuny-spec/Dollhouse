@@ -502,6 +502,9 @@ func Attach(engine, url, key string, stop func()) *Process {
 	return p
 }
 
+// stopWait is how long a server may take to stop cleanly before it is killed.
+const stopWait = 30 * time.Second
+
 // Stop ends the server and waits until its memory is free.
 func (p *Process) Stop() {
 	if p.stop != nil {
@@ -511,7 +514,7 @@ func (p *Process) Stop() {
 	syscall.Kill(-p.cmd.Process.Pid, syscall.SIGTERM)
 	select {
 	case <-p.done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(stopWait): // Caldera's clean stop waits for its engine to hand back the card's memory
 		syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
 		<-p.done
 	}
