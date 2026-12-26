@@ -87,20 +87,16 @@ func replace(path string, data []byte, mode os.FileMode) error {
 	return os.Rename(path+".new", path)
 }
 
-// answering is the address of the Saya that runs, once it answers.
-func answering(home saya.Home, wait time.Duration) string {
+// windowOfRunning asks the Saya that runs for an address that opens its
+// window, and waits until it answers.
+func windowOfRunning(home saya.Home, wait time.Duration) string {
 	for end := time.Now().Add(wait); ; time.Sleep(200 * time.Millisecond) {
-		b, _ := os.ReadFile(home.Lock())
-		if at := strings.TrimSpace(string(b)); at != "" {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			r, _ := http.NewRequestWithContext(ctx, "GET", at+"/api/state", nil)
-			a, err := http.DefaultClient.Do(r)
+		if r, err := saya.FindRunning(home); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			at, err := r.WindowAddress(ctx)
 			cancel()
 			if err == nil {
-				a.Body.Close()
-				if a.StatusCode == http.StatusOK {
-					return at
-				}
+				return at
 			}
 		}
 		if time.Now().After(end) {
@@ -120,14 +116,17 @@ func quitRunning(home saya.Home) {
 	if free() {
 		return
 	}
-	at := answering(home, 0)
-	if at == "" {
-		return
-	}
-	r, _ := http.NewRequest("POST", at+"/api/quit", nil)
-	r.Header.Set("X-Saya", "1")
-	if a, err := http.DefaultClient.Do(r); err == nil {
-		a.Body.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if r, err := saya.FindRunning(home); err == nil {
+		r.Quit(ctx)
+	} else if b, _ := os.ReadFile(home.Lock()); strings.HasPrefix(string(b), "http://127.0.0.1:") {
+		// Saya 0.4.0 and older have no control file and no window secret.
+		r, _ := http.NewRequestWithContext(ctx, "POST", strings.TrimSpace(string(b))+"/api/quit", nil)
+		r.Header.Set("X-Saya", "1")
+		if a, err := http.DefaultClient.Do(r); err == nil {
+			a.Body.Close()
+		}
 	}
 	for end := time.Now().Add(30 * time.Second); time.Now().Before(end) && !free(); {
 		time.Sleep(200 * time.Millisecond)

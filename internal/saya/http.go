@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -570,7 +569,12 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 		h.Set("Cache-Control", "no-cache")
 		page.ServeHTTP(w, r)
 	})
-	api := func(pattern string, f http.HandlerFunc) { mux.HandleFunc(pattern, guard(f)) }
+	mux.HandleFunc("GET /open", e.openWindow)
+	mux.HandleFunc("POST /control/window", e.control(func(w http.ResponseWriter, r *http.Request) {
+		reply(w, http.StatusOK, map[string]string{"address": e.WindowAddress()})
+	}))
+	mux.HandleFunc("POST /control/quit", e.control(func(w http.ResponseWriter, r *http.Request) { done(w, nil); go quit() }))
+	api := func(pattern string, f http.HandlerFunc) { mux.HandleFunc(pattern, e.guard(f)) }
 
 	api("GET /api/state", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, e.Snapshot()) })
 	api("GET /api/live", e.live)
@@ -645,30 +649,6 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 	})
 	api("POST /api/quit", func(w http.ResponseWriter, r *http.Request) { done(w, nil); go quit() })
 	return mux
-}
-
-// guard keeps other web sites, which the user's browser also visits, from
-// controlling Saya. They can neither use this address's name nor set the header.
-func guard(f http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		host, _, err := net.SplitHostPort(r.Host)
-		if err != nil {
-			host = r.Host
-		}
-		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-			fail(w, http.StatusForbidden, "The controls only work on this computer.")
-			return
-		}
-		if o := r.Header.Get("Origin"); o != "" && o != "http://"+r.Host {
-			fail(w, http.StatusForbidden, "Another web site may not control Saya.")
-			return
-		}
-		if r.Method != http.MethodGet && r.Header.Get("X-Saya") == "" {
-			fail(w, http.StatusForbidden, "The X-Saya header is missing.")
-			return
-		}
-		f(w, r)
-	}
 }
 
 // live sends a new snapshot whenever something changes.

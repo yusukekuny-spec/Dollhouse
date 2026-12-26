@@ -124,7 +124,7 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 	defer lock.Close()
 	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 		if window {
-			if at := answering(home, 10*time.Second); at != "" {
+			if at := windowOfRunning(home, 10*time.Second); at != "" {
 				return open(at)
 			}
 			return errors.New("Saya is already running, but it does not answer. Restart the computer, then open Saya again")
@@ -144,6 +144,10 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 		return err
 	}
 	e.Address = address
+	if err := e.WriteControl(); err != nil {
+		return err
+	}
+	defer e.RemoveControl()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	quiet := log.New(io.Discard, "", 0)
@@ -176,9 +180,13 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 	go e.Run()
 	fmt.Println("Saya is running at", address)
 	if window {
-		if err := open(address); err != nil {
-			fmt.Println("Open that address in a browser.")
+		at := e.WindowAddress()
+		if err := open(at); err != nil {
+			fmt.Println("Open this address in a browser within 30 seconds:", at)
+			fmt.Println("It works once. Run saya again for a new one.")
 		}
+	} else {
+		fmt.Println("To open its window, run saya.")
 	}
 	select {
 	case <-ctx.Done():
