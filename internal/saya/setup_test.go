@@ -293,3 +293,24 @@ func TestStrataCountsEveryUser(t *testing.T) {
 		t.Errorf("seven more users need %.1f GiB more", d)
 	}
 }
+
+// Caldera answers 200 before its load starts and after it failed. Only a
+// loaded model counts as ready, and the reason it gives is kept.
+func TestCalderaIsReadyOnlyWhenLoaded(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenPack, qwenGGUF)
+	breakPacks(t, e, "load")
+	if err := e.Load(packID); err != nil {
+		t.Fatal(err)
+	}
+	if b := e.running[packID].recipe.Build; b != "vulkan" {
+		t.Errorf("a pack that never loaded runs on %s", b)
+	}
+	said := false
+	for _, ev := range e.events {
+		said = said || strings.Contains(ev.Text, "invalid device function")
+	}
+	if !said {
+		t.Errorf("the engine's own reason is missing: %+v", e.events)
+	}
+}

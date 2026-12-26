@@ -176,7 +176,7 @@ func (r Runtime) Start(ctx context.Context, m library.Model, rec Recipe, cards [
 	cmd := exec.Command(r.Program(rec.Build), rec.Arguments(m, port, cards)...)
 	cmd.Env = append(environment(), "LLAMA_API_KEY="+key) // not on the command line, where others could read it
 	cmd.Dir = filepath.Dir(r.Program(rec.Build))
-	return Launch(ctx, "llama.cpp", cmd, port, key, logFile)
+	return Launch(ctx, "llama.cpp", cmd, port, key, logFile, Watch{})
 }
 
 // Address makes up a free port and a key for a model server.
@@ -187,8 +187,17 @@ func Address() (port int, key string, err error) {
 	return port, hex.EncodeToString(secret), err
 }
 
+// Health reads a server's answer to /health. ready is true once the model is
+// loaded; an error means that the load failed and the server will not be ready.
+type Health func(code int, body []byte) (ready bool, err error)
+
+// Watch says how Launch knows that a server is ready.
+type Watch struct {
+	Health Health // nil: any 200 means ready
+}
+
 // Launch starts a model server and returns once it can answer.
-func Launch(ctx context.Context, engine string, cmd *exec.Cmd, port int, key, logFile string) (*Process, error) {
+func Launch(ctx context.Context, engine string, cmd *exec.Cmd, port int, key, logFile string, watch Watch) (*Process, error) {
 	p := &Process{URL: "http://127.0.0.1:" + strconv.Itoa(port), Key: key, engine: engine, cmd: cmd, done: make(chan struct{}), usage: map[string]float64{}}
 	out, w, err := os.Pipe()
 	if err != nil {
@@ -216,7 +225,15 @@ func Launch(ctx context.Context, engine string, cmd *exec.Cmd, port int, key, lo
 		case <-p.done:
 			return nil, p.problem()
 		case <-tick.C:
-			if p.Healthy(ctx) {
+			ready, err := p.health(ctx, watch.Health)
+			if err != nil {
+				p.Stop()
+				if problem := p.problem(); !errors.As(problem, new(*fault.Error)) || p.hasReason() {
+					return nil, problem // its own words say why
+				}
+				return nil, fault.Newf(fault.Engine, "%s could not load the model: %v", engine, err)
+			}
+			if ready {
 				p.mu.Lock()
 				p.loaded = true
 				p.mu.Unlock()
@@ -265,7 +282,7 @@ func (p *Process) read(out io.ReadCloser, logFile string) {
 		if p.lines = append(p.lines, line); len(p.lines) > 40 {
 			p.lines = p.lines[1:]
 		}
-		p.loaded = strings.Contains(line, "server_on_li") || strings.Contains(line, "listening on http://127")
+		p.loaded = p.loaded || strings.Contains(line, "server_on_li") || strings.Contains(line, "listening on http://127")
 		p.mu.Unlock()
 	}
 	io.Copy(io.Discard, out) // a very long line must not block the server
@@ -286,11 +303,47 @@ func (p *Process) problem() error {
 	case strings.Contains(all, "unknown model architecture"):
 		return errors.New("this version of " + p.engine + " does not know this kind of model")
 	}
-	last := p.fault
+	last := p.reasonLocked()
+	if last == "" {
+		last = p.fault
+	}
 	if last == "" && len(p.lines) > 0 {
 		last = stamp.ReplaceAllString(p.lines[len(p.lines)-1], "")
 	}
 	return fault.Newf(fault.Engine, "%s stopped: %s", p.engine, last)
+}
+
+// reasonLocked is the reason that Basalt and Caldera give when a load fails.
+func (p *Process) reasonLocked() string {
+	for i := len(p.lines) - 1; i >= 0; i-- {
+		if _, why, ok := strings.Cut(p.lines[i], "[server] error:"); ok {
+			return strings.TrimSpace(why)
+		}
+	}
+	return ""
+}
+
+func (p *Process) hasReason() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.reasonLocked() != ""
+}
+
+// health asks the server whether the model is ready.
+func (p *Process) health(ctx context.Context, read Health) (bool, error) {
+	if read == nil {
+		return p.Healthy(ctx), nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, p.URL+"/health", nil)
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, nil // not listening yet
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return read(resp.StatusCode, body)
 }
 
 // SetUsage records what was measured from outside, for engines that do not say it themselves.

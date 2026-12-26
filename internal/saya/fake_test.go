@@ -79,7 +79,25 @@ func fakeServer() {
 		k, _ := os.ReadFile(option("--api-key-file"))
 		key = strings.TrimSpace(string(k))
 	}
-	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "{}") })
+	asked := 0 // a pack server answers as Basalt and Caldera do: first before the load starts, then while loading
+	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		if !pack {
+			fmt.Fprint(w, "{}")
+			return
+		}
+		switch asked++; {
+		case asked <= 1:
+			fmt.Fprint(w, `{"service":"basalt","loaded":false,"loading":false}`)
+		case asked <= 2:
+			w.WriteHeader(503)
+			fmt.Fprint(w, `{"service":"basalt","status":"loading","loaded":false,"loading":true}`)
+		case string(broken) == "load": // the load failed; the server ends a moment later
+			fmt.Println("[server] error: HIP error: invalid device function")
+			fmt.Fprint(w, `{"service":"basalt","loaded":false,"loading":false}`)
+		default:
+			fmt.Fprint(w, `{"service":"basalt","loaded":true,"loading":false}`)
+		}
+	})
 	http.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+key {
 			w.WriteHeader(401)

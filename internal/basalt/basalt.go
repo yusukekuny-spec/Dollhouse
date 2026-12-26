@@ -504,5 +504,37 @@ func (r Runtime) Start(ctx context.Context, m library.Model, rec llama.Recipe, g
 	dir := r.Folder(rec.Build)
 	cmd := exec.Command(filepath.Join(dir, "bin", "basalt"), Arguments(rec, m, port, gpu, reserve, f.Name())...)
 	cmd.Dir, cmd.Env = dir, r.environment(rec.Build)
-	return llama.Launch(ctx, Name(rec.Build), cmd, port, key, logFile)
+	return llama.Launch(ctx, Name(rec.Build), cmd, port, key, logFile, llama.Watch{Health: health()})
+}
+
+// health reads Basalt's and Caldera's /health. They answer 200 before the load
+// starts and for a few seconds after it failed, so only "loaded" counts.
+func health() llama.Health {
+	seen := false // a load was under way
+	return func(code int, body []byte) (bool, error) {
+		var h struct {
+			Service string `json:"service"`
+			Status  string `json:"status"`
+			Loaded  bool   `json:"loaded"`
+			Loading bool   `json:"loading"`
+		}
+		json.Unmarshal(body, &h)
+		switch {
+		case h.Service != "" && h.Service != "basalt": // another program on the port
+			return false, nil
+		case code == 503:
+			seen = seen || h.Loading || h.Status == "loading"
+			return false, nil
+		case code != 200:
+			return false, nil
+		case h.Loaded:
+			return true, nil
+		case h.Loading:
+			seen = true
+			return false, nil
+		case seen:
+			return false, errors.New("the model was being loaded and then was not")
+		}
+		return false, nil
+	}
 }
