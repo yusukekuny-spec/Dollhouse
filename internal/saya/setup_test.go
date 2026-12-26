@@ -138,3 +138,41 @@ func TestProblemsSayWhatToDo(t *testing.T) {
 		t.Errorf("%+v", ev)
 	}
 }
+
+// When Caldera itself does not start, no other Caldera pack is worth a download:
+// llama.cpp comes next.
+func TestEngineFailureSkipsTheOtherPacks(t *testing.T) {
+	c := rx7900xtx
+	c.DiskGB = 20 // so the next download is refused instead of made
+	e := newEngine(t, c)
+	nvfp4 := entry(t, "qwen4-35b").Packs[slices.IndexFunc(entry(t, "qwen4-35b").Packs, func(v library.Variant) bool { return v.Name == "NVFP4" })]
+	writeSparsePack(t, filepath.Join(e.Home.Models(), nvfp4.Repo, nvfp4.Files[0].Path), "qwen4exp", int64(nvfp4.Files[0].Size))
+	breakPacks(t, e, "start") // "error: this card is not supported"
+	err := e.Begin("qwen4-35b", "")
+	if err != nil && strings.Contains(err.Error(), "needs 29 GB") {
+		t.Errorf("after Caldera itself failed to start, Saya went for another Caldera pack: %v", err)
+	}
+	if fault.Of(err) != fault.Disk {
+		t.Errorf("the drive check before the llama.cpp download is missing: %v", err)
+	}
+	said := false
+	for _, ev := range e.events {
+		said = said || strings.Contains(ev.Text, "did not work here") && strings.Contains(ev.Text, "not supported")
+	}
+	if !said {
+		t.Errorf("Saya does not say what failed before the next download: %+v", e.events)
+	}
+}
+
+// Wrong answers make another pack worth a try.
+func TestWrongAnswersTryAnotherPack(t *testing.T) {
+	c := rx7900xtx
+	c.DiskGB = 20
+	e := newEngine(t, c)
+	nvfp4 := entry(t, "qwen4-35b").Packs[slices.IndexFunc(entry(t, "qwen4-35b").Packs, func(v library.Variant) bool { return v.Name == "NVFP4" })]
+	writeSparsePack(t, filepath.Join(e.Home.Models(), nvfp4.Repo, nvfp4.Files[0].Path), "qwen4exp", int64(nvfp4.Files[0].Size))
+	breakPacks(t, e, "nonsense")
+	if err := e.Begin("qwen4-35b", ""); err == nil || !strings.Contains(err.Error(), "needs 29 GB") {
+		t.Errorf("Saya should go for the STQ 3.0 pack next: %v", err)
+	}
+}

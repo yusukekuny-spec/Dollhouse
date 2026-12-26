@@ -14,6 +14,7 @@ import (
 	"dollhouse/engine/internal/adapter"
 	"dollhouse/engine/internal/adapter/strata"
 	"dollhouse/engine/internal/basalt"
+	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/gguf"
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
@@ -208,7 +209,7 @@ func (e *Engine) runStrata(ctx context.Context, recipe llama.Recipe, log string)
 			err = jobCtx.Err()
 		case <-time.After(time.Second):
 			if !st.Running {
-				err = errors.New("Strata stopped while loading the model")
+				err = fault.Newf(fault.Engine, "Strata stopped while loading the model")
 			}
 		}
 	}

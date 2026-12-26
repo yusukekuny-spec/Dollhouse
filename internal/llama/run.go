@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/library"
 )
 
@@ -213,7 +214,7 @@ func Launch(ctx context.Context, engine string, cmd *exec.Cmd, port int, key, lo
 			p.Stop()
 			return nil, ctx.Err()
 		case <-p.done:
-			return nil, errors.New(p.problem())
+			return nil, p.problem()
 		case <-tick.C:
 			if p.Healthy(ctx) {
 				p.mu.Lock()
@@ -270,21 +271,26 @@ func (p *Process) read(out io.ReadCloser, logFile string) {
 	io.Copy(io.Discard, out) // a very long line must not block the server
 }
 
-func (p *Process) problem() string {
+// ErrNoMemory is a model that did not fit in the memory that was free.
+var ErrNoMemory = errors.New("there is not enough free memory for the model")
+
+// problem says why the server ended before it was ready. Unless it ran out of
+// memory or did not know the model, the engine itself failed.
+func (p *Process) problem() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	all := strings.ToLower(strings.Join(p.lines, "\n"))
 	switch {
 	case strings.Contains(all, "out of memory") || strings.Contains(all, "failed to allocate") || strings.Contains(all, "unable to allocate"):
-		return "there is not enough free memory for the model"
+		return ErrNoMemory
 	case strings.Contains(all, "unknown model architecture"):
-		return "this version of " + p.engine + " does not know this kind of model"
+		return errors.New("this version of " + p.engine + " does not know this kind of model")
 	}
 	last := p.fault
 	if last == "" && len(p.lines) > 0 {
 		last = stamp.ReplaceAllString(p.lines[len(p.lines)-1], "")
 	}
-	return p.engine + " stopped: " + last
+	return fault.Newf(fault.Engine, "%s stopped: %s", p.engine, last)
 }
 
 // SetUsage records what was measured from outside, for engines that do not say it themselves.

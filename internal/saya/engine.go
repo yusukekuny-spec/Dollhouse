@@ -784,12 +784,16 @@ func (e *Engine) startModel(r *running, m library.Model) error {
 	recipe, proc, err := e.startFile(r, m)
 	failed := []string{m.ID}
 	for err != nil && (m.Pack || m.Runner != "") && e.ctx.Err() == nil {
-		// Another pack of the same model comes next, and llama.cpp with a GGUF file last.
+		// Another pack of the same model comes next, and llama.cpp with a GGUF file
+		// last. When the engine itself failed, no other pack is worth a try.
+		if m.Pack && loadKind(err) == "engine" {
+			e.setPackFault(err)
+		}
 		other, ok := e.standIn(m, failed)
 		if !ok {
 			return fmt.Errorf("%w. llama.cpp can take over if you also get this model as a GGUF file", err)
 		}
-		e.note("problem", "%s cannot be used (%v). %s takes over.", m.Name, err, other.Name)
+		e.problem(fmt.Sprintf("%s cannot be used (%v). %s takes over.", m.Name, err, other.Name), err)
 		m, failed = other, append(failed, other.ID)
 		recipe, proc, err = e.startFile(r, m)
 	}
@@ -829,7 +833,7 @@ func (e *Engine) standIn(m library.Model, failed []string) (library.Model, bool)
 			if m.Family == "" || x.Family != m.Family || kind(x) != next || x.Error != "" || slices.Contains(failed, x.ID) {
 				continue
 			}
-			if (next == 0 && c.Refuses(x) == "") || next == 1 || (next == 2 && llama) {
+			if (next == 0 && c.Refuses(x) == "" && e.packFault == "") || next == 1 || (next == 2 && llama) {
 				return x, true
 			}
 		}
@@ -838,6 +842,26 @@ func (e *Engine) standIn(m library.Model, failed []string) (library.Model, bool)
 }
 
 var errNonsense = errors.New("it answers with nonsense on this card")
+
+// loadKind sorts a failed load. "file": another file of the model may work,
+// because this one gave wrong answers or did not fit. "engine": the engine
+// itself stopped, so only another engine helps. "other": neither is known.
+func loadKind(err error) string {
+	switch {
+	case errors.Is(err, errNonsense), errors.Is(err, llama.ErrNoMemory):
+		return "file"
+	case fault.Of(err) == fault.Engine:
+		return "engine"
+	}
+	return "other"
+}
+
+// setPackFault remembers that Basalt or Caldera does not work here, so llama.cpp takes over.
+func (e *Engine) setPackFault(err error) {
+	e.mu.Lock()
+	e.packFault = err.Error()
+	e.mu.Unlock()
+}
 
 // sane asks a freshly loaded pack two questions of a few hundred words, once
 // for each pack and computer. Krater's makers report that on Radeon cards the

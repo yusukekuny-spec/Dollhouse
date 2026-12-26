@@ -381,6 +381,7 @@ func (e *Engine) begin(entryID, variant string) error {
 	}
 	entry := library.Catalog()[i]
 	own := variant == ""
+	var failed error // what did not work, before another download
 	for {
 		e.mu.Lock()
 		offer := e.offerLocked(entry)
@@ -393,6 +394,9 @@ func (e *Engine) begin(entryID, variant string) error {
 			e.note("problem", "%s cannot be used: %v", entry.Name, err)
 			return err
 		}
+		if failed != nil {
+			e.problem(fmt.Sprintf("%s did not work here (%v). Saya now gets %s on %s instead, %.1f GB.", entry.Name, failed, variant, engineName(offer.Engine), float64(offer.Download)/1e9), failed)
+		}
 		id, err := e.Get(entryID, variant)
 		if err != nil && (offer.Engine != "strata" || fault.Of(err) != fault.Engine) {
 			return err // only Strata that does not work here is a reason to try something else
@@ -403,17 +407,25 @@ func (e *Engine) begin(entryID, variant string) error {
 		if err == nil || !own || offer.Engine == "llama" || e.ctx.Err() != nil || e.build() == "" {
 			return err
 		}
-		e.mu.Lock()
-		if offer.Engine == "strata" {
-			e.unfit = append(e.unfit, "strata")
+		kind := loadKind(err)
+		if kind == "other" {
+			return err // nothing says that another download would help
 		}
-		for _, p := range entry.Packs {
-			if p.Name == variant {
-				e.unfit = append(e.unfit, p.Files[0].SHA256)
+		e.mu.Lock()
+		switch {
+		case offer.Engine == "strata":
+			e.unfit = append(e.unfit, "strata")
+		case kind == "engine":
+			e.packFault = err.Error()
+		default:
+			for _, p := range entry.Packs {
+				if p.Name == variant {
+					e.unfit = append(e.unfit, p.Files[0].SHA256)
+				}
 			}
 		}
-		e.noteLocked("note", "Getting another version of %s.", entry.Name)
 		e.mu.Unlock()
+		failed = err
 	}
 }
 
