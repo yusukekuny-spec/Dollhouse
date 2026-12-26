@@ -332,3 +332,28 @@ func TestRequestsGetThroughDuringManualTuning(t *testing.T) {
 		t.Error("tuning did not finish after the pauses")
 	}
 }
+
+// A model that got less memory than it could use is grown once it would get
+// all it can use, card by card: a promise on another card does not stop it.
+func TestSqueezedModelGrowsCardByCard(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.devices = []llama.Device{{ID: "Vulkan0", Name: "one", Total: 24560, Free: 20000}, {ID: "Vulkan1", Name: "two", Total: 24560, Free: 20000}}
+	r := &running{id: "x", cards: map[string]int{"Vulkan0": 8000}, squeezed: true}
+	if !e.roomToGrowLocked(r) {
+		t.Error("with room on its card, the model is not grown")
+	}
+	e.leases = []*lease{{ID: "a", Card: 1, VRAM: 4000}}
+	if !e.roomToGrowLocked(r) {
+		t.Error("a promise on another card stops the model from growing")
+	}
+	e.leases = append(e.leases, &lease{ID: "b", Card: 0, VRAM: 4000})
+	if e.roomToGrowLocked(r) {
+		t.Error("the model grows into memory promised to a module on its card")
+	}
+	e.leases = nil
+	if !e.cardsHoldLocked(40000) || e.cardsHoldLocked(60000) {
+		t.Error("what the cards could hold together is wrong")
+	}
+}

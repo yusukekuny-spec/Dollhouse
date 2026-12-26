@@ -96,6 +96,7 @@ type Engine struct {
 	asked      time.Time // of the last request from a module
 	tuneMisses int       // automatic tunings in a row that gave way to a request
 	wants      int       // callers waiting for the room; tuning pauses for them
+	grew       time.Time // when grow last looked
 	scanning   sync.Mutex
 }
 
@@ -900,7 +901,7 @@ func (e *Engine) launch(ctx context.Context, m library.Model, recipe llama.Recip
 		other := e.idleLocked(m.ID, -1, false)
 		if left >= need || other == nil {
 			if r != nil {
-				r.squeezed = left < need && len(e.devices) > 0 && (len(e.leases) > 0 || len(e.running) > 1)
+				r.squeezed = left < need && len(e.devices) > 0 && e.cardsHoldLocked(need)
 			}
 			e.mu.Unlock()
 			break
@@ -1086,11 +1087,45 @@ func (e *Engine) Lease(ctx context.Context, module string, vram, ram int, ttl ti
 		if r == nil {
 			return nil, fmt.Errorf("there is not enough free memory: other programs or modules are using it")
 		}
+		before, freed := e.freeOn(card, r)
 		if err := e.evict(ctx, r, "to make room for "+e.who(module)); err != nil {
 			return nil, fmt.Errorf("%s is still busy; try again when it is done", r.name)
 		}
 		moved = append(moved, r.id)
+		// The card may report the freed memory a moment late. Wait for it, so
+		// that a second model is not unloaded for nothing.
+		for end := time.Now().Add(2 * time.Second); freed > 0 && time.Now().Before(end); {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(200 * time.Millisecond):
+			}
+			if e.refreshDevices(ctx) != nil {
+				break
+			}
+			if now, _ := e.freeOn(card, nil); now >= before+freed*9/10 {
+				break
+			}
+		}
 	}
+}
+
+// freeOn is the free memory on a card, and what a model takes on it.
+func (e *Engine) freeOn(d *llama.Device, r *running) (free, takes int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	card := e.findCardLocked(d)
+	if card < 0 {
+		return 0, 0
+	}
+	if r != nil {
+		for name, mib := range r.cards {
+			if e.placeLocked(name) == card {
+				takes += mib
+			}
+		}
+	}
+	return e.devices[card].Free, takes
 }
 
 // pickCard chooses the card with the most memory to give, and says how much
@@ -1195,7 +1230,8 @@ func (e *Engine) RenewLease(id, module string, ttl time.Duration) bool {
 	return false
 }
 
-// grow reloads idle models that had to make do with little memory.
+// grow reloads an idle model that had to make do with little memory, once it
+// would get all it can use, and no module is promised memory on its cards.
 func (e *Engine) grow() {
 	select { // the program that had the memory may need a moment to let go of it
 	case <-time.After(2 * time.Second):
@@ -1206,13 +1242,18 @@ func (e *Engine) grow() {
 		return
 	}
 	var again string
-	e.mu.Lock()
 	var r *running
-	for _, x := range e.running {
-		if x.squeezed && x.busy == 0 && x.state == "ready" && len(e.leases) == 0 {
-			r = x
+	if e.refreshDevices(e.ctx) == nil {
+		e.mu.Lock()
+		for _, x := range e.running {
+			if x.squeezed && x.busy == 0 && x.state == "ready" && e.roomToGrowLocked(x) {
+				r = x
+			}
 		}
+		e.mu.Unlock()
 	}
+	e.mu.Lock()
+	e.grew = time.Now()
 	e.mu.Unlock()
 	if r != nil && e.evict(e.ctx, r, "so it can use the memory that became free") == nil {
 		again = r.id
@@ -1221,6 +1262,35 @@ func (e *Engine) grow() {
 	if again != "" {
 		e.Load(again)
 	}
+}
+
+// cardsHoldLocked says whether the cards together could hold a model that
+// needs this much, were they empty.
+func (e *Engine) cardsHoldLocked(need int) bool {
+	total := -cardSpare
+	for _, d := range e.devices {
+		total += d.Total
+	}
+	return total >= need
+}
+
+// roomToGrowLocked says whether a squeezed model would now get all the memory
+// it can use, with no module promised memory on the cards it is on.
+func (e *Engine) roomToGrowLocked(r *running) bool {
+	mine := 0
+	for name, mib := range r.cards {
+		card := e.placeLocked(name)
+		if mib > 0 && slices.ContainsFunc(e.leases, func(l *lease) bool { return l.Card == card }) {
+			return false
+		}
+		mine += mib
+	}
+	left := -cardSpare
+	for i, d := range e.devices {
+		left += d.Free - e.owedLocked(i)
+	}
+	need := int(r.model.Info.Weights()>>20)*11/10 + 1024
+	return len(e.devices) > 0 && left+mine >= need
 }
 
 func (e *Engine) who(module string) string {
@@ -1262,6 +1332,10 @@ func (e *Engine) housekeeping() {
 			sleepy = r.id
 		}
 	}
+	grow := false
+	for _, r := range e.running {
+		grow = grow || (r.squeezed && r.busy == 0 && r.state == "ready" && now.Sub(e.grew) > 10*time.Minute)
+	}
 	tune := ""
 	quiet := autoTuneQuiet[min(e.tuneMisses, len(autoTuneQuiet)-1)]
 	if s.AutoTune && e.tuning == nil && len(e.leases) == 0 && now.Sub(e.last) > quiet && now.Sub(e.asked) > moduleQuiet && len(e.jobs) == 0 {
@@ -1279,6 +1353,12 @@ func (e *Engine) housekeeping() {
 	e.mu.Unlock()
 	for _, id := range over {
 		e.EndLease(id, "")
+	}
+	if grow && len(over) == 0 { // ending a lease grows models already
+		e.mu.Lock()
+		e.grew = now
+		e.mu.Unlock()
+		go e.grow()
 	}
 	if tune != "" {
 		e.Tune(tune, true)
