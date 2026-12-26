@@ -133,11 +133,11 @@ function fillFirst() {
   const x = S.catalog.find((y) => y.id === picked), need = S.builds.reduce((n, b) => n + (b.installed ? 0 : b.size), 0) + (x?.offer.download || 0);
   put("f-model", busy ? "" : `<div class="pick">${S.catalog.map((x) => `<label><input type="radio" name="first" value="${esc(x.id)}" ${picked === x.id ? "checked" : ""} ${x.offer.variant ? "" : "disabled"}><b>${esc(x.name)}</b>${x.offer.fit === "good" ? `<p class="small soft" style="margin-top:6px">${esc(x.about)}</p>` : fitNote(x)}</label>`).join("")}</div>`);
   const wait = loaded().find((m) => m.state === "loading");
+  const bad = failure();
   put("f-go", busy
     ? (S.jobs.length ? jobs() : `<b>${wait ? "Starting " + esc(wait.name) : "Getting ready"}</b><progress aria-label="Getting ready"></progress>`) + '<p class="soft" style="margin-top:14px">You can keep using your computer. If you close Saya or turn the computer off, it carries on the next time you open it.</p>'
-    : `<div class="acts" style="margin-top:22px">${btn("begin", "Set everything up", picked, "go big", x ? "" : "disabled")}<span class="soft num">${!x ? "" : size(need) + " to download"}${x && main.compiles && !main.installed ? ", then up to an hour of preparation" : ""}</span></div>${c.disk_free && need + 2e9 > c.disk_free ? `<p class="small" style="color:var(--bad);margin-top:10px">The drive has only ${size(c.disk_free)} free. Please make room first.</p>` : ""}`);
-  const bad = S.events.filter((e) => e.kind === "problem");
-  put("activity", warnings() + (bad.length && !busy ? `<div class="sheet pad" style="margin-top:18px"><h3>The setup did not finish</h3><p class="soft">${esc(bad.at(-1).text)}</p></div>` : ""));
+    : `<div class="acts" style="margin-top:22px">${btn("begin", bad ? "Try again" : "Set everything up", picked, "go big", x ? "" : "disabled")}<span class="soft num">${!x ? "" : size(need) + " to download"}${x && main.compiles && !main.installed ? ", then up to an hour of preparation" : ""}</span></div>${c.disk_free && need + 2e9 > c.disk_free ? `<p class="small" style="color:var(--bad);margin-top:10px">The drive has only ${size(c.disk_free)} free. Please make room first.</p>` : ""}`);
+  put("activity", warnings() + (bad && !busy ? `<div class="sheet pad" style="margin-top:18px" role="alert"><h2 class="h3">The setup did not finish</h2><p style="margin-top:6px">${esc(bad.text)}</p>${causeHint[bad.cause] ? `<p class="soft" style="margin-top:6px">${esc(causeHint[bad.cause])}</p>` : ""}${technical([bad])}</div>` : ""));
   put("f-details", fold("first", "Details", `<dl class="facts" style="margin-top:12px"><dt>Computer</dt><dd>${c.cards.filter((k) => !k.problem).map((k) => `${esc(k.name)} with ${gb(k.total)}`).join(", ") || "No graphics card that Saya can use"}, ${gb(c.memory)} of system memory, ${size(c.disk_free)} free on the drive</dd>
     <dt>Engine</dt><dd>${main.id ? `${esc(main.name)}, the fastest one for your card${extra.length ? ", and llama.cpp as the last resort" : ""}` : "llama.cpp. " + esc(main.why)}</dd>${x ? `<dt>Model</dt><dd>${offer(x)}. <span class="soft">${esc(x.offer.why)}</span></dd>` : ""}</dl>
     ${busy ? "" : `<p class="small soft" style="margin:14px 0">Already have model files? ${btn("engineonly", "Set up only the engine")}</p>`}${S.events.length ? events(6) : ""}`));
@@ -278,7 +278,34 @@ function catalogRow(x) {
   const table = `<div class="wide"><table><tr><th>Size</th><th>Engine</th><th>On this computer</th><th class="right">Download</th><th></th></tr>${x.variants.map((v) => `<tr><td>${esc(v.name)} ${v === mine ? '<span class="tag first">Best for you</span>' : ""}</td><td>${esc(v.engine)}</td><td title="${esc(v.why)}">${{ good: "Runs well", slow: "Slow", none: "Does not fit" }[v.fit]}</td><td class="right num">${size(v.download)}</td><td class="right">${have(v) ? '<span class="tag good">Here</span>' : v.fit === "none" ? "" : btn("get", "Get", x.id + "|" + v.name, "", busy ? "disabled" : "")}</td></tr>`).join("")}</table></div>`;
   return `<div class="row"><div class="grow"><h3>${esc(x.name)} <span class="soft" style="font-weight:400">by ${esc(x.maker)}</span></h3><p class="small soft" style="max-width:66ch">${esc(x.about)}</p><p class="small soft num" style="margin-top:6px">${mine && !have(mine) ? size(x.offer.download) + " to download" : ""}</p>${x.offer.fit === "good" || (mine && have(mine)) ? "" : fitNote(x)}</div>${mine ? (have(mine) ? '<span class="tag good">Here</span>' : btn("get", "Get", x.id + "|" + mine.name, "go", busy ? "disabled" : "")) : ""}<div style="flex-basis:100%">${fold("sizes-" + x.id, "Other versions", `<p class="small soft" style="margin:8px 0">For you: ${offer(x)}. ${x.offer.fit === "good" ? esc(x.offer.why) : ""} Licence: ${esc(x.licence)}.</p>` + table)}</div></div>`;
 }
-const events = (n) => `<ul class="log">${S.events.slice(-n).reverse().map((e) => `<li class="${e.kind}"><span class="soft small num">${new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span><span>${esc(e.text)}</span></li>`).join("")}</ul>`;
+const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const events = (n) => `<ul class="log">${S.events.slice(-n).reverse().map((e) => `<li class="${e.kind}"><span class="soft small num">${clock(e.at)}</span><span>${esc(e.text)}</span></li>`).join("")}</ul>${S.events.some((e) => e.kind === "problem") ? technical(S.events.filter((e) => e.detail).slice(-3)) : ""}`;
+
+// The newest problem, when nothing went well after it.
+function failure() {
+  const i = S.events.findLastIndex((e) => e.kind === "problem");
+  return i >= 0 && !S.events.slice(i + 1).some((e) => e.kind === "ok") ? S.events[i] : null;
+}
+// What to do next, by the kind of problem the engine reports (when it reports one).
+const causeHint = {
+  network: "Nothing is lost: the download carries on where it stopped.",
+  disk: "Make room on the drive, then press Try again.",
+  fingerprint: "A downloaded file was not what Saya expected, so it was thrown away. Press Try again to fetch it again.",
+  permission: "Saya was not allowed to write a file it needs.",
+  tools: "The tools Saya needs to build the engine are missing.",
+  engine: "Saya will use another engine when you try again.",
+};
+// The raw text, for whoever helps the user, folded away with a button that copies all of it.
+function technical(list) {
+  const raw = list.filter((e) => e.detail && e.detail !== e.text);
+  return fold("technical", "Technical details", `${raw.length ? `<pre class="detail">${esc(raw.map((e) => e.detail).join("\n\n"))}</pre>` : '<p class="small soft">Copy these details if someone helps you with Saya.</p>'}<div class="acts" style="margin-top:10px">${btn("copydetails", "Copy details")}</div>`);
+}
+function supportText() {
+  const c = S.computer;
+  const cards = c.cards.map((k) => `${k.name}, ${gb(k.total)}${k.problem ? " (" + k.problem + ")" : ""}`).join("; ") || "no graphics card";
+  const lines = S.events.map((e) => `${new Date(e.at).toISOString()} ${e.kind}${e.cause ? " [" + e.cause + "]" : ""}: ${e.text}${e.detail && e.detail !== e.text ? "\n    " + e.detail : ""}`);
+  return [`Saya ${S.version}`, `Computer: ${c.processor}, ${c.cores} cores, ${gb(c.memory)} of system memory, ${size(c.disk_free)} free; ${cards}`, `Engines: ${S.builds.map((b) => b.name + (b.installed ? " (set up)" : "") + (b.why ? " (" + b.why + ")" : "")).join("; ")}`, `Logs: ${S.folder}/logs`, "", ...lines].join("\n");
+}
 
 // --- try it
 
@@ -403,6 +430,7 @@ function go(to) {
 const path = (kind, id, act) => `${kind}/${encodeURIComponent(id)}${act ? "/" + act : ""}`;
 const acts = {
   tab: go,
+  async copydetails() { await navigator.clipboard.writeText(supportText()); toast("The details are copied."); },
   async copyfix() { await navigator.clipboard.writeText(fixes[blocker()?.fix]?.command || ""); toast("Copied."); },
   async useprocessor() {
     const k = blocker();
