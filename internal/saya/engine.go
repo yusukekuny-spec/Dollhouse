@@ -1106,18 +1106,24 @@ func (e *Engine) EndLease(id, module string) bool {
 	return true
 }
 
-// RenewLease moves the end of a promise.
-func (e *Engine) RenewLease(id, module string, ttl time.Duration) bool {
+// RenewLease moves the end of a promise. The memory Saya holds for a
+// connected module has no end and keeps none: it lasts until Disconnect.
+func (e *Engine) RenewLease(id, module string, ttl time.Duration) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, l := range e.leases {
 		if l.ID == id && l.Module == module {
+			if l.Until.IsZero() {
+				return errors.New("Saya holds this memory for the module while it is connected, so it needs no renewing")
+			}
 			l.Until = time.Now().Add(ttl)
-			return true
+			return nil
 		}
 	}
-	return false
+	return errNoLease
 }
+
+var errNoLease = errors.New("This promise does not exist any more.")
 
 // grow reloads idle models that had to make do with little memory.
 func (e *Engine) grow() {

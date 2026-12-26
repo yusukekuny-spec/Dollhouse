@@ -58,7 +58,7 @@ A module uses the address `http://127.0.0.1:8411/v1`, which works like OpenAI's,
 | `GET /saya/v1/status` | Models, modules and memory |
 | `POST /saya/v1/hello` with `{"url": "…"}` | Says that the module is there, and where it listens. A module on this computer gives an address such as `http://127.0.0.1:8188`; one on another computer can only give its own address. The address set on the module's tab comes first |
 | `POST /saya/v1/lease` with `{"vram_mib": 12000, "seconds": 600}` | Asks for memory for the module's own work |
-| `POST /saya/v1/lease/ID/renew`, `DELETE /saya/v1/lease/ID` | Keeps the memory longer, or gives it back |
+| `POST /saya/v1/lease/ID/renew`, `DELETE /saya/v1/lease/ID` | Keeps the memory longer, or gives it back. Memory is lent for 15 minutes at most, so renew it to keep it. A module that goes quiet gives it back |
 
 Modules cannot start, stop or call each other through Saya. The open relay for that was removed because it let a module reach Saya's own controls. A message bus with rights that only the window can grant will take its place.
 

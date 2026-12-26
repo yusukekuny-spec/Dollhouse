@@ -29,6 +29,10 @@ var uiFiles embed.FS
 
 const largestRequest = 64 << 20
 
+// longestLease is in seconds. A module that needs memory longer renews it, so
+// memory comes back by itself when a module stops without saying so.
+const longestLease = 15 * 60
+
 // Snapshot is everything the GUI shows.
 type Snapshot struct {
 	Version string `json:"version"`
@@ -401,7 +405,7 @@ func (e *Engine) forModules(network bool) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(min(b.Wait, 3600))*time.Second)
 		defer cancel()
-		l, err := e.Lease(ctx, m.ID, b.VRAM, b.RAM, time.Duration(min(b.Seconds, 86400))*time.Second)
+		l, err := e.Lease(ctx, m.ID, b.VRAM, b.RAM, time.Duration(min(b.Seconds, longestLease))*time.Second)
 		if err != nil {
 			w.Header().Set("Retry-After", "10")
 			fail(w, http.StatusConflict, err.Error())
@@ -417,11 +421,11 @@ func (e *Engine) forModules(network bool) http.Handler {
 		if b.Seconds <= 0 {
 			b.Seconds = 600
 		}
-		if !e.RenewLease(r.PathValue("id"), m.ID, time.Duration(min(b.Seconds, 86400))*time.Second) {
-			fail(w, http.StatusNotFound, "This promise does not exist any more.")
-			return
+		if err := e.RenewLease(r.PathValue("id"), m.ID, time.Duration(min(b.Seconds, longestLease))*time.Second); errors.Is(err, errNoLease) {
+			fail(w, http.StatusNotFound, err.Error())
+		} else {
+			done(w, err)
 		}
-		done(w, nil)
 	}))
 	mux.HandleFunc("DELETE /saya/v1/lease/{id}", with(func(w http.ResponseWriter, r *http.Request, m Module) {
 		if !e.EndLease(r.PathValue("id"), m.ID) {
