@@ -80,8 +80,14 @@ func run(args []string) error {
 	case "check":
 		return check(home)
 	case "install":
-		bin, _, err := install()
-		if err == nil {
+		bin, how, err := install()
+		switch {
+		case err != nil:
+		case how == kept:
+			fmt.Println("The same or a newer Saya is installed already, so it was kept. The program is", bin)
+		case how == updated:
+			fmt.Println("Saya was updated to " + saya.Version + ". The program is " + bin)
+		default:
 			fmt.Println("Saya is in your applications menu now. The program is", bin)
 		}
 		return err
@@ -176,7 +182,7 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 	go e.Run()
 	fmt.Println("Saya is running at", address)
 	if window {
-		if err := open(address); err != nil {
+		if err := open(address + news()); err != nil {
 			fmt.Println("Open that address in a browser.")
 		}
 	}

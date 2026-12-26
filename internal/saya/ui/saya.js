@@ -103,12 +103,30 @@ function draw() {
   const page = tab === "saya" ? (first() ? "first" : "saya/" + view) : tab;
   if (page !== drawn) {
     drawn = page;
-    $("page").innerHTML = '<div id="lost"></div>' + (page === "first" ? firstFrame() : tab === "saya" ? sayaFrame() : tab === "new" ? newFrame() : moduleFrame(m));
+    $("page").innerHTML = '<div id="lost"></div><div id="news"></div>' + (page === "first" ? firstFrame() : tab === "saya" ? sayaFrame() : tab === "new" ? newFrame() : moduleFrame(m));
     document.title = (tab === "saya" ? "" : (m?.name || "New module") + " · ") + "Saya";
   }
+  put("news", news());
   if (page === "first") fillFirst();
   else if (tab === "saya") fillSaya();
   else if (m) fillModule(m);
+}
+
+// What happened at this start, from the address Saya opened: that it was added
+// to the applications menu, or updated. Shown until the user closes it.
+const told = (() => {
+  const q = new URLSearchParams(location.search), out = { added: q.has("added"), updated: q.get("updated") };
+  if (out.added || out.updated) {
+    q.delete("added");
+    q.delete("updated");
+    const rest = q.toString();
+    history.replaceState(null, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
+  }
+  return out;
+})();
+function news() {
+  const say = told.updated && told.updated === S.version ? `Saya was updated to ${S.version}.` : told.added ? "Saya is now in your applications menu. You can delete the file you downloaded." : "";
+  return say ? `<div class="sheet pad note row" role="status"><p class="grow">${esc(say)}</p>${btn("closenews", "Close")}</div>` : "";
 }
 
 // --- first setup
@@ -490,6 +508,7 @@ const acts = {
     drawn = "";
     draw();
   },
+  closenews() { told.added = false; told.updated = null; draw(); },
   toldclosing() { remember("told-closing", "1"); draw(); },
   log() { open.has("log") ? open.delete("log") : open.add("log"); draw(); },
   folder: () => send("folder"),
