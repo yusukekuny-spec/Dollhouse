@@ -156,6 +156,13 @@ func TestAutoTuningDoesNotChurn(t *testing.T) {
 	}
 	e.release(r)
 	waitTuned(e)
+	ready := func() bool { // tuning loads the model again when it stops
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		r := e.running[ggufID]
+		return r != nil && r.state == "ready" && r.busy == 0
+	}
+	waitFor(10*time.Second, ready)
 	if quiet(2*time.Minute, time.Time{}) {
 		t.Fatal("tuning started again after one more quiet minute")
 	}
@@ -167,6 +174,7 @@ func TestAutoTuningDoesNotChurn(t *testing.T) {
 	}
 	e.CancelTuning()
 	waitTuned(e)
+	waitFor(10*time.Second, ready)
 	if quiet(6*time.Minute, time.Time{}) {
 		t.Error("after two tries that gave way, tuning should wait 15 minutes")
 	}

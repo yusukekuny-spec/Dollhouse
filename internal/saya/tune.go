@@ -89,6 +89,9 @@ func (e *Engine) tune(ctx context.Context, t *tuning, m library.Model) {
 		rec, err = e.search(ctx, t, m, func() error { return e.breathe(ctx, t, &reload) })
 		return err
 	}()
+	if err != nil && ctx.Err() != nil {
+		err = context.Canceled // whatever failed, it failed because tuning was stopped
+	}
 	t.cancel()
 	e.mu.Lock()
 	e.tuning = nil
