@@ -113,13 +113,22 @@ function draw() {
 // --- first setup
 
 function firstFrame() {
-  return `<header class="top"><div><h1>Welcome to Saya</h1><p>Saya runs AI on your own computer. Pick a model, press the button, and Saya does the rest.</p></div></header>
+  return `<header class="top"><div><h1>Welcome to Saya</h1><p id="f-intro"></p></div></header>
   <div class="sheet pad"><div id="f-model"></div><div id="f-go"></div></div>
   <div id="activity"></div><div id="f-details"></div>`;
 }
 function fillFirst() {
   const c = S.computer, main = S.builds.find((b) => b.main), extra = S.builds.filter((b) => !b.main);
   const busy = S.beginning || S.jobs.length;
+  const stop = !busy && blocker();
+  put("f-intro", "Saya runs AI on your own computer. " + (stop ? "One thing needs fixing first." : "Pick a model, press the button, and Saya does the rest."));
+  if (stop) {
+    put("f-model", blockPanel(stop));
+    put("f-go", "");
+    put("activity", warnings(stop));
+    put("f-details", fold("first", "Details", `<dl class="facts" style="margin-top:12px"><dt>Computer</dt><dd>${esc(stop.name)}, which Saya cannot use yet, ${gb(c.memory)} of system memory, ${size(c.disk_free)} free on the drive</dd><dt>What Saya sees</dt><dd>${esc(stop.problem)}</dd></dl>`));
+    return;
+  }
   picked ??= (runsWell() || S.catalog.find((x) => x.offer.variant))?.id;
   const x = S.catalog.find((y) => y.id === picked), need = S.builds.reduce((n, b) => n + (b.installed ? 0 : b.size), 0) + (x?.offer.download || 0);
   put("f-model", busy ? "" : `<div class="pick">${S.catalog.map((x) => `<label><input type="radio" name="first" value="${esc(x.id)}" ${picked === x.id ? "checked" : ""} ${x.offer.variant ? "" : "disabled"}><b>${esc(x.name)}</b>${x.offer.fit === "good" ? `<p class="small soft" style="margin-top:6px">${esc(x.about)}</p>` : fitNote(x)}</label>`).join("")}</div>`);
@@ -142,7 +151,31 @@ const fitNote = (x) => {
 };
 const engineLabel = { basalt: "Basalt", caldera: "Caldera", strata: "Strata", llama: "llama.cpp" };
 const offer = (x) => (x.offer.variant ? `<b>${esc(x.offer.variant)}</b> on ${engineLabel[x.offer.engine]}, <span class="num">${size(x.offer.download)}</span>` : esc(x.offer.why));
-const warnings = () => [...S.warnings, ...S.computer.cards.filter((c) => c.problem).map((c) => c.name + ": " + c.problem)].map((w) => `<p class="small" style="color:var(--bad);margin-top:6px">${esc(w)}</p>`).join("");
+const warnings = (but) => [...S.warnings, ...S.computer.cards.filter((c) => c.problem && c !== but).map((c) => c.name + ": " + c.problem)].map((w) => `<p class="small" style="color:var(--bad);margin-top:6px">${esc(w)}</p>`).join("");
+// A graphics card that the user can fix stops the welcome page, so the big
+// button never sets up a slow model on the processor while the card waits.
+let useProcessor = remember("use-processor") === "1";
+function blocker() {
+  if (useProcessor || S.computer.cards.some((k) => !k.problem && !k.integrated)) return null;
+  return S.computer.cards.find((k) => k.fix && !k.integrated) || S.computer.cards.find((k) => k.fix) || null;
+}
+const fixes = {
+  groups: {
+    why: "Your user account is not allowed to use the graphics card for computing yet. One command lets it.",
+    command: "sudo usermod -aG render,video $USER",
+    how: "Open a terminal, paste the command and press Enter. It asks for your password.",
+    then: "Log out and back in, then open Saya again.",
+  },
+  amdgpu: { then: "Install your system's updates, then restart the computer and open Saya again. If the card still does not work, its driver may be turned off in your system's settings." },
+  nvidia: { then: "Install or repair NVIDIA's driver with your system's driver tool, then restart the computer and open Saya again." },
+};
+function blockPanel(k) {
+  const f = fixes[k.fix] || fixes.nvidia;
+  return `<h2>Saya can't use your ${esc(k.name)} yet</h2><p style="margin-top:8px">${esc(f.why || k.problem)}</p>
+    ${f.command ? `<div class="command"><code class="key" id="fix-command">${esc(f.command)}</code>${btn("copyfix", "Copy", "", "go")}</div><p class="small soft">${esc(f.how)}</p>` : ""}
+    <p style="margin-top:14px"><b>${esc(f.then)}</b></p>
+    <p class="small" style="margin-top:22px">${btn("useprocessor", "Use the processor instead (much slower)", "", "quiet")}</p>`;
+}
 const jobs = () =>
   S.jobs.map((j) => `<div><div class="row"><b>${esc(j.title)}</b>${btn("canceljob", "Stop", j.id)}</div><progress ${j.total ? `max="${j.total}" value="${j.done}"` : ""} aria-label="${esc(j.title)}"></progress><p class="small soft num">${j.step ? esc(j.step) + (j.total ? ". " : "") : ""}${j.total ? `${size(j.done)} of ${size(j.total)}` : ""}${j.speed && j.done < j.total ? `, ${(j.speed / 1e6).toFixed(0)} MB per second, ${left((j.total - j.done) / j.speed)}` : ""}</p></div>`).join('<div style="height:16px"></div>');
 const left = (s) => (s < 90 ? "about a minute left" : s < 5400 ? Math.round(s / 60) + " minutes left" : (s / 3600).toFixed(1) + " hours left");
@@ -370,6 +403,15 @@ function go(to) {
 const path = (kind, id, act) => `${kind}/${encodeURIComponent(id)}${act ? "/" + act : ""}`;
 const acts = {
   tab: go,
+  async copyfix() { await navigator.clipboard.writeText(fixes[blocker()?.fix]?.command || ""); toast("Copied."); },
+  async useprocessor() {
+    const k = blocker();
+    if (!(await sure("Use the processor instead?", `Answers come many times more slowly than on the ${k?.name || "graphics card"}, and the download is just as large. You can fix the card later and set Saya up again.`, "Use the processor"))) return;
+    useProcessor = true;
+    remember("use-processor", "1");
+    drawn = "";
+    draw();
+  },
   toldclosing() { remember("told-closing", "1"); draw(); },
   log() { open.has("log") ? open.delete("log") : open.add("log"); draw(); },
   folder: () => send("folder"),
