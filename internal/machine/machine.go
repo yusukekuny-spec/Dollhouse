@@ -107,14 +107,25 @@ func (c Card) ID() string {
 }
 
 // Fingerprint changes when something changes that makes old settings doubtful:
-// a card, a driver, or the amount of memory. Free memory does not count.
+// a card, a driver, or the amount of memory. Free memory does not count, and
+// memory counts to the nearest 2 GiB, because kernels report it a little differently.
 func (m Machine) Fingerprint() string {
+	return m.fingerprint(fmt.Sprint((m.Memory.Usable() + 1<<30) >> 31 << 1))
+}
+
+// OldFingerprints are the fingerprints that earlier versions gave this
+// computer, so that what was kept under them can be found again.
+func (m Machine) OldFingerprints() []string {
+	return []string{m.fingerprint(fmt.Sprint(m.Memory.Usable() >> 30))} // whole GiB, before memory was rounded
+}
+
+func (m Machine) fingerprint(memory string) string {
 	var parts []string
 	for _, c := range m.Cards {
 		parts = append(parts, strings.Join([]string{c.ID(), c.PCIID, c.Name, c.Arch, c.Driver, fmt.Sprint(c.Memory >> 20)}, "|"))
 	}
 	sort.Strings(parts)
-	parts = append(parts, m.CPU.Model, fmt.Sprint(m.Memory.Usable()>>30), m.OS.Arch)
+	parts = append(parts, m.CPU.Model, memory, m.OS.Arch)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\n")))
 	return hex.EncodeToString(sum[:8])
 }

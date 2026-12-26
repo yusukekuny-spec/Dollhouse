@@ -430,3 +430,50 @@ func TestFilesInPlaceAreCheckedOnce(t *testing.T) {
 		t.Error("a changed file still counts as checked")
 	}
 }
+
+// The answer check is kept for the file, engine, card and kernel, whatever the goal.
+func TestAnswerCheckIsKeptAcrossGoals(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenPack)
+	m, _, _ := e.model(packID)
+	e.mu.Lock()
+	before, tuned := e.provenKeyLocked(m), e.tuneKeyLocked(m)
+	e.state.Settings.Goal = "long"
+	after, retuned := e.provenKeyLocked(m), e.tuneKeyLocked(m)
+	e.computer.OS.Kernel = "6.18.2-cachyos"
+	kernel := e.provenKeyLocked(m)
+	e.mu.Unlock()
+	if before != after || tuned == retuned {
+		t.Errorf("the goal changes the answer check (%s, %s)", before, after)
+	}
+	if kernel == after {
+		t.Error("a new kernel keeps the old answer check")
+	}
+}
+
+// Tuning kept under the fingerprint of an earlier version is found again.
+func TestTuningSurvivesTheNewFingerprint(t *testing.T) {
+	c := rx7900xtx
+	c.RAMGiB = 63 // the old rule says 63, the new one 64
+	e := newEngine(t, c)
+	give(t, e, qwenGGUF)
+	m, _, _ := e.model(ggufID)
+	e.mu.Lock()
+	now, old := e.computer.Fingerprint(), e.computer.OldFingerprints()[0]
+	key := strings.Replace(e.tuneKeyLocked(m), now, old, 1)
+	e.mu.Unlock()
+	if now == old {
+		t.Fatal("the fingerprints are the same")
+	}
+	best := e.plain(m)
+	e.change(func(s *State) error { s.Tuned[key] = Record{Best: best}; return nil })
+	e.Close()
+	again, err := New(e.Home, c.Source(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if _, tuned := again.recipe(m); !tuned {
+		t.Error("the tuning was thrown away")
+	}
+}

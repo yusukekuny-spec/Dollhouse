@@ -116,6 +116,11 @@ func New(home Home, source machine.Source) (*Engine, error) {
 	e.Packs = basalt.Runtime{Dir: home.Engines(), Libraries: e.Runtime.Folder("cuda13")}
 	e.ctx, e.quit = context.WithCancel(context.Background())
 	e.look()
+	e.mu.Lock()
+	if e.migrateLocked() {
+		e.Home.save(e.state)
+	}
+	e.mu.Unlock()
 	if c := basalt.Choose(e.computer); c.Engine == basalt.Caldera {
 		e.carries = e.Packs.Carries(c.Chip)
 	}
@@ -887,7 +892,7 @@ var errTooSlow = errors.New("it is too slow to answer the test questions")
 // answer says that the file does not work here; a slow one does not.
 func (e *Engine) sane(m library.Model, p *llama.Process) error {
 	e.mu.Lock()
-	key := e.tuneKeyLocked(m)
+	key := e.provenKeyLocked(m)
 	proven := e.state.Proven[key]
 	e.mu.Unlock()
 	if proven {
@@ -1066,6 +1071,52 @@ func (e *Engine) plain(m library.Model) llama.Recipe {
 	}
 	r.Images = m.Images != "" && !slices.Contains(s.NoImages, m.ID)
 	return r
+}
+
+// provenKeyLocked names a passed answer check. Wrong answers come from the
+// file, the engine, the card and its driver, or the kernel, and not from the goal.
+func (e *Engine) provenKeyLocked(m library.Model) string {
+	engine := e.engineOfLocked(m)
+	var card machine.Card
+	if c := basalt.Choose(e.computer); m.Pack && c.Card >= 0 {
+		card = e.computer.Cards[c.Card]
+	} else if m.Runner == "strata" {
+		card, _ = strataCard(e.computer)
+	}
+	return strings.Join([]string{"answers", e.fileOfLocked(m), engine + "-" + e.engineVersion(engine), card.PCIID, card.Name, card.Arch, card.Driver, e.computer.OS.Kernel}, "/")
+}
+
+// migrateLocked moves what was kept under this computer's old fingerprint to
+// its new one, so that a change in how the fingerprint is made loses nothing.
+func (e *Engine) migrateLocked() bool {
+	now, moved := e.computer.Fingerprint(), false
+	for _, old := range e.computer.OldFingerprints() {
+		if old == now {
+			continue
+		}
+		for key, rec := range e.state.Tuned {
+			if strings.Contains(key, "/"+old+"/") {
+				delete(e.state.Tuned, key)
+				e.state.Tuned[strings.Replace(key, "/"+old+"/", "/"+now+"/", 1)] = rec
+				moved = true
+			}
+		}
+		for key, list := range e.state.Unfit {
+			if rest, ok := strings.CutPrefix(key, old+"/"); ok {
+				delete(e.state.Unfit, key)
+				e.state.Unfit[now+"/"+rest] = list
+				moved = true
+			}
+		}
+		for key, why := range e.state.PackFault {
+			if rest, ok := strings.CutPrefix(key, old+"/"); ok {
+				delete(e.state.PackFault, key)
+				e.state.PackFault[now+"/"+rest] = why
+				moved = true
+			}
+		}
+	}
+	return moved
 }
 
 // goalSize is the conversation length and the number of users for a goal,
