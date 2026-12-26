@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
@@ -31,21 +33,23 @@ const largestRequest = 64 << 20
 
 // Snapshot is everything the GUI shows.
 type Snapshot struct {
-	Version  string        `json:"version"`
-	Address  string        `json:"address"`
-	Folder   string        `json:"folder"`
-	Ready    bool          `json:"ready"`
-	Builds   []buildView   `json:"builds"`
-	Computer computerView  `json:"computer"`
-	Models   []modelView   `json:"models"`
-	Catalog  []catalogView `json:"catalog"`
-	Modules  []moduleView  `json:"modules"`
-	Leases   []lease       `json:"leases"`
-	Settings Settings      `json:"settings"`
-	Jobs     []Job         `json:"jobs"`
-	Tuning   *tuningView   `json:"tuning"`
-	Events   []Event       `json:"events"`
-	Warnings []string      `json:"warnings"`
+	Version string `json:"version"`
+	Address string `json:"address"`
+	Folder  string `json:"folder"`
+	Ready   bool   `json:"ready"`
+	// Beginning is true while the first model is being set up.
+	Beginning bool          `json:"beginning"`
+	Builds    []buildView   `json:"builds"`
+	Computer  computerView  `json:"computer"`
+	Models    []modelView   `json:"models"`
+	Catalog   []catalogView `json:"catalog"`
+	Modules   []moduleView  `json:"modules"`
+	Leases    []lease       `json:"leases"`
+	Settings  Settings      `json:"settings"`
+	Jobs      []Job         `json:"jobs"`
+	Tuning    *tuningView   `json:"tuning"`
+	Events    []Event       `json:"events"`
+	Warnings  []string      `json:"warnings"`
 }
 
 type buildView struct {
@@ -53,7 +57,8 @@ type buildView struct {
 	Name      string `json:"name"`
 	Size      uint64 `json:"size"`
 	Installed bool   `json:"installed"`
-	Main      bool   `json:"main"` // Basalt or Caldera
+	Main      bool   `json:"main"`     // Basalt or Caldera
+	Compiles  bool   `json:"compiles"` // built on this computer, which takes long
 	Why       string `json:"why,omitempty"`
 }
 
@@ -128,7 +133,7 @@ type tuningView struct {
 }
 
 // Version of Saya.
-const Version = "0.2.0"
+const Version = "0.3.0"
 
 var catalog = library.Catalog()
 
@@ -137,14 +142,14 @@ func (e *Engine) Snapshot() Snapshot {
 	suitable := e.suitable()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	s := Snapshot{Version: Version, Address: e.Address, Folder: string(e.Home), Settings: e.state.Settings,
+	s := Snapshot{Version: Version, Address: e.Address, Folder: string(e.Home), Beginning: e.state.Unfinished != "", Settings: e.state.Settings,
 		Models: []modelView{}, Modules: []moduleView{}, Leases: []lease{}, Jobs: []Job{}, Builds: []buildView{}, Catalog: []catalogView{},
 		Events: append([]Event{}, e.events...), Warnings: append([]string{}, e.computer.Warnings...)}
 	choice := basalt.Choose(e.computer)
 	if choice.Engine != "" {
 		in := e.Packs.Installed(choice.Engine)
 		s.Ready = in
-		s.Builds = append(s.Builds, buildView{choice.Engine, basalt.Name(choice.Engine), basalt.Size(choice.Engine, e.computer, choice.Card), in, true, e.packFault})
+		s.Builds = append(s.Builds, buildView{choice.Engine, basalt.Name(choice.Engine), basalt.Size(choice.Engine, e.computer, choice.Card), in, true, choice.Engine == basalt.Caldera && !e.carries, e.packFault})
 	} else {
 		s.Builds = append(s.Builds, buildView{Name: "Basalt or Caldera", Main: true, Why: choice.Why})
 	}
@@ -627,6 +632,16 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 		}
 	})
 	api("POST /api/jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) { e.CancelJob(r.PathValue("id")); done(w, nil) })
+	api("POST /api/folder", func(w http.ResponseWriter, r *http.Request) { // shows the models folder in the file manager
+		err := os.MkdirAll(e.Home.Models(), 0o755)
+		if err == nil {
+			cmd := exec.Command("xdg-open", e.Home.Models())
+			if err = cmd.Start(); err == nil {
+				go cmd.Wait()
+			}
+		}
+		done(w, err)
+	})
 	api("POST /api/rescan", func(w http.ResponseWriter, r *http.Request) { e.Rescan(); done(w, nil) })
 	api("POST /api/models/{id}/load", func(w http.ResponseWriter, r *http.Request) { done(w, e.Load(r.PathValue("id"))) })
 	api("POST /api/models/{id}/unload", func(w http.ResponseWriter, r *http.Request) { done(w, e.Unload(r.PathValue("id"))) })

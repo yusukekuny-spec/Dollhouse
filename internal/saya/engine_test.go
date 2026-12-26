@@ -380,3 +380,34 @@ func TestTurnsAreFair(t *testing.T) {
 		t.Errorf("of the first 20 turns, high had %d and low %d", high, low)
 	}
 }
+
+func TestInterruptedSetupCarriesOn(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	e.Close() // as when the computer is turned off during the setup
+	e.Begin("qwen4-35b", "")
+	again, err := New(e.Home, rx7900xtx.Source(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if !again.Snapshot().Beginning {
+		t.Error("the setup is forgotten")
+	}
+}
+
+func TestDamagedSettingsDoNotStopSaya(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	e.Close()
+	os.WriteFile(e.Home.file(), []byte(`{"modules":[`), 0o600)
+	again, err := New(e.Home, rx7900xtx.Source(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if len(again.Snapshot().Modules) == 0 {
+		t.Error("the usual modules are missing")
+	}
+	if _, err := os.Stat(e.Home.file() + ".damaged"); err != nil {
+		t.Error("the damaged file was thrown away")
+	}
+}

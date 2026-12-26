@@ -30,13 +30,15 @@ const help = `Saya runs AI models as fast as this computer can, and shares it wi
   saya             start Saya and open its window
   saya serve       start Saya without a window
   saya check       show what Saya sees on this computer
-  saya install     add Saya to the applications menu
+  saya install     add Saya to the applications menu without starting it
 
 Options for "saya" and "saya serve":
   --port N         use another port than 8411
   --network        also let modules on other computers connect, encrypted, on port 8412
   --from FOLDER    take the engine's files from a folder instead of the internet
 `
+
+const firstPort = 8411
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -52,7 +54,7 @@ func run(args []string) error {
 	}
 	f := flag.NewFlagSet("saya", flag.ContinueOnError)
 	f.Usage = func() { fmt.Print(help) }
-	port := f.Int("port", 8411, "")
+	port := f.Int("port", 0, "")
 	network := f.Bool("network", false, "")
 	from := f.String("from", "", "")
 	if err := f.Parse(args); err != nil {
@@ -66,12 +68,23 @@ func run(args []string) error {
 		return err
 	}
 	switch command {
-	case "open", "serve":
-		return serve(home, *port, *network, *from, command == "open")
+	case "open":
+		moveIn(home, args)
+		err := serve(home, *port, *network, *from, true)
+		if err != nil {
+			showProblem(home, err) // after a double click there is no terminal to read it in
+		}
+		return err
+	case "serve":
+		return serve(home, *port, *network, *from, false)
 	case "check":
 		return check(home)
 	case "install":
-		return install()
+		bin, _, err := install()
+		if err == nil {
+			fmt.Println("Saya is in your applications menu now. The program is", bin)
+		}
+		return err
 	case "help":
 		fmt.Print(help)
 		return nil
@@ -79,8 +92,28 @@ func run(args []string) error {
 	return fmt.Errorf("there is no command %q; try: saya help", command)
 }
 
+// listen takes the port that was asked for, or the first free one of Saya's own.
+func listen(port *int) (net.Listener, error) {
+	if *port != 0 {
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
+		if err != nil {
+			return nil, fmt.Errorf("port %d is used by another program; choose another with --port: %w", *port, err)
+		}
+		return l, nil
+	}
+	var last error
+	for p := firstPort; p < firstPort+100; p += 10 {
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+		if err == nil {
+			*port = p
+			return l, nil
+		}
+		last = err
+	}
+	return nil, fmt.Errorf("no free port was found: %w", last)
+}
+
 func serve(home saya.Home, port int, network bool, from string, window bool) error {
-	address := fmt.Sprintf("http://127.0.0.1:%d", port)
 	if err := os.MkdirAll(string(home), 0o700); err != nil {
 		return err
 	}
@@ -90,16 +123,19 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 	}
 	defer lock.Close()
 	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		b, _ := io.ReadAll(lock)
-		if window && len(b) > 0 {
-			return open(strings.TrimSpace(string(b)))
+		if window {
+			if at := answering(home, 10*time.Second); at != "" {
+				return open(at)
+			}
+			return errors.New("Saya is already running, but it does not answer. Restart the computer, then open Saya again")
 		}
 		return errors.New("Saya is already running")
 	}
-	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	listener, err := listen(&port)
 	if err != nil {
-		return fmt.Errorf("port %d is used by another program; choose one with --port: %w", port, err)
+		return err
 	}
+	address := fmt.Sprintf("http://127.0.0.1:%d", port)
 	lock.Truncate(0)
 	lock.WriteAt([]byte(address), 0)
 
@@ -200,49 +236,5 @@ func check(home saya.Home) error {
 	for _, w := range m.Warnings {
 		fmt.Println("Note       " + w)
 	}
-	return nil
-}
-
-// install copies the program to the user's own programs and adds a menu entry.
-func install() error {
-	h, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	bin := filepath.Join(h, ".local", "bin", "saya")
-	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
-		return err
-	}
-	if self != bin {
-		b, err := os.ReadFile(self)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(bin+".new", b, 0o755); err != nil {
-			return err
-		}
-		if err := os.Rename(bin+".new", bin); err != nil { // also works while Saya runs
-			return err
-		}
-	}
-	icon := filepath.Join(h, ".local", "share", "icons", "hicolor", "scalable", "apps", "saya.svg")
-	entry := filepath.Join(h, ".local", "share", "applications", "saya.desktop")
-	for _, p := range []string{icon, entry} {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			return err
-		}
-	}
-	if err := os.WriteFile(icon, saya.Icon(), 0o644); err != nil {
-		return err
-	}
-	text := "[Desktop Entry]\nType=Application\nName=Saya\nComment=Run AI models and share them with your modules\nExec=\"" + bin + "\"\nIcon=saya\nCategories=Development;Utility;\nTerminal=false\n"
-	if err := os.WriteFile(entry, []byte(text), 0o644); err != nil {
-		return err
-	}
-	fmt.Println("Saya is in your applications menu now. The program is", bin)
 	return nil
 }

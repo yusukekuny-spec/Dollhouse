@@ -88,6 +88,7 @@ type Engine struct {
 	events     []Event
 	strataBase *strata.Engine
 	unfit      []string // packs that failed here
+	carries    bool     // this program has a ready Caldera for the card
 	packFault  string   // why Basalt or Caldera failed here although it should fit
 	fair       *fair
 	last       time.Time // of the last request
@@ -111,6 +112,9 @@ func New(home Home, source machine.Source) (*Engine, error) {
 	e.Packs = basalt.Runtime{Dir: home.Engines(), Libraries: e.Runtime.Folder("cuda13")}
 	e.ctx, e.quit = context.WithCancel(context.Background())
 	e.look()
+	if c := basalt.Choose(e.computer); c.Engine == basalt.Caldera {
+		e.carries = e.Packs.Carries(c.Chip)
+	}
 	e.Rescan()
 	return e, nil
 }
@@ -118,6 +122,13 @@ func New(home Home, source machine.Source) (*Engine, error) {
 // Run does the work nobody asks for: ending old leases, tuning when idle.
 func (e *Engine) Run() {
 	go func() { // carry on where the last run stopped
+		e.mu.Lock()
+		unfinished := e.state.Unfinished
+		e.mu.Unlock()
+		if unfinished != "" {
+			e.Begin(unfinished, "")
+			return
+		}
 		if id := e.lastModel(); id != "" && e.Ready() {
 			if err := e.Load(id); err != nil {
 				e.note("problem", "%s could not be loaded again: %v", id, err)

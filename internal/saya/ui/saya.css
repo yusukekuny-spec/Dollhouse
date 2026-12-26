@@ -107,6 +107,9 @@ th, td { padding: 7px 14px 7px 0; border-top: 1px solid var(--line); vertical-al
 tr:first-child th { border-top: 0; }
 .right { text-align: right; }
 .wide { overflow-x: auto; }
+#f-details, #who { margin-top: 28px; }
+#page > details { margin: 28px 0; }
+#page > details section:first-of-type { margin-top: 0; }
 details > summary { cursor: pointer; font-weight: 600; color: var(--soft); }
 details[open] > summary { margin-bottom: 10px; }
 

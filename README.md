@@ -6,16 +6,24 @@ Saya is a Linux program that runs AI models as fast as the computer allows, tune
 
 ## Start
 
+1. Download `Saya` and double click it. KDE asks twice whether you trust it: press **Launch**, then **Continue**.
+2. Press **Set everything up**.
+
+The first double click puts Saya in the applications menu, so the download can be deleted. If the setup is interrupted, it carries on when Saya is opened again. A newer download replaces the older one in the same way.
+
+GNOME, Cinnamon and Xfce refuse to start a program that a browser downloaded. There, download `Saya.tar.gz` instead, unpack it by double clicking it or with **Extract here**, and double click `Saya`.
+
+Saya never changes your drivers. An AMD card needs access to `/dev/kfd` and `/dev/dri`, which usually means that your user is in the `render` and `video` groups.
+
+### Building it
+
 ```sh
 CGO_ENABLED=0 go build -o saya ./cmd/saya   # needs Go 1.24 or newer, and nothing else
-./saya            # starts Saya and opens its window
-./saya install    # adds Saya to the applications menu
+./saya serve      # without a window and without adding it to the menu
 ./saya check      # shows what Saya sees on this computer
 ```
 
-In the window, press **Set everything up**. Saya installs the engine for your card, downloads the model, starts it and checks its answers.
-
-Saya never changes your drivers. An AMD card needs access to `/dev/kfd` and `/dev/dri`, which usually means that your user is in the `render` and `video` groups.
+`scripts/package.sh` makes the file for users. It adds a ready Caldera for the chips named when it is run, so nothing is compiled on their computers.
 
 ## Which engine runs what
 
@@ -30,7 +38,7 @@ Saya takes the first engine that can run the model on the card in the computer. 
 | Everything else, or no card | llama.cpp | llama.cpp | |
 
 - **Files:** Basalt and Caldera use `.basalt` packs. llama.cpp uses GGUF files. Strata downloads its own files.
-- **Caldera** is built on your computer from fixed source code, so its first setup takes between a few minutes and an hour.
+- **Caldera** comes ready inside the download for the RX 7900 XTX and RX 6900 XT (chips gfx1100 and gfx1030). For other Radeon cards it is built on the computer from fixed source code, which needs git and a C++ compiler and takes up to an hour.
 - **Strata on the RX 6900 XT** is expected to work, not proven. Its makers say they built their RX 6000 package but did not test it on a real card. One person measured 104 tokens per second on this card, with a changed build and the larger Q6_K file. Saya uses the normal release, so it may be slower, and llama.cpp may turn out faster.
 - **Wrong answers:** prompts of 255 to 1,023 tokens were reported to give broken numbers with some Qwen 4 packs on AMD cards. No setting avoids it. Saya therefore asks each pack two test questions of that length once on each computer, and stops using a pack that fails.
 
@@ -69,6 +77,7 @@ Only a module that is allowed to direct others, such as the Manager, can use the
 | --- | --- |
 | Choice of engine and model on made-up computers, including the RX 7900 XTX and RX 6900 XT | Any real graphics card |
 | Setup, falling back, wrong answers, memory sharing, turns, keys and tuning, with stand-in engines | The real Qwen 4 35B and Muse Glimmer files |
+| A double click on the download, up to the window: KDE's Dolphin, and with the archive GNOME's Files, Nemo and Thunar, all on Ubuntu 26.04 | CachyOS itself |
 | Installing, loading, chatting and tuning with the real llama.cpp, with a tiny model on a processor | Speed on your cards |
 | Installing the real Basalt, and building the real Caldera for the RX 7900 XTX and RX 6900 XT. Both servers start and answer in their practice mode | Basalt or Caldera computing on a card, Strata with a model |
 

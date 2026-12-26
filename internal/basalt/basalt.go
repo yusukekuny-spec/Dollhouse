@@ -159,6 +159,8 @@ type Runtime struct {
 	Dir string
 	// Libraries holds NVIDIA's cuBLAS 13, which llama.cpp's CUDA 13 build brings.
 	Libraries string
+	// Program is the file that may carry a ready Caldera, by default this program.
+	Program string
 }
 
 // Folder is where an engine is, or would be.
@@ -224,7 +226,17 @@ func (r Runtime) Install(ctx context.Context, id string, m machine.Machine, card
 		if err := bring(rocm[family(arch)], "lib", r.rocm(), "Getting AMD's libraries"); err != nil {
 			return err
 		}
-		if err := r.build(ctx, log, dir, arch, func(step string) { say(step, before) }); err != nil {
+		found, err := r.bundled(dir, arch)
+		if err != nil {
+			return err
+		}
+		if found {
+			say("Setting up Caldera", before)
+			err = r.python(ctx, log, dir)
+		} else {
+			err = r.build(ctx, log, dir, arch, func(step string) { say(step, before) })
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -290,12 +302,13 @@ func (r Runtime) build(ctx context.Context, log *os.File, dir, arch string, say 
 	for _, a := range [][]string{
 		{"venv", "-q", "--allow-existing", "--python", "3.13", tools},
 		{"pip", "install", "-q", "--python", filepath.Join(tools, "bin", "python"), "cmake==4.5.1", "ninja==1.13.2"},
-		{"venv", "-q", "--allow-existing", "--python", "3.13", filepath.Join(dir, ".venv")},
-		{"pip", "install", "-q", "--python", filepath.Join(dir, ".venv", "bin", "python"), "-r", "requirements.txt"},
 	} {
 		if err := r.run(ctx, log, dir, nil, "uv", a...); err != nil {
 			return err
 		}
+	}
+	if err := r.python(ctx, log, dir); err != nil {
+		return err
 	}
 	say("Building Caldera for your card")
 	return r.run(ctx, log, dir, func(line string) {
@@ -303,6 +316,14 @@ func (r Runtime) build(ctx context.Context, log *os.File, dir, arch string, say 
 			say("Building Caldera for your card, " + m[1] + " of " + m[2])
 		}
 	}, "./scripts/install.sh", "--arch", arch, "--models", "qwen4exp;museglimmer", "--skip-doctor")
+}
+
+// python gives Caldera's server the Python packages it needs.
+func (r Runtime) python(ctx context.Context, log *os.File, dir string) error {
+	if err := r.run(ctx, log, dir, nil, "uv", "venv", "-q", "--allow-existing", "--python", "3.13", filepath.Join(dir, ".venv")); err != nil {
+		return err
+	}
+	return r.run(ctx, log, dir, nil, "uv", "pip", "install", "-q", "--python", filepath.Join(dir, ".venv", "bin", "python"), "-r", "requirements.txt")
 }
 
 // run runs one installation step and keeps what it says in the log.

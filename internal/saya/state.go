@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -83,7 +82,9 @@ type State struct {
 	Tuned    map[string]Record `json:"tuned"`
 	Proven   map[string]bool   `json:"proven"` // packs that answered properly here
 	Strata   bool              `json:"strata"` // Strata holds Qwen 4 on this computer
-	Last     string            `json:"last"`   // model to load again at start
+	// Unfinished is the known model whose first setup was interrupted.
+	Unfinished string `json:"unfinished,omitempty"`
+	Last       string `json:"last"` // model to load again at start
 }
 
 func firstState() State {
@@ -139,7 +140,11 @@ func (h Home) load() (State, error) {
 	}
 	s.Modules = nil
 	if err := json.Unmarshal(b, &s); err != nil {
-		return s, fmt.Errorf("%s is damaged: %w", h.file(), err)
+		// Start afresh rather than not at all. The damaged file is kept for whoever wants to repair it.
+		if err := os.Rename(h.file(), h.file()+".damaged"); err != nil {
+			return s, err
+		}
+		return firstState(), nil
 	}
 	if s.Tuned == nil {
 		s.Tuned = map[string]Record{}

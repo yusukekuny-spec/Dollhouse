@@ -274,6 +274,21 @@ func (e *Engine) Get(entryID, variant string) (string, error) {
 // it. Without a variant Saya picks one. If Basalt or Caldera cannot run the
 // model after all, llama.cpp gets its own version of it.
 func (e *Engine) Begin(entryID, variant string) error {
+	if entryID == "" || variant != "" {
+		return e.begin(entryID, variant)
+	}
+	remember := func(id string) error { return e.change(func(s *State) error { s.Unfinished = id; return nil }) }
+	if err := remember(entryID); err != nil {
+		return err
+	}
+	err := e.begin(entryID, variant)
+	if e.ctx.Err() == nil { // else Saya was closed, and carries on next time
+		remember("")
+	}
+	return err
+}
+
+func (e *Engine) begin(entryID, variant string) error {
 	if err := e.Setup(""); err != nil {
 		return err
 	}
