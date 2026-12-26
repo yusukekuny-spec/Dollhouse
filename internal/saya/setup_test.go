@@ -249,3 +249,12 @@ func TestEngineFaultIsRemembered(t *testing.T) {
 		t.Errorf("after Try again Saya offers %s", o.Engine)
 	}
 }
+
+// Once Caldera is ready, a llama.cpp download that fails is only a note, as in the first setup.
+func TestSetupWithCalderaReadyDoesNotNeedLlama(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	os.Remove(filepath.Join(e.Home.Engines(), llama.Version, "vulkan", "llama-server")) // the first llama.cpp download had failed
+	if err := e.Setup(t.TempDir()); err != nil {                                        // the folder stands in for a failing download
+		t.Errorf("Caldera is ready, yet setup fails: %v", err)
+	}
+}

@@ -159,6 +159,9 @@ func (e *Engine) Setup(from string) error {
 			e.clearPackFault()
 		}
 	}
+	if first != nil && ctx.Err() == nil && e.packEngine() != "" {
+		first = nil // Basalt or Caldera is ready, so a missing last resort does not matter now
+	}
 	if first == nil {
 		first = e.refreshDevices(ctx)
 	}
