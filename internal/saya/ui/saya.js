@@ -82,6 +82,7 @@ function first() {
   const now = S.beginning || (!S.ready && !S.models.length);
   if (!now && welcomed && loaded().length) { view = "talk"; justSetUp = true; }
   welcomed = now;
+  if (!now && plan) { plan = null; remember("plan", "null"); }
   return now;
 }
 
@@ -135,7 +136,7 @@ function fillFirst() {
   const wait = loaded().find((m) => m.state === "loading");
   const bad = failure();
   put("f-go", busy
-    ? (S.jobs.length ? jobs() : `<b>${wait ? "Starting " + esc(wait.name) : "Getting ready"}</b><progress aria-label="Getting ready"></progress>`) + '<p class="soft" style="margin-top:14px">You can keep using your computer. If you close Saya or turn the computer off, it carries on the next time you open it.</p>'
+    ? (S.jobs.length ? overall(need - (x?.offer.download || 0), x?.offer.download || 0) : `<b>${wait ? "Starting " + esc(wait.name) : "Getting ready"}</b><progress aria-label="Getting ready"></progress>`) + '<p class="soft" style="margin-top:14px">You can keep using your computer. If you close Saya or turn the computer off, it carries on the next time you open it.</p>'
     : `<div class="acts" style="margin-top:22px">${btn("begin", bad ? "Try again" : "Set everything up", picked, "go big", x ? "" : "disabled")}<span class="soft num">${!x ? "" : size(need) + " to download"}${x && main.compiles && !main.installed ? ", then up to an hour of preparation" : ""}</span></div>${c.disk_free && need + 2e9 > c.disk_free ? `<p class="small" style="color:var(--bad);margin-top:10px">The drive has only ${size(c.disk_free)} free. Please make room first.</p>` : ""}`);
   put("activity", warnings() + (bad && !busy ? `<div class="sheet pad" style="margin-top:18px" role="alert"><h2 class="h3">The setup did not finish</h2><p style="margin-top:6px">${esc(bad.text)}</p>${causeHint[bad.cause] ? `<p class="soft" style="margin-top:6px">${esc(causeHint[bad.cause])}</p>` : ""}${technical([bad])}</div>` : ""));
   put("f-details", fold("first", "Details", `<dl class="facts" style="margin-top:12px"><dt>Computer</dt><dd>${c.cards.filter((k) => !k.problem).map((k) => `${esc(k.name)} with ${gb(k.total)}`).join(", ") || "No graphics card that Saya can use"}, ${gb(c.memory)} of system memory, ${size(c.disk_free)} free on the drive</dd>
@@ -178,6 +179,18 @@ function blockPanel(k) {
 }
 const jobs = () =>
   S.jobs.map((j) => `<div><div class="row"><b>${esc(j.title)}</b>${btn("canceljob", "Stop", j.id)}</div><progress ${j.total ? `max="${j.total}" value="${j.done}"` : ""} aria-label="${esc(j.title)}"></progress><p class="small soft num">${j.step ? esc(j.step) + (j.total ? ". " : "") : ""}${j.total ? `${size(j.done)} of ${size(j.total)}` : ""}${j.speed && j.done < j.total ? `, ${(j.speed / 1e6).toFixed(0)} MB per second, ${left((j.total - j.done) / j.speed)}` : ""}</p></div>`).join('<div style="height:16px"></div>');
+// The first setup is one bar for the whole plan: the engine, then the model.
+// The plan is counted from the moment the button is pressed, and kept over a reload.
+let plan = (() => { try { return JSON.parse(remember("plan")); } catch { return null; } })();
+function overall(engineSize, modelSize) {
+  const setup = job("setup"), get = S.jobs.find((j) => j.id.startsWith("get-")), now = setup || get || S.jobs[0];
+  const p = plan || { engine: engineSize, model: modelSize };
+  const engine = Math.max(p.engine, setup?.total || 0), model = Math.max(p.model, get?.total || 0);
+  const done = (setup ? setup.done : engine) + (get ? get.done : 0), total = Math.max(engine + model, done);
+  const step = setup ? setup.step || "Getting the engine" : get ? "Getting the model" : now.title;
+  return `<div class="row"><b>Setting up Saya</b>${btn("canceljob", "Stop", now.id)}</div><progress ${total ? `max="${total}" value="${done}"` : ""} aria-label="Setting up Saya"></progress>
+    <p class="num">${total ? `${size(done)} of ${size(total)}` : ""}${now.speed && done < total ? `, ${left((total - done) / now.speed)}` : ""}</p><p class="small soft" aria-live="polite">Now: ${esc(step)}${now.speed ? `, ${(now.speed / 1e6).toFixed(0)} MB per second` : ""}</p>`;
+}
 const left = (s) => (s < 90 ? "about a minute left" : s < 5400 ? Math.round(s / 60) + " minutes left" : (s / 3600).toFixed(1) + " hours left");
 
 // --- Saya
@@ -444,7 +457,12 @@ const acts = {
   log() { open.has("log") ? open.delete("log") : open.add("log"); draw(); },
   folder: () => send("folder"),
   view(id) { view = id; draw(); },
-  async begin() { await send("begin", { entry: picked }); },
+  async begin() {
+    const x = S.catalog.find((y) => y.id === picked);
+    plan = { engine: S.builds.reduce((n, b) => n + (b.installed ? 0 : b.size), 0), model: x?.offer.download || 0 };
+    remember("plan", JSON.stringify(plan));
+    await send("begin", { entry: picked });
+  },
   async engineonly() { await send("begin", {}); toast("Setting up the engine."); },
   canceljob: (id) => send(path("jobs", id, "cancel")),
   async get(id) { const [entry, variant] = id.split("|"); await send("get", { entry, variant }); toast("The download has started."); scrollTo(0, 0); },
