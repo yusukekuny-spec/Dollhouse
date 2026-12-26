@@ -137,7 +137,7 @@ func install() (bin string, how installed, err error) {
 		return "", inPlace, err
 	}
 	quoted := strings.NewReplacer(`\`, `\\\\`, `"`, `\\"`, "`", "\\\\`", "$", `\\$`, "%", "%%").Replace(bin)
-	text := "[Desktop Entry]\nType=Application\nName=Saya\nComment=Run AI models and share them with your modules\nExec=\"" + quoted + "\"\nIcon=" + icon + "\nCategories=Utility;\nKeywords=AI;chat;model;\nTerminal=false\n"
+	text := "[Desktop Entry]\nType=Application\nName=Saya\nComment=Run AI models and share them with your modules\nExec=\"" + quoted + "\"\nIcon=" + icon + "\nCategories=Utility;\nKeywords=AI;chat;model;\nTerminal=false\nStartupWMClass=saya\n"
 	return bin, how, replace(filepath.Join(data, "applications", "saya.desktop"), []byte(text), 0o644)
 }
 
