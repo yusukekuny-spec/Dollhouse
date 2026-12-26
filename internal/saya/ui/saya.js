@@ -143,7 +143,7 @@ function fillFirst() {
   const c = S.computer, main = S.builds.find((b) => b.main), extra = S.builds.filter((b) => !b.main);
   const busy = S.beginning || S.jobs.length;
   const stop = !busy && blocker();
-  put("f-intro", "Saya runs AI on your own computer. " + (stop ? "One thing needs fixing first." : "Pick a model, press the button, and Saya does the rest."));
+  put("f-intro", busy ? "Setting up. Saya gets everything it needs and starts the model, then the chat opens." : "Saya runs AI on your own computer. " + (stop ? "One thing needs fixing first." : "Pick a model, press the button, and Saya does the rest."));
   if (stop) {
     put("f-model", blockPanel(stop));
     put("f-go", "");
