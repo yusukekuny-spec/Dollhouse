@@ -2,27 +2,41 @@ package saya
 
 import (
 	"context"
+	"math"
 	"sync"
+	"time"
 )
 
-// fair remembers how much time each module has had. A module with a higher
-// priority is charged less for the same time, so it gets more turns, but
-// nobody waits for ever.
+// fair is the lock that the gates of all models share.
 type fair struct {
-	mu   sync.Mutex
-	used map[string]float64
+	mu sync.Mutex
 }
 
 func weight(priority int) float64 {
 	return map[int]float64{1: 1, 2: 3, 3: 9}[min(max(priority, 1), 3)]
 }
 
-// gate lets a fixed number of requests through to a model at once.
+// fade is how long it takes for a module's lead over the others to count half.
+const fade = time.Hour
+
+// gate lets a fixed number of requests through to a model at once, by
+// start-time fair queuing. Each module has a tag: the virtual time at which
+// its last turn ended. A turn costs its seconds divided by the weight of the
+// module's priority, so priority 3 is charged a ninth of what priority 1 is
+// and gets more turns. The waiting module whose next turn starts earliest goes
+// next. A start is never before the present, the start of the turn last
+// handed out, so time away is not saved up, and leads fade by half every hour.
 type gate struct {
 	fair    *fair
 	slots   int
 	busy    int
 	waiting []*waiter
+	held    map[string]int     // turns being answered now, by module
+	tag     map[string]float64 // virtual time at which each module's last turn ended
+	w       map[string]float64 // weight of each module's priority, as last seen
+	now     float64            // virtual time: the start of the turn last handed out
+	faded   time.Time
+	clock   func() time.Time
 }
 
 type waiter struct {
@@ -30,23 +44,19 @@ type waiter struct {
 	turn chan struct{}
 }
 
-func newGate(f *fair, slots int) *gate { return &gate{fair: f, slots: max(slots, 1)} }
+func newGate(f *fair, slots int) *gate {
+	return &gate{fair: f, slots: max(slots, 1), held: map[string]int{}, tag: map[string]float64{}, w: map[string]float64{}, clock: time.Now}
+}
 
 func (g *gate) enter(ctx context.Context, who string) error {
 	f := g.fair
 	f.mu.Lock()
-	if _, known := f.used[who]; !known || g.absent(who) {
-		// Time spent away is not saved up: a newcomer starts level with those waiting.
-		low := -1.0
-		for _, w := range g.waiting {
-			if u := f.used[w.who]; low < 0 || u < low {
-				low = u
-			}
-		}
-		f.used[who] = max(f.used[who], low, 0)
-	}
+	g.fadeLocked()
+	g.tag[who] = g.start(who) // time away is not saved up
 	if g.busy < g.slots && len(g.waiting) == 0 {
 		g.busy++
+		g.held[who]++
+		g.now = g.tag[who]
 		f.mu.Unlock()
 		return nil
 	}
@@ -65,43 +75,94 @@ func (g *gate) enter(ctx context.Context, who string) error {
 				return ctx.Err()
 			}
 		}
-		g.next() // the turn came at the same moment; pass it on
+		g.done(who) // the turn came at the same moment; pass it on
 		return ctx.Err()
 	}
 }
 
-func (g *gate) absent(who string) bool {
-	for _, w := range g.waiting {
-		if w.who == who {
-			return false
-		}
-	}
-	return true
-}
+// start is where a module's next turn starts, in virtual time.
+func (g *gate) start(who string) float64 { return max(g.tag[who], g.now) }
 
 func (g *gate) leave(who string, seconds float64, priority int) {
 	g.fair.mu.Lock()
 	defer g.fair.mu.Unlock()
-	g.fair.used[who] += seconds / weight(priority)
+	g.fadeLocked()
+	g.w[who] = weight(priority)
+	g.tag[who] = g.start(who) + max(seconds, 0)/g.w[who]
+	g.done(who)
+}
+
+// done ends one of a module's turns and hands the place on.
+func (g *gate) done(who string) {
+	if g.held[who]--; g.held[who] <= 0 {
+		delete(g.held, who)
+	}
+	g.busy--
 	g.next()
 }
 
-// next hands a free place to whoever has had the least.
+// next hands a free place to the module whose next turn starts earliest. While
+// others wait, one module holds at most half of the places.
 func (g *gate) next() {
-	g.busy--
-	if len(g.waiting) == 0 {
+	if len(g.waiting) == 0 || g.busy >= g.slots {
 		return
 	}
-	best := 0
+	most := max(1, g.slots/2)
+	full := func(w *waiter) bool { return g.held[w.who] >= most }
+	others := false // someone below the limit is waiting
+	for _, w := range g.waiting {
+		others = others || !full(w)
+	}
+	best := -1
 	for i, w := range g.waiting {
-		if g.fair.used[w.who] < g.fair.used[g.waiting[best].who] {
+		if others && full(w) {
+			continue
+		}
+		if best < 0 {
+			best = i
+			continue
+		}
+		k, b := g.start(w.who), g.start(g.waiting[best].who)
+		// On a tie the higher priority goes first. A module's own requests keep their order.
+		if k < b-1e-9 || (k < b+1e-9 && g.w[w.who] > g.w[g.waiting[best].who]) {
 			best = i
 		}
 	}
 	w := g.waiting[best]
 	g.waiting = append(g.waiting[:best], g.waiting[best+1:]...)
 	g.busy++
+	g.held[w.who]++
+	g.now = g.start(w.who)
 	close(w.turn)
+}
+
+// fadeLocked shrinks every lead over the present by half each hour, and
+// forgets modules that have no lead left and nothing waiting or answered.
+func (g *gate) fadeLocked() {
+	at := g.clock()
+	passed := at.Sub(g.faded)
+	if g.faded.IsZero() || passed < 0 {
+		passed = 0
+	}
+	g.faded = at
+	keep := math.Pow(0.5, passed.Seconds()/fade.Seconds())
+	for who, tag := range g.tag {
+		lead := (tag - g.now) * keep
+		if lead > 1e-3 {
+			g.tag[who] = g.now + lead
+		} else if g.held[who] == 0 && !g.waits(who) {
+			delete(g.tag, who)
+		}
+	}
+}
+
+func (g *gate) waits(who string) bool {
+	for _, w := range g.waiting {
+		if w.who == who {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *gate) queue() int {

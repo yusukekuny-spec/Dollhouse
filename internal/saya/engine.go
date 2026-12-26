@@ -108,7 +108,7 @@ func New(home Home, source machine.Source) (*Engine, error) {
 	}
 	e := &Engine{Home: home, Runtime: llama.Runtime{Dir: home.Engines()}, source: source, state: st, room: make(chan struct{}, 1),
 		running: map[string]*running{}, bases: map[int]int{}, links: map[string]*link{}, jobs: map[string]*Job{},
-		strataBase: strata.New(), fair: &fair{used: map[string]float64{}}, last: time.Now()}
+		strataBase: strata.New(), fair: &fair{}, last: time.Now()}
 	e.Packs = basalt.Runtime{Dir: home.Engines(), Libraries: e.Runtime.Folder("cuda13")}
 	e.ctx, e.quit = context.WithCancel(context.Background())
 	e.look()
