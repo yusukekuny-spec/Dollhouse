@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -355,5 +356,37 @@ func TestSqueezedModelGrowsCardByCard(t *testing.T) {
 	e.leases = nil
 	if !e.cardsHoldLocked(40000) || e.cardsHoldLocked(60000) {
 		t.Error("what the cards could hold together is wrong")
+	}
+}
+
+// Muse Glimmer guesses ahead with its own block and refuses a choice of
+// helper, so tuning tries only how far it guesses.
+func TestTuningTriesOnlyWhatAPackTakes(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	writePack(t, filepath.Join(e.Home.Models(), "d/MuseGlimmer-NVFP4.basalt"), "museglimmer")
+	e.Rescan()
+	id := ""
+	for _, m := range e.models {
+		if m.Info.Arch == "museglimmer" {
+			id = m.ID
+		}
+	}
+	if err := e.Tune(id, false); err != nil {
+		t.Fatal(err)
+	}
+	waitTuned(e)
+	spec := map[string]bool{}
+	for _, args := range started(t) {
+		if slices.Contains(args, "--drafter") {
+			t.Fatalf("tuning tried a helper that Muse Glimmer refuses: %v", args)
+		}
+		if i := slices.Index(args, "--spec"); i >= 0 {
+			spec[args[i+1]] = true
+		}
+	}
+	for _, n := range []string{"0", "4", "8", "12", "16"} {
+		if !spec[n] {
+			t.Errorf("guessing %s ahead was not tried: %v", n, spec)
+		}
 	}
 }

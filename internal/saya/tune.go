@@ -372,11 +372,14 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause f
 	}
 	spilled := cards == 0 || onCards < int(m.Info.Weights()>>20)*95/100
 
-	var groups [][]step // within a group the options exclude each other
-	if m.Pack {
+	// Within a group the options exclude each other. Only Qwen 4 packs take a
+	// choice of helper for guessing ahead.
+	var groups [][]step
+	if m.Pack && m.Info.Arch == "qwen4exp" {
 		groups = append(groups, []step{
 			{"Guessing ahead with MTP", func(r *llama.Recipe) { r.Draft = "mtp" }},
 			{"Guessing ahead with DFlash 2", func(r *llama.Recipe) { r.Draft = "dflash2" }},
+			{"Guessing ahead with DMTP", func(r *llama.Recipe) { r.Draft = "dmtp" }},
 			{"Not guessing ahead", func(r *llama.Recipe) { r.Draft = "off" }},
 		})
 		var guesses []step
@@ -388,6 +391,14 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause f
 			}})
 		}
 		groups = append(groups, guesses)
+	} else if m.Pack { // other packs guess ahead with their own block, set by how far alone
+		guesses := []step{{"Not guessing ahead", func(r *llama.Recipe) { r.Draft = "off" }}}
+		for _, n := range []int{4, 8, 12, 16} {
+			guesses = append(guesses, step{fmt.Sprintf("Guessing up to %d ahead", n), func(r *llama.Recipe) { r.DraftN = n }})
+		}
+		groups = append(groups, guesses)
+	}
+	if m.Pack {
 		if spilled { // the engine advises 300 when memory is tight
 			groups = append(groups, []step{{"Leaving less spare room on the card", func(r *llama.Recipe) { r.Margin = 300 }}})
 		}
@@ -684,9 +695,11 @@ func (e *Engine) measure(ctx context.Context, p *llama.Process, rec llama.Recipe
 	return s, err
 }
 
+// writing asks for long answers, because Basalt and Caldera do not take
+// ignore_eos and stop where the answer ends.
 var writing = []string{
-	"Write a Python class for an inventory in a video game. It can add, remove, stack and sort items. Include comments and examples.",
-	"Write a scene for a video game in which two old friends meet again at a harbour. Describe the place, then write their conversation.",
+	"Write a Python class for an inventory in a video game. It can add, remove, stack and sort items. Include comments and examples, and explain each method in detail. Write at least 1,000 words.",
+	"Write a long scene for a video game in which two old friends meet again at a harbour. Describe the place in detail, then write their conversation. Write at least 1,000 words.",
 }
 
 // checks have answers that are easy to test. They catch settings that make a model sloppy.
