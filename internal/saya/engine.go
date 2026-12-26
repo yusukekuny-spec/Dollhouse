@@ -1263,7 +1263,7 @@ func (e *Engine) housekeeping() {
 				continue
 			}
 			if m := r.model; !m.Info.Embedding && m.Runner == "" && m.ID == r.id {
-				if _, done := e.state.Tuned[e.tuneKeyLocked(m)]; !done {
+				if e.tuneDueLocked(m, now) {
 					tune = r.id
 				}
 			}

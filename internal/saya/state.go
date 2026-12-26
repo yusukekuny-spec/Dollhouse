@@ -75,6 +75,7 @@ type Record struct {
 	// the rounds of the last measurement differed: 0.02 is 2%.
 	Confidence string  `json:"confidence,omitempty"`
 	Spread     float64 `json:"spread,omitempty"`
+	Failures   int     `json:"failures,omitempty"` // tunings in a row that found nothing that works
 }
 
 // State is everything that survives a restart.

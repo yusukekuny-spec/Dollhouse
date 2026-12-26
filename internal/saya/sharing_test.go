@@ -5,10 +5,14 @@ package saya
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"dollhouse/engine/internal/llama"
 )
 
 func waitFor(d time.Duration, ok func() bool) bool {
@@ -221,5 +225,39 @@ func TestTuningBringsBackEveryModel(t *testing.T) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		t.Errorf("after tuning, loaded: pack %v, model file %v", e.running[packID] != nil, e.running[ggufID] != nil)
+	}
+}
+
+// A tuning that finds nothing that works leaves automatic tuning on for the
+// other models, tries that model again another day, and gives up on it only
+// after three such tunings in a row.
+func TestOneFailedTuningKeepsAutoTuneOn(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenGGUF)
+	m, _, _ := e.model(ggufID)
+	broken := filepath.Join(e.Home.Engines(), llama.Version, "vulkan", "broken")
+	if err := os.WriteFile(broken, []byte("start"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for try := 1; try <= 3; try++ {
+		if err := e.Tune(ggufID, true); err != nil {
+			t.Fatal(err)
+		}
+		waitTuned(e)
+		e.mu.Lock()
+		auto, rec := e.state.Settings.AutoTune, e.state.Tuned[e.tuneKeyLocked(m)]
+		now := e.tuneDueLocked(m, time.Now())
+		tomorrow := e.tuneDueLocked(m, time.Now().Add(25*time.Hour))
+		e.mu.Unlock()
+		switch {
+		case !auto:
+			t.Fatal("one failed start of one model switched automatic tuning off for all models")
+		case rec.Failures != try:
+			t.Fatalf("after %d failed tunings, %d are counted", try, rec.Failures)
+		case now:
+			t.Fatal("a model that failed is tuned again at once")
+		case tomorrow != (try < 3):
+			t.Fatalf("after %d failed tunings, trying again tomorrow is %v", try, tomorrow)
+		}
 	}
 }

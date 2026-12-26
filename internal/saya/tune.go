@@ -122,13 +122,26 @@ func (e *Engine) tune(ctx context.Context, t *tuning, m library.Model) {
 			e.tuneMisses++ // wait longer before the next try
 		}
 	default:
-		e.noteLocked("problem", "%s could not be tuned: %v.", m.Name, err)
-		e.state.Tuned[e.tuneKeyLocked(m)] = Record{At: time.Now(), Goal: e.state.Settings.Goal, Best: rec.Best, Checks: err.Error()}
-		if rec.Best.Build == "" { // nothing worked, so there is nothing to remember, but do not try for ever
-			e.state.Settings.AutoTune = false
-			delete(e.state.Tuned, e.tuneKeyLocked(m))
+		key := e.tuneKeyLocked(m)
+		prev, had := e.state.Tuned[key]
+		switch {
+		case rec.Best.Build != "": // the start was measured; keep that
+			e.noteLocked("problem", "%s could not be tuned: %v.", m.Name, err)
+			e.state.Tuned[key] = Record{At: time.Now(), Goal: e.state.Settings.Goal, Best: rec.Best, Checks: err.Error()}
+		case had && prev.Best.Build != "": // keep what an earlier tuning found
+			e.noteLocked("problem", "%s could not be tuned again: %v. It keeps the settings found before.", m.Name, err)
+		default: // nothing worked: try again another day, but not for ever
+			n := prev.Failures + 1
+			e.state.Tuned[key] = Record{At: time.Now(), Goal: e.state.Settings.Goal, Checks: err.Error(), Failures: n}
+			if n < tuneTries {
+				e.noteLocked("problem", "%s could not be tuned: %v. Saya tries again tomorrow.", m.Name, err)
+			} else {
+				e.noteLocked("problem", "%s could not be tuned: %v. After %d tries Saya stops tuning it by itself. You can still tune it from the Models tab.", m.Name, err, n)
+			}
 		}
-		e.Home.save(e.state)
+		if serr := e.Home.save(e.state); serr != nil {
+			e.noteLocked("problem", "The tuning result could not be saved: %v.", serr)
+		}
 	}
 	e.mu.Unlock()
 	// Bring back every model that was unloaded, the one used last at the end.
@@ -147,6 +160,17 @@ func (e *Engine) tune(ctx context.Context, t *tuning, m library.Model) {
 			e.note("problem", "%s could not be loaded after tuning: %v.", name, err)
 		}
 	}
+}
+
+// tuneTries is how many tunings in a row may find nothing that works before
+// automatic tuning leaves that model alone.
+const tuneTries = 3
+
+// tuneDueLocked says whether automatic tuning should take a model: it was not
+// tuned yet, or the last tunings failed, less than three times and not today.
+func (e *Engine) tuneDueLocked(m library.Model, now time.Time) bool {
+	rec, ok := e.state.Tuned[e.tuneKeyLocked(m)]
+	return !ok || (rec.Best.Build == "" && rec.Failures > 0 && rec.Failures < tuneTries && now.Sub(rec.At) > 24*time.Hour)
 }
 
 // wordsPerToken is a rule of thumb for English.
