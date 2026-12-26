@@ -190,19 +190,14 @@ func (e *Engine) runStrata(ctx context.Context, recipe llama.Recipe, log string)
 		stuck(fmt.Errorf("%w: Strata neither answered nor wrote anything for %.0f minutes", llama.ErrStuck, limit.Minutes()))
 	})
 	defer timer.Stop()
+	e.stopStrata(s) // a server left from an earlier start would keep the card's memory
 	end, err := s.Start(jobCtx, e.strataPaths(), cfg, "", key, io.MultiWriter(out, stepWriter{func(line string) {
 		timer.Reset(limit)
 		e.mu.Lock()
 		j.Step = line
 		e.mu.Unlock()
 	}}))
-	halt := func() {
-		quit, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-		defer cancel()
-		if err := s.Stop(quit, e.strataPaths()); err != nil {
-			e.note("problem", "%v.", err)
-		}
-	}
+	halt := func() { e.stopStrata(s) }
 	for err == nil {
 		st := s.Status(jobCtx, end)
 		if st.Loaded {
@@ -228,6 +223,17 @@ func (e *Engine) runStrata(ctx context.Context, recipe llama.Recipe, log string)
 	halt()
 	e.quietJob(j)
 	return nil, err
+}
+
+// stopStrata stops every Strata server, also one that an earlier Saya started
+// and did not stop. A clean stop can take Strata about a minute for each, and
+// it allows itself 180 seconds.
+func (e *Engine) stopStrata(s *strata.Engine) {
+	quit, cancel := context.WithTimeout(context.Background(), 200*time.Second)
+	defer cancel()
+	if err := s.Stop(quit, e.strataPaths()); err != nil {
+		e.note("problem", "%v.", err)
+	}
 }
 
 // quietJob ends a job without a line in the activity list.

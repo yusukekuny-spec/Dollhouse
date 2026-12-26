@@ -131,6 +131,9 @@ func New(home Home, source machine.Source) (*Engine, error) {
 // Run does the work nobody asks for: ending old leases, tuning when idle.
 func (e *Engine) Run() {
 	go func() { // carry on where the last run stopped
+		if e.strataHere() {
+			e.stopStrata(e.strata()) // one that a crashed Saya left behind would keep the card's memory
+		}
 		e.mu.Lock()
 		unfinished := e.state.Unfinished
 		e.mu.Unlock()

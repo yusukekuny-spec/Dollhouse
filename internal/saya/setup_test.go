@@ -477,3 +477,25 @@ func TestTuningSurvivesTheNewFingerprint(t *testing.T) {
 		t.Error("the tuning was thrown away")
 	}
 }
+
+// Every Strata start first stops any Strata server that is left over.
+func TestStrataStopsLeftoversFirst(t *testing.T) {
+	e := newEngine(t, rx6900xt)
+	base, control := stratatest.New(t)
+	e.strataBase = base
+	if _, err := e.Get("qwen4-35b", "Strata Compact"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(control, "calls"))
+	var calls [][]string
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		var a []string
+		json.Unmarshal([]byte(l), &a)
+		calls = append(calls, a)
+	}
+	for i, a := range calls {
+		if !slices.Contains(a, "--stop") && (i == 0 || !slices.Contains(calls[i-1], "--stop")) {
+			t.Errorf("launch %d came without a stop first: %v", i, calls)
+		}
+	}
+}

@@ -393,8 +393,11 @@ func (e *Engine) command(ctx context.Context, p adapter.Paths, key string, args 
 	if key != "" {
 		cmd.Env = append(cmd.Env, keyEnv+"="+key)
 	}
-	// Ctrl-C asks Strata to stop cleanly, then gives it time to do so.
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGINT) }
+	// Ctrl-C asks Strata to stop cleanly, then gives it time to do so. It goes
+	// to Strata's whole group, because a download it started runs as a child of
+	// its own. The server it leaves running has a session of its own and is not hit.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGINT) }
 	cmd.WaitDelay = 30 * time.Second
 	return cmd
 }
