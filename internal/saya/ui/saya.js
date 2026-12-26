@@ -263,7 +263,7 @@ function sayaFrame() {
     models: `<div id="busy"></div><section><h2>On this computer</h2><div id="mine"></div></section>
       <section><h2>Get a model</h2><p>Saya picks the best version for your computer.</p><div class="sheet rows" id="catalog"></div></section>
       <section><h2>Use your own files</h2><p>Put GGUF files or .basalt packs into Saya's models folder.</p><div class="acts">${btn("folder", "Open the folder")}${btn("rescan", "Look again")}</div></section>`,
-    talk: `<div id="keepnote"></div><section><p class="soft" style="margin-bottom:16px">Nothing you write here leaves this computer, and nothing is kept.</p><div class="field" style="max-width:420px;margin-bottom:20px"><label for="t-model">Model</label><select id="t-model"></select></div><div class="talk" id="said"></div>
+    talk: `<div id="keepnote"></div><section><p class="soft" style="margin-bottom:16px">Nothing you write here leaves this computer, and nothing is kept.</p><div class="field" style="max-width:420px;margin-bottom:20px"><label for="t-model">Model</label><select id="t-model"></select></div><div class="talk" id="said"></div><div id="t-new" style="margin-bottom:12px"></div>
       <form class="write" data-form="talk"><textarea id="t-text" aria-label="Your message" placeholder="Write a message"></textarea><span id="t-send"></span></form></section>`,
     settings: settingsFrame(),
   }[view];
@@ -394,7 +394,28 @@ function fillTalk() {
   drawTalk();
 }
 function drawTalk() {
-  put("said", talk.map((t) => `<div class="said ${t.me ? "me" : ""}">${t.thought && !t.text ? `<span class="soft">Thinking: ${esc(t.thought.slice(-300))}</span>` : ""}${esc(t.text)}${t.note ? `<span class="soft num">${esc(t.note)}</span>` : ""}</div>`).join(""));
+  // Follow the answer as it grows, unless the user has scrolled up to read.
+  const page = document.documentElement, follow = page.scrollHeight - page.scrollTop - page.clientHeight < 120;
+  put("said", talk.map((t, i) => t.me
+    ? `<div class="said me">${esc(t.text)}</div>`
+    : `<div class="said">${t.thought && !t.text ? `<span class="soft">Thinking: ${esc(t.thought.slice(-300))}</span>` : ""}<div class="md">${md(t.text)}</div>${t.note ? `<span class="soft num">${esc(t.note)}</span>` : ""}${t.text && !(talking && i === talk.length - 1) ? `<div class="acts" style="margin-top:6px">${btn("copyanswer", "Copy", String(i), "quiet")}</div>` : ""}</div>`).join(""));
+  put("t-new", talk.length && !talking ? btn("newchat", "New chat") : "");
+  if (follow && talking) scrollTo(0, page.scrollHeight);
+}
+// A small, safe part of Markdown: paragraphs, lists, code blocks, bold and
+// inline code. The text is escaped first, so a model cannot add its own markup.
+function md(text) {
+  const inline = (t) => t.replace(/`([^`\n]+)`/g, "<code>$1</code>").replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
+  return esc(text).split(/^```[^\n]*\n?/m).map((part, i) => {
+    if (i % 2) return `<pre><code>${part.replace(/\n$/, "")}</code></pre>`;
+    return part.split(/\n{2,}/).filter((b) => b.trim()).map((b) => {
+      const lines = b.split("\n").filter((l) => l.trim());
+      if (lines.every((l) => /^\s*[-*] /.test(l))) return `<ul>${lines.map((l) => `<li>${inline(l.replace(/^\s*[-*] /, ""))}</li>`).join("")}</ul>`;
+      if (lines.every((l) => /^\s*\d+[.)] /.test(l))) return `<ol>${lines.map((l) => `<li>${inline(l.replace(/^\s*\d+[.)] /, ""))}</li>`).join("")}</ol>`;
+      if (/^#{1,6} /.test(lines[0]) && lines.length === 1) return `<p><b>${inline(lines[0].replace(/^#+ /, ""))}</b></p>`;
+      return `<p>${inline(lines.join("<br>"))}</p>`;
+    }).join("");
+  }).join("");
 }
 async function say(text) {
   talk.push({ me: true, text });
@@ -538,6 +559,8 @@ const acts = {
     draw();
   },
   closenews() { told.added = false; told.updated = null; draw(); },
+  async copyanswer(i) { await navigator.clipboard.writeText(talk[Number(i)]?.text || ""); toast("Copied."); },
+  newchat() { if (talking) return; talk.length = 0; drawTalk(); $("t-text").focus(); },
   toldclosing() { remember("told-closing", "1"); draw(); },
   log() { open.has("log") ? open.delete("log") : open.add("log"); draw(); },
   folder: () => send("folder"),
