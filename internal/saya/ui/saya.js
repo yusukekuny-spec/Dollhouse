@@ -132,16 +132,27 @@ function fillFirst() {
   }
   picked ??= (runsWell() || S.catalog.find((x) => x.offer.variant))?.id;
   const x = S.catalog.find((y) => y.id === picked), need = S.builds.reduce((n, b) => n + (b.installed ? 0 : b.size), 0) + (x?.offer.download || 0);
-  put("f-model", busy ? "" : `<div class="pick">${S.catalog.map((x) => `<label><input type="radio" name="first" value="${esc(x.id)}" ${picked === x.id ? "checked" : ""} ${x.offer.variant ? "" : "disabled"}><b>${esc(x.name)}</b>${x.offer.fit === "good" ? `<p class="small soft" style="margin-top:6px">${esc(x.about)}</p>` : fitNote(x)}</label>`).join("")}</div>`);
+  const none = !busy && !S.catalog.some((y) => y.offer.variant);
+  put("f-model", busy ? "" : none ? nothingFits() : `<div class="pick">${S.catalog.map((x) => `<label><input type="radio" name="first" value="${esc(x.id)}" ${picked === x.id ? "checked" : ""} ${x.offer.variant ? "" : "disabled"}><b>${esc(x.name)}</b>${x.offer.fit === "good" ? `<p class="small soft" style="margin-top:6px">${esc(x.about)}</p>` : fitNote(x)}</label>`).join("")}</div>`);
   const wait = loaded().find((m) => m.state === "loading");
   const bad = failure();
-  put("f-go", busy
+  put("f-go", none ? "" : busy
     ? (S.jobs.length ? overall(need - (x?.offer.download || 0), x?.offer.download || 0) : `<b>${wait ? "Starting " + esc(wait.name) : "Getting ready"}</b><progress aria-label="Getting ready"></progress>`) + '<p class="soft" style="margin-top:14px">You can keep using your computer. If you close Saya or turn the computer off, it carries on the next time you open it.</p>'
     : `<div class="acts" style="margin-top:22px">${btn("begin", bad ? "Try again" : "Set everything up", picked, "go big", x ? "" : "disabled")}<span class="soft num">${!x ? "" : size(need) + " to download"}${x && main.compiles && !main.installed ? ", then up to an hour of preparation" : ""}</span></div>${c.disk_free && need + 2e9 > c.disk_free ? `<p class="small" style="color:var(--bad);margin-top:10px">The drive has only ${size(c.disk_free)} free. Please make room first.</p>` : ""}`);
   put("activity", warnings() + (bad && !busy ? `<div class="sheet pad" style="margin-top:18px" role="alert"><h2 class="h3">The setup did not finish</h2><p style="margin-top:6px">${esc(bad.text)}</p>${causeHint[bad.cause] ? `<p class="soft" style="margin-top:6px">${esc(causeHint[bad.cause])}</p>` : ""}${technical([bad])}</div>` : ""));
   put("f-details", fold("first", "Details", `<dl class="facts" style="margin-top:12px"><dt>Computer</dt><dd>${c.cards.filter((k) => !k.problem).map((k) => `${esc(k.name)} with ${gb(k.total)}`).join(", ") || "No graphics card that Saya can use"}, ${gb(c.memory)} of system memory, ${size(c.disk_free)} free on the drive</dd>
     <dt>Engine</dt><dd>${main.id ? `${esc(main.name)}, the fastest one for your card${extra.length ? ", and llama.cpp as the last resort" : ""}` : "llama.cpp. " + esc(main.why)}</dd>${x ? `<dt>Model</dt><dd>${offer(x)}. <span class="soft">${esc(x.offer.why)}</span></dd>` : ""}</dl>
     ${busy ? "" : `<p class="small soft" style="margin:14px 0">Already have model files? ${btn("engineonly", "Set up only the engine")}</p>`}${S.events.length ? events(6) : ""}`));
+}
+// When no model fits at all, say what would be enough and what this computer has.
+function nothingFits() {
+  const c = S.computer, card = c.cards.some((k) => !k.problem && !k.integrated);
+  const need = Math.min(...S.catalog.map((x) => Number(/needs about (\d+) GB/.exec(x.offer.why)?.[1]) || Infinity));
+  const has = Math.round(c.memory / 1024);
+  const why = Number.isFinite(need)
+    ? `${card ? "With this computer's graphics card, these" : "These"} models need at least ${need} GB of system memory. This computer has ${has} GB.`
+    : S.catalog.map((x) => `${x.name}: ${x.offer.why}`).join(" ");
+  return `<h2>None of Saya's models fits this computer</h2><p style="margin-top:8px">${esc(why)}</p><p class="soft" style="margin-top:8px">Saya can still run a smaller model file of your own. Open Details below to set up only the engine.</p>`;
 }
 // What suits this computer, and in plain words what does not.
 const runsWell = (not) => S.catalog.find((x) => x.offer.fit === "good" && x !== not);
