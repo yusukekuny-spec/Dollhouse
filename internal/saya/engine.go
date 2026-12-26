@@ -95,6 +95,7 @@ type Engine struct {
 	last       time.Time // of the last request
 	asked      time.Time // of the last request from a module
 	tuneMisses int       // automatic tunings in a row that gave way to a request
+	wants      int       // callers waiting for the room; tuning pauses for them
 	scanning   sync.Mutex
 }
 
@@ -363,13 +364,19 @@ func (e *Engine) Pick(name, preferred string) (string, error) {
 // --- handing out memory
 
 // takeRoom waits for the right to move memory around. Tuning that Saya started
-// by itself gives way at once.
+// by itself gives way at once, tuning that the user started between two trials.
 func (e *Engine) takeRoom(ctx context.Context) error {
 	e.mu.Lock()
 	if e.tuning != nil && e.tuning.auto {
 		e.tuning.cancel()
 	}
+	e.wants++
 	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.wants--
+		e.mu.Unlock()
+	}()
 	select {
 	case e.room <- struct{}{}:
 		return nil

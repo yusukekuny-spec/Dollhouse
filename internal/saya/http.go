@@ -498,6 +498,11 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 		l.Seen = time.Now()
 		e.mu.Unlock()
 	}()
+	if why := e.turnAway(); why != "" {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		fail(w, http.StatusServiceUnavailable, why)
+		return
+	}
 	run, err := e.hold(r.Context(), id)
 	if err != nil {
 		if r.Context().Err() == nil {

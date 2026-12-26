@@ -5,6 +5,8 @@ package saya
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -259,5 +261,74 @@ func TestOneFailedTuningKeepsAutoTuneOn(t *testing.T) {
 		case tomorrow != (try < 3):
 			t.Fatalf("after %d failed tunings, trying again tomorrow is %v", try, tomorrow)
 		}
+	}
+}
+
+// While tuning that the user started holds the room, a module's request is
+// answered at once with a reason and a time to try again, and tuning lets
+// requests through after its current trial.
+func TestRequestsGetThroughDuringManualTuning(t *testing.T) {
+	was := pauseQuiet
+	pauseQuiet = 300 * time.Millisecond
+	t.Cleanup(func() { pauseQuiet = was })
+	e := newEngine(t, rx7900xtx)
+	useKnobs(t, knobs{ReplyMS: 20})
+	give(t, e, qwenGGUF)
+	if err := e.Load(ggufID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Tune(ggufID, false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(5*time.Second, func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.running[ggufID] == nil
+	})
+	ask := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		body := `{"model":"` + ggufID + `","messages":[{"role":"user","content":"Hello"}]}`
+		e.pass(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)), Module{ID: "aria", Priority: 1})
+		return w
+	}
+	w := ask()
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), "tuning") {
+		t.Fatalf("while tuning holds the room, a request got %d %q", w.Code, w.Body.String())
+	}
+	through := waitFor(10*time.Second, func() bool { return ask().Code == http.StatusOK })
+	e.mu.Lock()
+	tuning := e.tuning != nil
+	e.mu.Unlock()
+	if !through || !tuning {
+		t.Fatalf("a request got through: %v; tuning was still under way: %v", through, tuning)
+	}
+	resumed := waitFor(10*time.Second, func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.tuning != nil && e.tuning.holds && e.running[ggufID] == nil
+	})
+	if !resumed {
+		t.Fatal("tuning did not go on after the requests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r, err := e.hold(ctx, ggufID) // waiting for the room pauses tuning too
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	tuning = e.tuning != nil
+	e.mu.Unlock()
+	e.release(r)
+	if !tuning {
+		t.Error("the request waited for the whole tuning")
+	}
+	waitTuned(e)
+	m, _, _ := e.model(ggufID)
+	e.mu.Lock()
+	_, tuned := e.state.Tuned[e.tuneKeyLocked(m)]
+	e.mu.Unlock()
+	if !tuned {
+		t.Error("tuning did not finish after the pauses")
 	}
 }

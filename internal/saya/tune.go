@@ -33,6 +33,8 @@ type tuning struct {
 	planned     int
 	cancel      context.CancelFunc
 	started     time.Time
+	holds       bool      // it holds the room
+	asked       time.Time // a request was turned away while it held the room
 }
 
 // Tune looks for the fastest settings of a model in the background. When Saya started it by
@@ -76,26 +78,15 @@ func (e *Engine) tune(ctx context.Context, t *tuning, m library.Model) {
 	var rec Record
 	var reload []string
 	err := func() error {
-		select { // not takeRoom: tuning never pushes others aside
-		case e.room <- struct{}{}:
-		case <-ctx.Done():
-			return ctx.Err()
+		if err := e.takeRoomForTuning(ctx, t); err != nil {
+			return err
 		}
-		defer e.giveRoom()
-		for { // measure on a quiet computer
-			e.mu.Lock()
-			r := e.idleLocked("", -1, true)
-			e.mu.Unlock()
-			if r == nil {
-				break
-			}
-			if err := e.evict(ctx, r, ""); err != nil {
-				return err
-			}
-			reload = append(reload, r.id)
+		defer e.letGo(t)
+		if err := e.quiet(ctx, &reload); err != nil {
+			return err
 		}
 		var err error
-		rec, err = e.search(ctx, t, m)
+		rec, err = e.search(ctx, t, m, func() error { return e.breathe(ctx, t, &reload) })
 		return err
 	}()
 	t.cancel()
@@ -173,6 +164,121 @@ func (e *Engine) tuneDueLocked(m library.Model, now time.Time) bool {
 	return !ok || (rec.Best.Build == "" && rec.Failures > 0 && rec.Failures < tuneTries && now.Sub(rec.At) > 24*time.Hour)
 }
 
+// takeRoomForTuning takes the room. It is not takeRoom: tuning never
+// pushes others aside.
+func (e *Engine) takeRoomForTuning(ctx context.Context, t *tuning) error {
+	select {
+	case e.room <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	e.mu.Lock()
+	t.holds = true
+	e.mu.Unlock()
+	return nil
+}
+
+// letGo gives the room back, if tuning holds it.
+func (e *Engine) letGo(t *tuning) {
+	e.mu.Lock()
+	holds := t.holds
+	t.holds = false
+	e.mu.Unlock()
+	if holds {
+		e.giveRoom()
+	}
+}
+
+// quiet unloads every model, so that tuning measures on a quiet computer, and
+// adds them to the models to load again afterwards.
+func (e *Engine) quiet(ctx context.Context, reload *[]string) error {
+	for {
+		e.mu.Lock()
+		r := e.idleLocked("", -1, true)
+		e.mu.Unlock()
+		if r == nil {
+			return nil
+		}
+		if err := e.evict(ctx, r, ""); err != nil {
+			return err
+		}
+		if !slices.Contains(*reload, r.id) {
+			*reload = append(*reload, r.id)
+		}
+	}
+}
+
+// pauseQuiet is how long requests must have stopped before tuning that paused
+// for them goes on. It is longer than retryAfter, so that a module that was
+// turned away gets through when it asks again.
+var pauseQuiet = 30 * time.Second
+
+// retryAfter is the number of seconds a request turned away by tuning is told to wait.
+const retryAfter = 20
+
+// breathe lets requests through between two trials of tuning that the user
+// started, when someone waits for the room or a request was turned away. It
+// goes on once nobody has asked anything for a while.
+func (e *Engine) breathe(ctx context.Context, t *tuning, reload *[]string) error {
+	e.mu.Lock()
+	asked, step := e.wants > 0 || !t.asked.IsZero(), t.step
+	if asked {
+		t.step = "Letting requests through"
+	}
+	e.mu.Unlock()
+	if !asked {
+		return nil
+	}
+	e.letGo(t)
+	for !e.calm(t) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(min(pauseQuiet/4, time.Second)):
+		}
+	}
+	if err := e.takeRoomForTuning(ctx, t); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	t.asked, t.step = time.Time{}, step
+	e.mu.Unlock()
+	return e.quiet(ctx, reload)
+}
+
+// calm says whether nobody waits for the room or for a model, and nothing was
+// asked for a while.
+func (e *Engine) calm(t *tuning) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.wants > 0 {
+		return false
+	}
+	for _, r := range e.running {
+		if r.busy > 0 || r.state == "loading" {
+			return false
+		}
+	}
+	last := e.last
+	if t.asked.After(last) {
+		last = t.asked
+	}
+	return time.Since(last) > pauseQuiet
+}
+
+// turnAway answers a request while tuning that the user started holds the
+// room, and asks the tuning to let requests through after its current trial.
+func (e *Engine) turnAway() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t := e.tuning
+	if t == nil || t.auto || !t.holds {
+		return ""
+	}
+	t.asked = time.Now()
+	return fmt.Sprintf("Saya is tuning %s and lets requests through between two trials. Try again in %d seconds.", t.name, retryAfter)
+}
+
 // wordsPerToken is a rule of thumb for English.
 const wordsPerToken = 0.75
 
@@ -224,7 +330,8 @@ func spreadOf(goal string, s []llama.Speed) float64 {
 }
 
 // search tries one kind of change after another and keeps what helps.
-func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record, error) {
+// Between trials it calls pause, which may let requests through first.
+func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause func() error) (Record, error) {
 	if err := e.refreshDevices(ctx); err != nil {
 		return Record{}, err
 	}
@@ -299,6 +406,9 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record
 			if s.set(&next); next == start {
 				continue
 			}
+			if err := pause(); err != nil {
+				return rec, err
+			}
 			say(s.label, planned)
 			got, err := e.try(ctx, m, next, &size, 2, base.passed, false)
 			if ctx.Err() != nil {
@@ -315,6 +425,9 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record
 				x.Gain = seconds(goal, rec.Before)/now - 1
 				if fastest/now >= worthwhile {
 					// Only a likely winner is worth the time of checking its answers.
+					if err := pause(); err != nil {
+						return rec, err
+					}
 					say("Checking the answers", planned)
 					if _, err := e.try(ctx, m, next, nil, 0, base.passed, true); errors.Is(err, errWrong) {
 						x.Note = "Faster, but its answers got worse, so it was not kept"
@@ -347,6 +460,9 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record
 				uses llama.Recipe
 				to   *[]llama.Speed
 			}{{start, &before}, {best, &after}} {
+				if err := pause(); err != nil {
+					return rec, err
+				}
 				got, err := e.try(ctx, m, x.uses, &size, 1, base.passed, false)
 				if ctx.Err() != nil {
 					return rec, context.Canceled
