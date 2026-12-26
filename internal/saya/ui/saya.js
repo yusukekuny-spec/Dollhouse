@@ -77,11 +77,21 @@ const active = (m) => m.link.active > 0 || Date.now() - new Date(m.link.seen) < 
 
 // The welcome page stays until the first model answers. Then the chat opens.
 let welcomed = false;
+let justSetUp = false; // the first setup ended while this window was open
 function first() {
   const now = S.beginning || (!S.ready && !S.models.length);
-  if (!now && welcomed && loaded().length) view = "talk";
+  if (!now && welcomed && loaded().length) { view = "talk"; justSetUp = true; }
   welcomed = now;
   return now;
+}
+
+// Closing the window does not stop Saya. This is said once, until the user has read it.
+const remember = (k, v) => { try { if (v === undefined) return localStorage.getItem("saya." + k); localStorage.setItem("saya." + k, v); } catch { return null; } };
+function closingNote() {
+  if (remember("told-closing")) return "";
+  const n = S.settings.sleep_after;
+  const stop = n > 0 ? `Models stop by themselves after ${n} ${n === 1 ? "minute" : "minutes"} without use.` : "Models keep running until you stop them. You can change this in Settings.";
+  return `<div class="sheet pad note row"><p class="grow">Saya keeps running when you close this window, so your modules can use it. ${stop} Quit Saya stops everything.</p>${btn("toldclosing", "Got it")}</div>`;
 }
 
 function draw() {
@@ -142,13 +152,13 @@ const left = (s) => (s < 90 ? "about a minute left" : s < 5400 ? Math.round(s / 
 const views = { overview: "Home", talk: "Chat", models: "Models", settings: "Settings" };
 function sayaFrame() {
   const body = {
-    overview: `<div id="busy"></div><section id="inuse"></section>
+    overview: `<div id="busy"></div><div id="keepnote"></div><section id="inuse"></section>
       <section><h2>Memory</h2><p>Saya makes room by itself when a module needs it.</p><div class="sheet pad" id="memory"></div></section>
       <section><h2>What happened</h2><div class="sheet pad" id="activity"></div></section><div id="who"></div>`,
     models: `<div id="busy"></div><section><h2>On this computer</h2><div id="mine"></div></section>
       <section><h2>Get a model</h2><p>Saya picks the best version for your computer.</p><div class="sheet rows" id="catalog"></div></section>
       <section><h2>Use your own files</h2><p>Put GGUF files or .basalt packs into Saya's models folder.</p><div class="acts">${btn("folder", "Open the folder")}${btn("rescan", "Look again")}</div></section>`,
-    talk: `<section><p class="soft" style="margin-bottom:16px">Nothing you write here leaves this computer, and nothing is kept.</p><div class="field" style="max-width:420px;margin-bottom:20px"><label for="t-model">Model</label><select id="t-model"></select></div><div class="talk" id="said"></div>
+    talk: `<div id="keepnote"></div><section><p class="soft" style="margin-bottom:16px">Nothing you write here leaves this computer, and nothing is kept.</p><div class="field" style="max-width:420px;margin-bottom:20px"><label for="t-model">Model</label><select id="t-model"></select></div><div class="talk" id="said"></div>
       <form class="write" data-form="talk"><textarea id="t-text" aria-label="Your message" placeholder="Write a message"></textarea><span id="t-send"></span></form></section>`,
     settings: settingsFrame(),
   }[view];
@@ -160,6 +170,7 @@ function fillSaya() {
   const say = wait ? `Starting ${esc(wait.name)}. This can take a minute.` : S.tuning ? `Making ${esc(S.tuning.name)} faster. ${S.tuning.auto ? "You can use it at any time." : "Requests wait until it is done."}` : ready.length ? `Ready. ${ready.map((m) => esc(m.name)).join(", ")} ${ready.length > 1 ? "are" : "is"} running.` : usable ? "Ready. A model starts by itself when it is needed." : "Get a model to begin.";
   put("head", `<div><h1>Saya</h1><p>${say}</p></div><div class="acts">${view === "talk" ? "" : usable ? btn("view", "Chat", "talk", "go") : view === "models" ? "" : btn("view", "Get a model", "models", "go")}${btn("quit", "Quit Saya")}</div>`);
   put("busy", (S.jobs.length ? `<section class="sheet pad">${jobs()}</section>` : "") + missing() + tuning());
+  if (view === "overview" || (view === "talk" && justSetUp)) put("keepnote", closingNote());
   if (view === "overview") {
     put("memory", memory());
     put("inuse", `<h2>Running now</h2>` + (on.length ? `<div class="sheet rows">${on.map((m) => modelRow(m)).join("")}</div>` : `<div class="sheet pad row"><p class="soft grow">Nothing is running.</p>${best() ? btn("load", "Start " + S.models.find((m) => m.id === best()).name, best()) : ""}</div>`));
@@ -359,6 +370,7 @@ function go(to) {
 const path = (kind, id, act) => `${kind}/${encodeURIComponent(id)}${act ? "/" + act : ""}`;
 const acts = {
   tab: go,
+  toldclosing() { remember("told-closing", "1"); draw(); },
   log() { open.has("log") ? open.delete("log") : open.add("log"); draw(); },
   folder: () => send("folder"),
   view(id) { view = id; draw(); },

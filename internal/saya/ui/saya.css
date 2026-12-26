@@ -154,3 +154,4 @@ dialog p { margin: 8px 0 18px; color: var(--soft); }
   .facts { grid-template-columns: 1fr; gap: 0; } .facts dd { margin-bottom: 8px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+.note { margin-bottom: 26px; }
