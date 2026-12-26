@@ -10,8 +10,6 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -30,6 +28,10 @@ import (
 var uiFiles embed.FS
 
 const largestRequest = 64 << 20
+
+// longestLease is in seconds. A module that needs memory longer renews it, so
+// memory comes back by itself when a module stops without saying so.
+const longestLease = 15 * 60
 
 // Snapshot is everything the GUI shows.
 type Snapshot struct {
@@ -315,8 +317,23 @@ func secret(r *http.Request) string {
 var passed = []string{"/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages", "/v1/messages/count_tokens",
 	"/v1/embeddings", "/v1/rerank", "/v1/images/generations", "/v1/audio/speech"}
 
-// ForModules is the part modules may use. Every request needs a key.
-func (e *Engine) ForModules() http.Handler {
+// ForModules is the part modules on other computers may use, on the network
+// port. Every request needs a key.
+func (e *Engine) ForModules() http.Handler { return e.forModules(true) }
+
+// callerIP is the address a request came from, or nil on this computer's own port.
+func callerIP(r *http.Request, network bool) net.IP {
+	if !network {
+		return nil
+	}
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if ip := net.ParseIP(host); ip != nil {
+		return ip
+	}
+	return net.IP{} // equal to no address a module can give
+}
+
+func (e *Engine) forModules(network bool) http.Handler {
 	mux := http.NewServeMux()
 	with := func(f func(http.ResponseWriter, *http.Request, Module)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -326,7 +343,7 @@ func (e *Engine) ForModules() http.Handler {
 				fail(w, http.StatusUnauthorized, "This key is missing or not valid. Make one in Saya, on the module's tab.")
 				return
 			}
-			e.Hello(m.ID, "")
+			e.hello(m.ID, "", callerIP(r, network))
 			f(w, r, m)
 		}
 	}
@@ -367,7 +384,7 @@ func (e *Engine) ForModules() http.Handler {
 	}))
 	mux.HandleFunc("POST /saya/v1/hello", with(func(w http.ResponseWriter, r *http.Request, m Module) {
 		if b, ok := read[struct{ URL string }](w, r); ok {
-			done(w, e.Hello(m.ID, b.URL))
+			done(w, e.hello(m.ID, b.URL, callerIP(r, network)))
 		}
 	}))
 	mux.HandleFunc("POST /saya/v1/lease", with(func(w http.ResponseWriter, r *http.Request, m Module) {
@@ -388,7 +405,7 @@ func (e *Engine) ForModules() http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(min(b.Wait, 3600))*time.Second)
 		defer cancel()
-		l, err := e.Lease(ctx, m.ID, b.VRAM, b.RAM, time.Duration(min(b.Seconds, 86400))*time.Second)
+		l, err := e.ModuleLease(ctx, m.ID, b.VRAM, b.RAM, time.Duration(min(b.Seconds, longestLease))*time.Second)
 		if err != nil {
 			w.Header().Set("Retry-After", "10")
 			fail(w, http.StatusConflict, err.Error())
@@ -404,11 +421,11 @@ func (e *Engine) ForModules() http.Handler {
 		if b.Seconds <= 0 {
 			b.Seconds = 600
 		}
-		if !e.RenewLease(r.PathValue("id"), m.ID, time.Duration(min(b.Seconds, 86400))*time.Second) {
-			fail(w, http.StatusNotFound, "This promise does not exist any more.")
-			return
+		if err := e.RenewLease(r.PathValue("id"), m.ID, time.Duration(min(b.Seconds, longestLease))*time.Second); errors.Is(err, errNoLease) {
+			fail(w, http.StatusNotFound, err.Error())
+		} else {
+			done(w, err)
 		}
-		done(w, nil)
 	}))
 	mux.HandleFunc("DELETE /saya/v1/lease/{id}", with(func(w http.ResponseWriter, r *http.Request, m Module) {
 		if !e.EndLease(r.PathValue("id"), m.ID) {
@@ -416,44 +433,6 @@ func (e *Engine) ForModules() http.Handler {
 			return
 		}
 		done(w, nil)
-	}))
-	directs := func(f func(http.ResponseWriter, *http.Request, Module)) http.HandlerFunc {
-		return with(func(w http.ResponseWriter, r *http.Request, m Module) {
-			if !m.Directs {
-				fail(w, http.StatusForbidden, m.Name+" may not direct other modules. You can allow it on its tab in Saya.")
-				return
-			}
-			f(w, r, m)
-		})
-	}
-	mux.HandleFunc("POST /saya/v1/modules/{id}/connect", directs(func(w http.ResponseWriter, r *http.Request, m Module) {
-		if err := e.Connect(r.Context(), r.PathValue("id")); err != nil {
-			fail(w, http.StatusConflict, err.Error())
-			return
-		}
-		done(w, nil)
-	}))
-	mux.HandleFunc("POST /saya/v1/modules/{id}/disconnect", directs(func(w http.ResponseWriter, r *http.Request, m Module) {
-		e.Disconnect(r.PathValue("id"))
-		done(w, nil)
-	}))
-	mux.HandleFunc("/saya/v1/modules/{id}/call/{path...}", directs(func(w http.ResponseWriter, r *http.Request, m Module) {
-		base, err := e.moduleURL(r.PathValue("id"))
-		if err != nil {
-			fail(w, http.StatusConflict, err.Error())
-			return
-		}
-		to, _ := url.Parse(base)
-		p := &httputil.ReverseProxy{FlushInterval: -1, Transport: straight, Rewrite: func(q *httputil.ProxyRequest) {
-			q.Out.URL.Scheme, q.Out.URL.Host, q.Out.Host = to.Scheme, to.Host, to.Host
-			q.Out.URL.Path, q.Out.URL.RawPath = strings.TrimSuffix(to.Path, "/")+"/"+r.PathValue("path"), ""
-			q.Out.Header.Del("Authorization")
-			q.Out.Header.Del("X-Api-Key")
-			q.Out.Header.Set("X-Saya-From", m.ID)
-		}, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-			fail(w, http.StatusBadGateway, "The module did not answer.")
-		}}
-		p.ServeHTTP(w, r)
 	}))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "This address does not exist here.")
@@ -598,7 +577,7 @@ func (e *Engine) learn(r *running, l *link, tail []byte) {
 // ForUser is the GUI and its controls, for this computer only, plus everything modules may use.
 func (e *Engine) ForUser(quit func()) http.Handler {
 	mux := http.NewServeMux()
-	modules := e.ForModules()
+	modules := e.forModules(false)
 	mux.Handle("/v1/", modules)
 	mux.Handle("/saya/", modules)
 	files, _ := fs.Sub(uiFiles, "ui")
@@ -610,7 +589,12 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 		h.Set("Cache-Control", "no-cache")
 		page.ServeHTTP(w, r)
 	})
-	api := func(pattern string, f http.HandlerFunc) { mux.HandleFunc(pattern, guard(f)) }
+	mux.HandleFunc("GET /open", e.openWindow)
+	mux.HandleFunc("POST /control/window", e.control(func(w http.ResponseWriter, r *http.Request) {
+		reply(w, http.StatusOK, map[string]string{"address": e.WindowAddress()})
+	}))
+	mux.HandleFunc("POST /control/quit", e.control(func(w http.ResponseWriter, r *http.Request) { done(w, nil); go quit() }))
+	api := func(pattern string, f http.HandlerFunc) { mux.HandleFunc(pattern, e.guard(f)) }
 
 	api("GET /api/state", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, e.Snapshot()) })
 	api("GET /api/live", e.live)
@@ -685,30 +669,6 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 	})
 	api("POST /api/quit", func(w http.ResponseWriter, r *http.Request) { done(w, nil); go quit() })
 	return mux
-}
-
-// guard keeps other web sites, which the user's browser also visits, from
-// controlling Saya. They can neither use this address's name nor set the header.
-func guard(f http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		host, _, err := net.SplitHostPort(r.Host)
-		if err != nil {
-			host = r.Host
-		}
-		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-			fail(w, http.StatusForbidden, "The controls only work on this computer.")
-			return
-		}
-		if o := r.Header.Get("Origin"); o != "" && o != "http://"+r.Host {
-			fail(w, http.StatusForbidden, "Another web site may not control Saya.")
-			return
-		}
-		if r.Method != http.MethodGet && r.Header.Get("X-Saya") == "" {
-			fail(w, http.StatusForbidden, "The X-Saya header is missing.")
-			return
-		}
-		f(w, r)
-	}
 }
 
 // live sends a new snapshot whenever something changes.

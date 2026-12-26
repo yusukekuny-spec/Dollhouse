@@ -315,6 +315,7 @@ func TestModulesNeedTheirKey(t *testing.T) {
 	}
 	s := httptest.NewServer(e.ForUser(func() {}))
 	defer s.Close()
+	cookie := window(t, e, s.URL)
 	call := func(method, path, key, body string, head ...string) (int, string) {
 		r, _ := http.NewRequest(method, s.URL+path, strings.NewReader(body))
 		if key != "" {
@@ -341,10 +342,12 @@ func TestModulesNeedTheirKey(t *testing.T) {
 		"no key":               {"POST", "/v1/chat/completions", "", nil, 401},
 		"wrong key":            {"POST", "/v1/chat/completions", "saya-x", nil, 401},
 		"right key":            {"POST", "/v1/chat/completions", key, nil, 200},
-		"not a director":       {"POST", "/saya/v1/modules/mira/connect", key, nil, 403},
+		"no relay to modules":  {"POST", "/saya/v1/modules/mira/connect", key, nil, 404},
+		"no raw calls":         {"GET", "/saya/v1/modules/mira/call/x", key, nil, 404},
 		"controls, no header":  {"POST", "/api/rescan", "", nil, 403},
 		"controls, other site": {"POST", "/api/rescan", "", []string{"X-Saya", "1", "Origin", "https://example.com"}, 403},
-		"controls":             {"POST", "/api/rescan", "", []string{"X-Saya", "1"}, 200},
+		"controls, no cookie":  {"POST", "/api/rescan", "", []string{"X-Saya", "1"}, 403},
+		"controls":             {"POST", "/api/rescan", "", []string{"X-Saya", "1", "Cookie", cookie}, 200},
 		"the page":             {"GET", "/", "", nil, 200},
 	} {
 		if got, body := call(c.method, c.path, c.key, ask, c.head...); got != c.want {

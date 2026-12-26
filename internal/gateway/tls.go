@@ -4,15 +4,20 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -47,31 +52,43 @@ func (c *certificates) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	return c.pair, err
 }
 
+// Renewing gives a server the certificate in dir, renewed while it runs, for
+// tls.Config.GetCertificate.
+func Renewing(dir string) func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	return (&certificates{dir: dir}).get
+}
+
 // Certificate returns the server's certificate and key files. It makes them on
 // first use and again when they are about to end or the server's addresses
-// changed. The authority stays the same, so other computers keep trusting it.
+// changed. The authority stays the same, so other computers keep trusting it,
+// and so does the server's key, so a computer that pinned it keeps trusting it.
 func Certificate(dir string) (cert, key string, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", "", err
 	}
 	cert, key = filepath.Join(dir, "server.pem"), filepath.Join(dir, "server.key")
-	names, ips := serverNames()
-	if current(cert, key, names, ips) {
-		return cert, key, nil
-	}
 	ca, caKey, err := authority(dir)
 	if err != nil {
 		return "", "", err
 	}
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return "", "", err
+	names, ips := allowedNames(ca)
+	if current(cert, key, names, ips) {
+		return cert, key, nil
+	}
+	k := serverKey(key)
+	if k == nil {
+		if k, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
+			return "", "", err
+		}
 	}
 	t := &x509.Certificate{
 		SerialNumber: serial(), Subject: pkix.Name{CommonName: names[0]},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(0, 0, 397), // Apple devices refuse longer ones
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		DNSNames: names, IPAddresses: ips,
+	}
+	if t.NotAfter.After(ca.NotAfter) {
+		t.NotAfter = ca.NotAfter
 	}
 	der, err := x509.CreateCertificate(rand.Reader, t, ca, &k.PublicKey, caKey)
 	if err != nil {
@@ -80,10 +97,65 @@ func Certificate(dir string) (cert, key string, err error) {
 	return cert, key, writePair(cert, key, der, k)
 }
 
+// serverKey is the key of the last certificate, so that it stays the same.
+func serverKey(file string) *ecdsa.PrivateKey {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil
+	}
+	block, _ := pem.Decode(b)
+	if block == nil {
+		return nil
+	}
+	k, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil
+	}
+	ek, _ := k.(*ecdsa.PrivateKey)
+	return ek
+}
+
+// KeyPin is the fingerprint of the server's key, as curl's --pinnedpubkey and
+// most HTTP clients take it. A computer that checks it needs no authority.
+func KeyPin(dir string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "server.pem"))
+	if err != nil {
+		return "", err
+	}
+	block, _ := pem.Decode(b)
+	if block == nil {
+		return "", errors.New("the server certificate is damaged")
+	}
+	c, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(c.RawSubjectPublicKeyInfo)
+	return "sha256//" + base64.StdEncoding.EncodeToString(sum[:]), nil
+}
+
+// The authority may only vouch for this computer's own names and for
+// addresses on local networks, so that whoever gets its key cannot pose as
+// other web sites to the computers that trust it.
+var localRanges = func() []*net.IPNet {
+	var out []*net.IPNet
+	for _, s := range []string{"127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+		"100.64.0.0/10", "169.254.0.0/16", "fc00::/7", "fe80::/10"} {
+		_, n, _ := net.ParseCIDR(s)
+		out = append(out, n)
+	}
+	return out
+}()
+
+const authorityLife = 2 // years
+
+var plainName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?)*$`)
+
 func authority(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	cert, key := filepath.Join(dir, AuthorityFile), filepath.Join(dir, "authority.key")
 	if pair, err := tls.LoadX509KeyPair(cert, key); err == nil {
-		if k, ok := pair.PrivateKey.(*ecdsa.PrivateKey); ok && time.Now().AddDate(0, 0, 398).Before(pair.Leaf.NotAfter) {
+		// One made by an older Saya, with a longer life and no limits, is kept, so other computers keep trusting it.
+		if k, ok := pair.PrivateKey.(*ecdsa.PrivateKey); ok && time.Now().AddDate(0, 0, 30).Before(pair.Leaf.NotAfter) {
 			return pair.Leaf, k, nil
 		}
 	}
@@ -91,10 +163,15 @@ func authority(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	names := []string{"localhost", ".local"}
+	if h := hostname(); h != "localhost" && plainName.MatchString(h) {
+		names = append([]string{h}, names...)
+	}
 	t := &x509.Certificate{
 		SerialNumber: serial(), Subject: pkix.Name{CommonName: "AI server on " + hostname()},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(10, 0, 0),
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(authorityLife, 0, 0),
 		KeyUsage: x509.KeyUsageCertSign, IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true,
+		PermittedDNSDomainsCritical: true, PermittedDNSDomains: names, PermittedIPRanges: localRanges,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, t, t, &k.PublicKey, k)
 	if err != nil {
@@ -105,6 +182,34 @@ func authority(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	}
 	ca, err := x509.ParseCertificate(der)
 	return ca, k, err
+}
+
+// allowedNames are this server's names and addresses that the authority may vouch for.
+func allowedNames(ca *x509.Certificate) ([]string, []net.IP) {
+	names, ips := serverNames()
+	if !ca.PermittedDNSDomainsCritical && len(ca.PermittedDNSDomains)+len(ca.PermittedIPRanges) == 0 {
+		return names, ips
+	}
+	names = slices.DeleteFunc(names, func(n string) bool {
+		return !slices.ContainsFunc(ca.PermittedDNSDomains, func(d string) bool { return underDomain(n, d) })
+	})
+	if len(names) == 0 {
+		names = []string{"localhost"}
+	}
+	ips = slices.DeleteFunc(ips, func(ip net.IP) bool {
+		return !slices.ContainsFunc(ca.PermittedIPRanges, func(r *net.IPNet) bool { return r.Contains(ip) })
+	})
+	return names, ips
+}
+
+// underDomain follows the rules for name limits: "a.b" allows a.b and its
+// subdomains, ".b" only subdomains.
+func underDomain(name, domain string) bool {
+	name, domain = strings.ToLower(name), strings.ToLower(domain)
+	if strings.HasPrefix(domain, ".") {
+		return strings.HasSuffix(name, domain)
+	}
+	return name == domain || strings.HasSuffix(name, "."+domain)
 }
 
 func current(cert, key string, names []string, ips []net.IP) bool {

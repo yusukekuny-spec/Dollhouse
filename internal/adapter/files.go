@@ -80,7 +80,8 @@ func writeVerified(r io.Reader, dest, sha string) error {
 	return nil
 }
 
-// Untar unpacks a .tar.gz into a new folder. Nothing can land outside it.
+// Untar unpacks a .tar.gz into a new folder. Nothing can land outside it, and
+// no link it makes can point outside it.
 func Untar(src, dest string) error {
 	f, err := os.Open(src)
 	if err != nil {
@@ -99,6 +100,7 @@ func Untar(src, dest string) error {
 		return err
 	}
 	defer root.Close()
+	links := map[string]bool{} // made by this archive
 	for tr := tar.NewReader(gz); ; {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -114,6 +116,13 @@ func Untar(src, dest string) error {
 		if !filepath.IsLocal(name) {
 			return fmt.Errorf("unsafe path %q", h.Name)
 		}
+		// The link check below reads names as text, which is only right when
+		// no folder on the way is itself a link.
+		for dir := filepath.Dir(name); dir != "."; dir = filepath.Dir(dir) {
+			if links[dir] {
+				return fmt.Errorf("unsafe path %q: it goes through the link %q", h.Name, dir)
+			}
+		}
 		if err := makeDirs(root, filepath.Dir(name)); err != nil {
 			return err
 		}
@@ -128,6 +137,7 @@ func Untar(src, dest string) error {
 			}
 			// The parent was made through root, so it is a real place inside dest.
 			err = os.Symlink(h.Linkname, filepath.Join(dest, name))
+			links[name] = true
 		default:
 			err = fmt.Errorf("%q is a kind of entry that is not expected", h.Name)
 		}

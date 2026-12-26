@@ -56,19 +56,17 @@ A module uses the address `http://127.0.0.1:8411/v1`, which works like OpenAI's,
 | `POST /v1/chat/completions` | Chat, also streamed |
 | `GET /v1/models` | Lists the models |
 | `GET /saya/v1/status` | Models, modules and memory |
-| `POST /saya/v1/hello` with `{"url": "…"}` | Says that the module is there, and where it listens |
-| `POST /saya/v1/lease` with `{"vram_mib": 12000, "seconds": 600}` | Asks for memory for the module's own work |
-| `POST /saya/v1/lease/ID/renew`, `DELETE /saya/v1/lease/ID` | Keeps the memory longer, or gives it back |
-| `POST /saya/v1/modules/ID/connect`, `…/disconnect` | Starts or stops another module |
-| `…/saya/v1/modules/ID/call/PATH` | Sends a request to another module |
+| `POST /saya/v1/hello` with `{"url": "…"}` | Says that the module is there, and where it listens. A module on this computer gives an address such as `http://127.0.0.1:8188`; one on another computer can only give its own address. The address set on the module's tab comes first |
+| `POST /saya/v1/lease` with `{"vram_mib": 12000, "seconds": 600}` | Asks for memory for the module's own work. A module holds one such promise at a time, and no more than the memory set on its tab |
+| `POST /saya/v1/lease/ID/renew`, `DELETE /saya/v1/lease/ID` | Keeps the memory longer, or gives it back. Memory is lent for 15 minutes at most, so renew it to keep it. A module that goes quiet gives it back |
 
-Only a module that is allowed to direct others, such as the Manager, can use the last two.
+Modules cannot start, stop or call each other through Saya. The open relay for that was removed because it let a module reach Saya's own controls. A message bus with rights that only the window can grant will take its place.
 
 **Balance.** When several modules ask at once, they take turns by how much each has used. When a module asks for memory, Saya loads its model again with less, or unloads it, and restores it afterwards.
 
 ## Good to know
 
-- Only this computer can connect. `saya --network` opens port 8412 with encryption for modules on other computers. Two computers do not share one model yet.
+- Only this computer can connect. `saya --network` opens port 8412 with encryption for modules on other computers. They either trust `tls/authority.pem`, which can only vouch for this computer's names and local network addresses, or check the server key's fingerprint that Saya prints, for example with curl's `--pinnedpubkey`. Two computers do not share one model yet.
 - Everything is in `~/.local/share/saya`. `SAYA_HOME` changes that.
 - Versions and fingerprints of the engines are fixed in the code. A changed download is refused.
 

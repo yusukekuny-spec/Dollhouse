@@ -93,6 +93,7 @@ type Engine struct {
 	fair       *fair
 	last       time.Time // of the last request
 	scanning   sync.Mutex
+	door       *door // the window's and the control file's secrets
 }
 
 // New opens Saya's folder and looks at the computer.
@@ -108,7 +109,7 @@ func New(home Home, source machine.Source) (*Engine, error) {
 	}
 	e := &Engine{Home: home, Runtime: llama.Runtime{Dir: home.Engines()}, source: source, state: st, room: make(chan struct{}, 1),
 		running: map[string]*running{}, bases: map[int]int{}, links: map[string]*link{}, jobs: map[string]*Job{},
-		strataBase: strata.New(), fair: &fair{used: map[string]float64{}}, last: time.Now()}
+		strataBase: strata.New(), fair: &fair{used: map[string]float64{}}, last: time.Now(), door: newDoor()}
 	e.Packs = basalt.Runtime{Dir: home.Engines(), Libraries: e.Runtime.Folder("cuda13")}
 	e.ctx, e.quit = context.WithCancel(context.Background())
 	e.look()
@@ -1002,13 +1003,29 @@ func (e *Engine) recipe(m library.Model) (r llama.Recipe, tuned bool) {
 // Lease promises memory to a module, unloading or shrinking models if it must.
 // It waits for replies that are being written, until ctx ends.
 func (e *Engine) Lease(ctx context.Context, module string, vram, ram int, ttl time.Duration) (*lease, error) {
+	return e.lease(ctx, module, vram, ram, ttl, false)
+}
+
+// ModuleLease is Lease when a module asks for itself. A module holds one such
+// promise at a time, and never more memory than its tab allows, counting the
+// memory Saya holds for it while it is connected.
+func (e *Engine) ModuleLease(ctx context.Context, module string, vram, ram int, ttl time.Duration) (*lease, error) {
+	return e.lease(ctx, module, vram, ram, ttl, true)
+}
+
+func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl time.Duration, capped bool) (*lease, error) {
 	if vram < 0 || ram < 0 || vram+ram == 0 {
 		return nil, errors.New("say how much memory is needed, in MiB")
 	}
 	if err := e.takeRoom(ctx); err != nil {
 		return nil, errors.New("Saya is busy tuning or loading; try again soon")
 	}
-	defer e.giveRoom()
+	defer e.giveRoom() // also keeps two requests from passing the check below together
+	if capped {
+		if err := e.mayLease(module, vram, ram); err != nil {
+			return nil, err
+		}
+	}
 	if vram > 0 {
 		if err := e.refreshDevices(ctx); err != nil {
 			return nil, err
@@ -1078,6 +1095,36 @@ func (e *Engine) Lease(ctx context.Context, module string, vram, ram int, ttl ti
 	}
 }
 
+func (e *Engine) mayLease(module string, vram, ram int) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	m, _ := e.moduleLocked(module)
+	if m.VRAM+m.RAM == 0 {
+		return fmt.Errorf("%s may not borrow memory yet. Set how much it may use on its tab in Saya", m.Name)
+	}
+	usedV, usedR := 0, 0
+	for _, l := range e.leases {
+		if l.Module != module {
+			continue
+		}
+		if !l.Until.IsZero() {
+			return fmt.Errorf("%s already has memory from Saya. Renew it or give it back before asking again", m.Name)
+		}
+		usedV, usedR = usedV+l.VRAM, usedR+l.RAM // held for it while it is connected
+	}
+	if usedV+vram > m.VRAM || usedR+ram > m.RAM {
+		limit := describe(m.VRAM, m.RAM)
+		if limit == "" {
+			limit = "no memory"
+		}
+		if usedV+usedR > 0 {
+			return fmt.Errorf("%s may use %s, as set on its tab, and Saya already holds %s of that for it while it is connected", m.Name, limit, describe(usedV, usedR))
+		}
+		return fmt.Errorf("%s may use %s, as set on its tab. Ask for less, or allow more there", m.Name, limit)
+	}
+	return nil
+}
+
 func describe(vram, ram int) string {
 	var s []string
 	if vram > 0 {
@@ -1105,18 +1152,24 @@ func (e *Engine) EndLease(id, module string) bool {
 	return true
 }
 
-// RenewLease moves the end of a promise.
-func (e *Engine) RenewLease(id, module string, ttl time.Duration) bool {
+// RenewLease moves the end of a promise. The memory Saya holds for a
+// connected module has no end and keeps none: it lasts until Disconnect.
+func (e *Engine) RenewLease(id, module string, ttl time.Duration) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, l := range e.leases {
 		if l.ID == id && l.Module == module {
+			if l.Until.IsZero() {
+				return errors.New("Saya holds this memory for the module while it is connected, so it needs no renewing")
+			}
 			l.Until = time.Now().Add(ttl)
-			return true
+			return nil
 		}
 	}
-	return false
+	return errNoLease
 }
+
+var errNoLease = errors.New("This promise does not exist any more.")
 
 // grow reloads idle models that had to make do with little memory.
 func (e *Engine) grow() {
