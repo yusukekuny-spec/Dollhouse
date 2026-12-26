@@ -688,7 +688,7 @@ func (e *Engine) startServer(r *running) error {
 	e.mu.Lock()
 	r.url, r.stop, r.done, r.host = base, stop, done, s.RAM
 	r.cards = map[string]int{}
-	if s.VRAM > 0 {
+	if s.VRAM > 0 && len(e.devices) > 0 { // the list may have come back empty meanwhile
 		r.cards[e.devices[0].ID] = s.VRAM
 	}
 	r.gate = newGate(e.fair, 4)
