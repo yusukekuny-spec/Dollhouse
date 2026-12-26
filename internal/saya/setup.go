@@ -2,8 +2,11 @@ package saya
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -304,13 +307,36 @@ func (e *Engine) Get(entryID, variant string) (string, error) {
 	for _, f := range files {
 		dest := filepath.Join(folder, f.Path)
 		if st, serr := os.Stat(dest); serr == nil && uint64(st.Size()) == f.Size {
-			before += f.Size
-			continue
+			// A file of the right size that came another way is checked once.
+			if !e.verified(dest, st) {
+				e.mu.Lock()
+				j.Step = "Checking " + filepath.Base(dest)
+				e.mu.Unlock()
+				err = checkFile(ctx, dest, f.SHA256, func(n uint64) { e.progress(j, before+n) })
+				if ctx.Err() != nil {
+					err = ctx.Err()
+					break
+				}
+				if fault.Of(err) == fault.Fingerprint {
+					e.note("note", "%s is not the expected file, so Saya gets it again.", filepath.Base(dest))
+					os.Remove(dest)
+					err = nil
+				} else if err != nil {
+					break
+				} else {
+					e.markVerified(dest)
+				}
+			}
+			if _, serr := os.Stat(dest); serr == nil {
+				before += f.Size
+				continue
+			}
 		}
 		address := "https://huggingface.co/" + repo + "/resolve/" + revision + "/" + f.Path
 		if err = llama.Fetch(ctx, address, dest, f.Size, f.SHA256, func(n uint64) { e.progress(j, before+n) }); err != nil {
 			break
 		}
+		e.markVerified(dest) // Fetch checked it
 		before += f.Size
 	}
 	if err == nil {
@@ -332,6 +358,61 @@ func (e *Engine) Get(entryID, variant string) (string, error) {
 		}
 	}
 	return "", errors.New("the model was downloaded but not found")
+}
+
+// verified says whether a file was checked against its fingerprint and has not changed since.
+func (e *Engine) verified(path string, st os.FileInfo) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.state.Verified[path] == stamp(st)
+}
+
+// markVerified remembers that a file has the expected fingerprint, by its size and time.
+func (e *Engine) markVerified(path string) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return
+	}
+	e.change(func(s *State) error {
+		if s.Verified == nil {
+			s.Verified = map[string]string{}
+		}
+		s.Verified[path] = stamp(st)
+		return nil
+	})
+}
+
+func stamp(st os.FileInfo) string { return fmt.Sprint(st.Size(), " ", st.ModTime().UnixNano()) }
+
+// checkFile compares a file with its fingerprint.
+func checkFile(ctx context.Context, path, sha string, progress func(uint64)) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fault.Sort(err)
+	}
+	defer f.Close()
+	sum := sha256.New()
+	buf := make([]byte, 4<<20)
+	var done uint64
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := f.Read(buf)
+		sum.Write(buf[:n])
+		done += uint64(n)
+		progress(done)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fault.Sort(err)
+		}
+	}
+	if hex.EncodeToString(sum.Sum(nil)) != sha {
+		return fault.Newf(fault.Fingerprint, "%s is not the expected file", filepath.Base(path))
+	}
+	return nil
 }
 
 // noRoom says that the drive is too full for a download.

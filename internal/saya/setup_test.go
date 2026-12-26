@@ -1,7 +1,10 @@
 package saya
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -61,7 +64,8 @@ func basaltStarts(t *testing.T) int {
 }
 
 // writeSparsePack makes a pack of a catalog size without using the disk space.
-func writeSparsePack(t *testing.T, path, arch string, size int64) {
+// It counts as checked, because its fingerprint cannot be right.
+func writeSparsePack(t *testing.T, e *Engine, path, arch string, size int64) {
 	t.Helper()
 	meta, _ := json.Marshal(map[string]any{"name": "Test", "gguf_kv": map[string]any{"general.architecture": arch, arch + ".block_count": 4, arch + ".context_length": 262144, arch + ".expert_count": 256}})
 	const at = 2 << 20
@@ -81,6 +85,7 @@ func writeSparsePack(t *testing.T, path, arch string, size int64) {
 	if err := os.Truncate(path, size); err != nil {
 		t.Fatal(err)
 	}
+	e.markVerified(path)
 }
 
 // A llama.cpp build that cannot start must not stop Caldera, and setup sets it aside.
@@ -153,7 +158,7 @@ func TestEngineFailureSkipsTheOtherPacks(t *testing.T) {
 	c.DiskGB = 20 // so the next download is refused instead of made
 	e := newEngine(t, c)
 	nvfp4 := entry(t, "qwen4-35b").Packs[slices.IndexFunc(entry(t, "qwen4-35b").Packs, func(v library.Variant) bool { return v.Name == "NVFP4" })]
-	writeSparsePack(t, filepath.Join(e.Home.Models(), nvfp4.Repo, nvfp4.Files[0].Path), "qwen4exp", int64(nvfp4.Files[0].Size))
+	writeSparsePack(t, e, filepath.Join(e.Home.Models(), nvfp4.Repo, nvfp4.Files[0].Path), "qwen4exp", int64(nvfp4.Files[0].Size))
 	breakPacks(t, e, "start") // "error: this card is not supported"
 	err := e.Begin("qwen4-35b", "")
 	if err != nil && strings.Contains(err.Error(), "needs 29 GB") {
@@ -177,7 +182,7 @@ func TestWrongAnswersTryAnotherPack(t *testing.T) {
 	c.DiskGB = 20
 	e := newEngine(t, c)
 	nvfp4 := entry(t, "qwen4-35b").Packs[slices.IndexFunc(entry(t, "qwen4-35b").Packs, func(v library.Variant) bool { return v.Name == "NVFP4" })]
-	writeSparsePack(t, filepath.Join(e.Home.Models(), nvfp4.Repo, nvfp4.Files[0].Path), "qwen4exp", int64(nvfp4.Files[0].Size))
+	writeSparsePack(t, e, filepath.Join(e.Home.Models(), nvfp4.Repo, nvfp4.Files[0].Path), "qwen4exp", int64(nvfp4.Files[0].Size))
 	breakPacks(t, e, "nonsense")
 	if err := e.Begin("qwen4-35b", ""); err == nil || !strings.Contains(err.Error(), "needs 29 GB") {
 		t.Errorf("Saya should go for the STQ 3.0 pack next: %v", err)
@@ -399,5 +404,29 @@ func TestCalderaSeesOnlyItsCard(t *testing.T) {
 	rocr, _ := os.ReadFile(filepath.Join(os.Getenv("SAYA_TEST_DIR"), "rocr"))
 	if len(all) == 0 || !has(all[len(all)-1], "--gpu", "0") || string(rocr) != "1" {
 		t.Errorf("ROCm sees %q and Caldera got %v", rocr, all)
+	}
+}
+
+// A file that is already in place is compared with its fingerprint once.
+func TestFilesInPlaceAreCheckedOnce(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	path := filepath.Join(t.TempDir(), "model.gguf")
+	os.WriteFile(path, []byte("the expected model"), 0o644)
+	if err := checkFile(context.Background(), path, "0000", func(uint64) {}); fault.Of(err) != fault.Fingerprint || !strings.Contains(err.Error(), "model.gguf") {
+		t.Errorf("another file passes: %v", err)
+	}
+	sum := sha256.Sum256([]byte("the expected model"))
+	if err := checkFile(context.Background(), path, hex.EncodeToString(sum[:]), func(uint64) {}); err != nil {
+		t.Fatal(err)
+	}
+	e.markVerified(path)
+	st, _ := os.Stat(path)
+	if !e.verified(path, st) {
+		t.Error("the check is not remembered")
+	}
+	os.WriteFile(path, []byte("the expected modeX"), 0o644)
+	os.Chtimes(path, time.Now(), time.Now().Add(time.Hour))
+	if st, _ := os.Stat(path); e.verified(path, st) {
+		t.Error("a changed file still counts as checked")
 	}
 }
