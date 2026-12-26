@@ -247,22 +247,36 @@ func libraries(file, dest string) error {
 	return nil
 }
 
+// These are variables so that tests need not wait.
+var (
+	// stallAfter is how long a download may bring nothing before it is tried again.
+	stallAfter = time.Minute
+	// retryWait is the pause before another try, after tries that brought nothing.
+	retryWait = func(idle int) time.Duration { return time.Duration(idle*idle) * time.Second }
+)
+
+// mostIdle is how many tries in a row may bring nothing before a download gives up.
+const mostIdle = 6
+
 // Fetch downloads a file, carries on where an earlier try stopped, and keeps it
-// only if its fingerprint is right.
+// only if its fingerprint is right. A try that brought more of the file does
+// not count against the limit, so a long download over a line that keeps
+// dropping still finishes.
 func Fetch(ctx context.Context, url, dest string, size uint64, sha string, progress func(done uint64)) error {
 	part := dest + ".part"
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return fault.Sort(err)
 	}
 	var last error
-	for try := 0; try < 6; try++ {
-		if try > 0 {
+	for idle := 0; idle < mostIdle; {
+		if last != nil {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(time.Duration(try*try) * time.Second):
+			case <-time.After(retryWait(idle + 1)):
 			}
 		}
+		before := partSize(part)
 		var again bool
 		if again, last = fetchOnce(ctx, url, part, size, progress); last == nil {
 			break
@@ -272,6 +286,11 @@ func Fetch(ctx context.Context, url, dest string, size uint64, sha string, progr
 		}
 		if !again {
 			return last
+		}
+		if partSize(part) > before {
+			idle = 0
+		} else {
+			idle++
 		}
 	}
 	if last != nil {
@@ -292,6 +311,14 @@ func Fetch(ctx context.Context, url, dest string, size uint64, sha string, progr
 		return fault.Newf(fault.Fingerprint, "the downloaded file %s is not the expected one, so it was thrown away", filepath.Base(dest))
 	}
 	return fault.Sort(os.Rename(part, dest))
+}
+
+func partSize(path string) int64 {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return st.Size()
 }
 
 type ctxReader struct {
@@ -331,7 +358,7 @@ func fetchOnce(ctx context.Context, url, part string, size uint64, progress func
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	stalled := time.AfterFunc(time.Minute, func() { cancel(errors.New("no data came for 60 seconds")) })
+	stalled := time.AfterFunc(stallAfter, func() { cancel(fmt.Errorf("no data came for %.0f seconds", stallAfter.Seconds())) })
 	defer stalled.Stop()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -359,7 +386,7 @@ func fetchOnce(ctx context.Context, url, part string, size uint64, progress func
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
-			stalled.Reset(time.Minute)
+			stalled.Reset(stallAfter)
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				return false, fault.Sort(werr) // for example a full drive
 			}
