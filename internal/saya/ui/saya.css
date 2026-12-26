@@ -174,3 +174,5 @@ pre.detail { font: 13px/1.45 ui-monospace, monospace; background: var(--well); p
 .said .md pre code { background: none; padding: 0; }
 .skip { position: fixed; left: 12px; top: -60px; z-index: 10; background: var(--sheet); color: var(--ink); border: 1px solid var(--line); border-radius: 9px; padding: 8px 14px; font: inherit; font-weight: 600; }
 .skip:focus { top: 12px; }
+.saved { color: var(--good); font-weight: 550; }
+#s-saved { margin-top: 10px; }

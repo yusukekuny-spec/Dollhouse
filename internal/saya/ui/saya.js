@@ -461,11 +461,11 @@ function settingsFrame() {
     <div class="field"><span class="label">What matters most</span><div class="pick">${Object.entries(goals).map(([k, v]) => `<label><input type="radio" name="goal" value="${k}" ${s.goal === k ? "checked" : ""}><b>${v[0]}</b><p class="small soft">${v[1]}</p></label>`).join("")}</div></div>
     ${check("s-tune", s.auto_tune, "Tune new models by itself", "When nothing else is running. Any request stops it at once.")}
     ${check("s-keep", s.keep_running, "Keep a model running when a module takes memory", "It is loaded again with less graphics memory, so it is slower but still answers.")}
-    </form></section>
+    </form><p class="small saved" id="s-saved" role="status"></p></section>
     ${fold("advanced", "Advanced", `<section><form class="form" data-form="settings2"><div class="two"><div class="field"><label for="s-sleep">Stop unused models</label><div class="hint" id="s-sleep-hint">After this many minutes. 0 keeps them running.</div><input type="number" id="s-sleep" aria-describedby="s-sleep-hint" min="0" max="1440" value="${s.sleep_after}"></div>
     <div class="field"><label for="s-context">Longest conversation</label><div class="hint" id="s-context-hint">In tokens. 0 lets Saya decide.</div><input type="number" id="s-context" aria-describedby="s-context-hint" min="0" max="1048576" value="${s.context}"></div></div>
     <div class="field"><label for="s-folders">More folders with models</label><div class="hint" id="s-folders-hint">One on each line.</div><textarea id="s-folders" aria-describedby="s-folders-hint" rows="2">${esc(s.folders.join("\n"))}</textarea></div>
-    <div><button class="b go">Save</button></div></form></section>
+    <div class="acts"><button class="b go">Save</button><span class="small saved" id="s-saved2" role="status"></span></div></form></section>
     <section><h2>Engines</h2><p>Saya uses the first one that can run a model on your card.</p><div class="sheet rows" id="engines"></div></section>
     <section><h2>Other AI programs</h2><p>Saya can also start and stop another AI program, such as an image generator, and share the memory with it. It must have an address that works like OpenAI's.</p>
     <div id="servers">${S.models.filter((m) => m.server).map((m) => `<div class="row" style="margin-bottom:8px"><b>${esc(m.name)}</b>${btn("dropserver", "Remove", m.id)}</div>`).join("")}</div>
@@ -617,14 +617,24 @@ document.addEventListener("change", (e) => { if (e.target.form?.dataset.form ===
 document.addEventListener("change", (e) => { if (e.target.name === "first") { picked = e.target.value; draw(); } });
 document.addEventListener("toggle", (e) => { const k = e.target.dataset?.fold; if (k) open[e.target.open ? "add" : "delete"](k); }, true);
 document.addEventListener("keydown", (e) => { if (e.target.id === "t-text" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.target.form.requestSubmit(); } });
+// A change of goal or conversation length starts the running models again.
+const restarts = () => S.models.some((m) => m.state === "ready" && !m.server);
+const saved = (again) => (again ? "Saved. The running model starts again with the new setting, which takes a moment." : "Saved.");
 const val = (id) => $(id).value.trim();
 const mib = (id) => Math.round((Number($(id).value) || 0) * 1024);
 const forms = {
   async talk() { const t = val("t-text"); if (!t || talking) return; $("t-text").value = ""; await say(t); },
-  async settings(f) { await send("settings", { ...S.settings, goal: f.elements.goal.value, auto_tune: $("s-tune").checked, keep_running: $("s-keep").checked }); },
+  async settings(f) {
+    const goal = f.elements.goal.value, again = goal !== S.settings.goal && restarts();
+    $("s-saved").textContent = "";
+    await send("settings", { ...S.settings, goal, auto_tune: $("s-tune").checked, keep_running: $("s-keep").checked });
+    $("s-saved").textContent = saved(again);
+  },
   async settings2() {
-    await send("settings", { ...S.settings, sleep_after: Number(val("s-sleep")) || 0, context: Number(val("s-context")) || 0, folders: val("s-folders").split("\n").filter((x) => x.trim()) });
-    toast("Saved.");
+    const context = Number(val("s-context")) || 0, again = context !== S.settings.context && restarts();
+    $("s-saved2").textContent = "";
+    await send("settings", { ...S.settings, sleep_after: Number(val("s-sleep")) || 0, context, folders: val("s-folders").split("\n").filter((x) => x.trim()) });
+    $("s-saved2").textContent = saved(again);
   },
   async server() { await send("servers", { name: val("v-name"), command: val("v-command"), health: val("v-health"), vram: mib("v-vram"), ram: mib("v-ram") }); toast("Added. You find it on the Models page."); drawn = ""; open.delete("server"); },
   async module(f) {
