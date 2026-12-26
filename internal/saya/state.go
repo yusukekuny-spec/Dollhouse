@@ -108,10 +108,15 @@ type State struct {
 	Last       string `json:"last"` // model to load again at start
 }
 
+// firstSleep is how many idle minutes a new install waits before it unloads a
+// model. Saya keeps running when its window closes, so without a limit a model
+// would hold the graphics memory until the user quits Saya.
+const firstSleep = 20
+
 func firstState() State {
 	return State{
 		Schema:   1,
-		Settings: Settings{Goal: "balanced", AutoTune: true, KeepRunning: true, Folders: []string{}, NoImages: []string{}},
+		Settings: Settings{Goal: "balanced", AutoTune: true, KeepRunning: true, SleepAfter: firstSleep, Folders: []string{}, NoImages: []string{}},
 		Servers:  []Server{},
 		Tuned:    map[string]Record{},
 		Proven:   map[string]bool{},

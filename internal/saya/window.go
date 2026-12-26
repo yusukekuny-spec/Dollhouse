@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,7 +154,7 @@ func (e *Engine) openWindow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName(r.Host), Value: e.door.session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, "/"+news(r.URL.Query()), http.StatusSeeOther)
 }
 
 const controlHeader = "X-Saya-Control"
@@ -262,4 +263,20 @@ func (r *Running) WindowAddress(ctx context.Context) (string, error) {
 func (r *Running) Quit(ctx context.Context) error {
 	_, err := r.ask(ctx, "quit")
 	return err
+}
+
+// news keeps what the start of saya wants the window to say, such as that Saya
+// was updated. Only these two notes pass, so the address cannot carry anything else.
+func news(q url.Values) string {
+	out := url.Values{}
+	if q.Has("added") {
+		out.Set("added", "1")
+	}
+	if v := q.Get("updated"); v == Version {
+		out.Set("updated", v)
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return "?" + out.Encode()
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -329,6 +330,22 @@ func TestNetworkPortHasNoControlsAndNoRelay(t *testing.T) {
 			if got, body := ask(t, method, network.URL+path, "", "Authorization", "Bearer "+key, "X-Saya", "1"); got != 404 {
 				t.Errorf("%s %s: %d %s", method, path, got, body)
 			}
+		}
+	}
+}
+
+// The window's opening address may carry only Saya's own notes on to the page.
+func TestOpeningKeepsOnlyItsOwnNotes(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                                 "",
+		"added=1":                          "?added=1",
+		"updated=" + Version:               "?updated=" + Version,
+		"updated=9.9.9":                    "",
+		"next=https://example.com&added=1": "?added=1",
+	} {
+		q, _ := url.ParseQuery(in)
+		if got := news(q); got != want {
+			t.Errorf("%q gives %q, want %q", in, got, want)
 		}
 	}
 }

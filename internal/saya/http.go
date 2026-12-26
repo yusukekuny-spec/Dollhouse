@@ -75,6 +75,10 @@ type cardView struct {
 	Models  int    `json:"models"` // taken by models
 	Leased  int    `json:"leased"` // promised to modules
 	Place   int    `json:"place"`  // the "card" of a lease, -1 when Saya does not use it
+
+	// Fix is what the user can do about the problem: "groups", "amdgpu" or "nvidia".
+	Fix        string `json:"fix,omitempty"`
+	Integrated bool   `json:"integrated,omitempty"` // built into the processor
 }
 
 type computerView struct {
@@ -170,7 +174,7 @@ func (e *Engine) Snapshot() Snapshot {
 	s.Computer = computerView{Processor: c.CPU.Model, Cores: c.CPU.Cores, Memory: int(c.Memory.Usable() >> 20), Available: int(c.Memory.Available >> 20), DiskFree: c.Disk.Free, Cards: []cardView{}}
 	var card uint64
 	for _, k := range c.Cards {
-		v := cardView{Name: k.Name, Total: int(k.Memory >> 20), Free: int(k.Free >> 20), Problem: k.Problem, Place: -1}
+		v := cardView{Name: k.Name, Total: int(k.Memory >> 20), Free: int(k.Free >> 20), Problem: k.Problem, Fix: cardFix(k), Integrated: k.Integrated, Place: -1}
 		if k.Problem == "" && !k.Integrated {
 			card += k.Memory
 		}
