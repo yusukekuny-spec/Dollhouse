@@ -2,7 +2,9 @@ package library
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
+	"strings"
 )
 
 // How well a model runs on a computer.
@@ -96,12 +98,17 @@ func (e Entry) Rate(v Variant, r Room, context int) Advice {
 
 // rate also says how many GiB are read from system memory for each word.
 func (e Entry) rate(v Variant, r Room, context int) (Advice, float64) {
-	extras := uint64(0)
+	extras, loaded := uint64(0), uint64(0)
 	for _, f := range e.Extras {
 		extras += f.Size
+		// The helper model that guesses ahead is only loaded when tuning picks it,
+		// so only the picture file, which is on from the start, takes memory.
+		if !strings.HasPrefix(strings.ToLower(filepath.Base(f.Path)), "dflash") && !strings.HasPrefix(strings.ToLower(filepath.Base(f.Path)), "mtp") {
+			loaded += f.Size
+		}
 	}
 	a := Advice{Variant: v.Name, Fit: Good, Download: v.Total() + extras}
-	need := float64(v.Files[0].Size+extras+e.Base+e.PerToken*uint64(context)) / gib
+	need := float64(v.Files[0].Size+loaded+e.Base+e.PerToken*uint64(context)) / gib
 	card, ram := float64(r.Card)/gib, float64(r.RAM)/gib
 	useful := card >= 5.5 // a smaller one holds too little to matter
 	if !useful {

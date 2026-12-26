@@ -46,3 +46,14 @@ func lastSlash(s string) int {
 	}
 	return 0
 }
+
+// The helper that guesses ahead is downloaded but only takes memory once
+// tuning picks it, so it does not push the choice to a smaller file.
+func TestUnusedHelperTakesNoMemory(t *testing.T) {
+	e := Entry{Base: 0, PerToken: 0, Extras: []File{{Path: "dflash-x.gguf", Size: 4 << 30}, {Path: "mmproj-x.gguf", Size: 1 << 30}}}
+	v := Variant{Name: "Q4", Files: []File{{Path: "x.gguf", Size: 14 << 30}}}
+	a := e.Rate(v, Room{Card: 16 << 30, RAM: 64 << 30}, 0)
+	if a.Why != "It fits completely on the graphics card, which is fastest." || a.Download != 19<<30 {
+		t.Errorf("%+v", a)
+	}
+}
