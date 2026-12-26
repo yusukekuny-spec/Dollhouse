@@ -488,6 +488,9 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 	l.Requests++
 	l.Active++
 	e.last = time.Now()
+	if who != "" {
+		e.asked = e.last
+	}
 	e.mu.Unlock()
 	defer func() {
 		e.mu.Lock()

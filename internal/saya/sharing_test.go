@@ -115,3 +115,53 @@ func TestCrashWhileUnloadWaitsIsNoticed(t *testing.T) {
 		t.Error("the model's program ended during the unload, and the model is still listed")
 	}
 }
+
+// Automatic tuning gives way to a request, and then waits longer before it
+// tries again, and not at all while a module asks things.
+func TestAutoTuningDoesNotChurn(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	useKnobs(t, knobs{ReplyMS: 50})
+	give(t, e, qwenGGUF)
+	if err := e.Load(ggufID); err != nil {
+		t.Fatal(err)
+	}
+	quiet := func(d time.Duration, asked time.Time) bool { // says whether tuning started
+		e.mu.Lock()
+		e.last, e.asked = time.Now().Add(-d), asked
+		e.mu.Unlock()
+		e.housekeeping()
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.tuning != nil
+	}
+	if !quiet(2*time.Minute, time.Time{}) {
+		t.Fatal("tuning did not start after a quiet minute")
+	}
+	waitFor(5*time.Second, func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.running[ggufID] == nil
+	})
+	r, err := e.hold(e.ctx, ggufID) // a module asks something
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.release(r)
+	waitTuned(e)
+	if quiet(2*time.Minute, time.Time{}) {
+		t.Fatal("tuning started again after one more quiet minute")
+	}
+	if quiet(6*time.Minute, time.Now().Add(-time.Minute)) {
+		t.Fatal("tuning started a minute after a module asked something")
+	}
+	if !quiet(6*time.Minute, time.Time{}) {
+		t.Fatal("tuning did not try again after five quiet minutes")
+	}
+	e.CancelTuning()
+	waitTuned(e)
+	if quiet(6*time.Minute, time.Time{}) {
+		t.Error("after two tries that gave way, tuning should wait 15 minutes")
+	}
+	e.CancelTuning()
+	waitTuned(e)
+}

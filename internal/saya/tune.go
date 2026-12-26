@@ -99,6 +99,9 @@ func (e *Engine) tune(ctx context.Context, t *tuning, m library.Model) {
 	t.cancel()
 	e.mu.Lock()
 	e.tuning = nil
+	if !errors.Is(err, context.Canceled) {
+		e.tuneMisses = 0
+	}
 	switch {
 	case err == nil:
 		e.state.Tuned[e.tuneKeyLocked(m)] = rec
@@ -113,6 +116,9 @@ func (e *Engine) tune(ctx context.Context, t *tuning, m library.Model) {
 	case errors.Is(err, context.Canceled):
 		e.noteLocked("note", "Tuning of %s stopped. It starts again later if automatic tuning is on.", m.Name)
 		e.last = time.Now()
+		if t.auto {
+			e.tuneMisses++ // wait longer before the next try
+		}
 	default:
 		e.noteLocked("problem", "%s could not be tuned: %v.", m.Name, err)
 		e.state.Tuned[e.tuneKeyLocked(m)] = Record{At: time.Now(), Goal: e.state.Settings.Goal, Best: rec.Best, Checks: err.Error()}

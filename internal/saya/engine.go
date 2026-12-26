@@ -93,6 +93,8 @@ type Engine struct {
 	packFault  string   // why Basalt or Caldera failed here although it should fit
 	fair       *fair
 	last       time.Time // of the last request
+	asked      time.Time // of the last request from a module
+	tuneMisses int       // automatic tunings in a row that gave way to a request
 	scanning   sync.Mutex
 }
 
@@ -1229,6 +1231,13 @@ func (e *Engine) whoLocked(module string) string {
 	return "You"
 }
 
+// autoTuneQuiet is how long nobody must have asked anything before tuning
+// starts by itself, after 0, 1, 2 and 3 or more tunings that gave way.
+var autoTuneQuiet = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour}
+
+// moduleQuiet is how long after a module's last request Saya does not tune by itself.
+const moduleQuiet = 5 * time.Minute
+
 // housekeeping runs every few seconds.
 func (e *Engine) housekeeping() {
 	now := time.Now()
@@ -1247,7 +1256,8 @@ func (e *Engine) housekeeping() {
 		}
 	}
 	tune := ""
-	if s.AutoTune && e.tuning == nil && len(e.leases) == 0 && now.Sub(e.last) > time.Minute && len(e.jobs) == 0 {
+	quiet := autoTuneQuiet[min(e.tuneMisses, len(autoTuneQuiet)-1)]
+	if s.AutoTune && e.tuning == nil && len(e.leases) == 0 && now.Sub(e.last) > quiet && now.Sub(e.asked) > moduleQuiet && len(e.jobs) == 0 {
 		for _, r := range e.running {
 			if r.server != nil || r.state != "ready" || r.busy > 0 || r.squeezed {
 				continue
