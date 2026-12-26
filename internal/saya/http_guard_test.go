@@ -315,3 +315,20 @@ func TestLeaseBeyondTheCapIsRefused(t *testing.T) {
 		t.Errorf("%d promises", n)
 	}
 }
+
+// live.sh F3: a director module on another computer reached the window's
+// controls through the call relay. The network port has neither.
+func TestNetworkPortHasNoControlsAndNoRelay(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	network := httptest.NewServer(e.ForModules())
+	defer network.Close()
+	key, _ := e.NewKey("manager")
+	for _, path := range []string{"/api/state", "/open?c=" + e.WindowCode(), "/control/window",
+		"/saya/v1/modules/manager/call/api/state", "/saya/v1/modules/fyia/connect"} {
+		for _, method := range []string{"GET", "POST"} {
+			if got, body := ask(t, method, network.URL+path, "", "Authorization", "Bearer "+key, "X-Saya", "1"); got != 404 {
+				t.Errorf("%s %s: %d %s", method, path, got, body)
+			}
+		}
+	}
+}
