@@ -1,0 +1,143 @@
+package saya
+
+// Tests for what Saya does while the computer stalls: what the kernel's
+// pressure numbers mean, and the responses they turn on.
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"dollhouse/engine/internal/monitor"
+)
+
+// The stall numbers mean what they say: memory stalls make tuning wait, a
+// stalling disk is looked at, heavy stalls reduce concurrency, and full
+// stalls held long enough are critical.
+func TestStallsMeanWhatTheySay(t *testing.T) {
+	if st := stallsNow(monitor.Pressure{}); st.Memory || st.Disk || st.Excessive || st.Critical {
+		t.Errorf("a calm computer reported stalls: %+v", st)
+	}
+	if st := stallsNow(monitor.Pressure{Memory: monitor.Resource{SomeAvg10: 15}}); !st.Memory {
+		t.Error("memory stalls did not make tuning wait")
+	}
+	if st := stallsNow(monitor.Pressure{IO: monitor.Resource{FullAvg10: 3}}); !st.Disk {
+		t.Error("a stalling disk went unnoticed")
+	}
+	st := stallsNow(monitor.Pressure{CPU: monitor.Resource{SomeAvg10: 40}})
+	if !st.Excessive || st.Critical {
+		t.Errorf("heavy CPU stalls should reduce concurrency without refusing allocations: %+v", st)
+	}
+	st = stallsNow(monitor.Pressure{Memory: monitor.Resource{FullAvg10: 20}})
+	if !st.Critical || !st.Excessive {
+		t.Errorf("sustained full stalls should be critical: %+v", st)
+	}
+}
+
+// pinPressure fixes the computer's stall numbers for one test.
+func pinPressure(t *testing.T, p monitor.Pressure) {
+	t.Helper()
+	old := pressureReading
+	pressureReading = func() (monitor.Pressure, error) { return p, nil }
+	t.Cleanup(func() { pressureReading = old })
+}
+
+// While the computer is critically stalled, new models and memory promises
+// are refused, and taken again once the calm holds for a while.
+func TestCriticalStallsRefuseAllocations(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	useKnobs(t, knobs{ReplyMS: 50})
+	give(t, e, qwenGGUF, qwenPack)
+	if err := e.Load(ggufID); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the refusal focused: the general limits are raised so that this
+	// reading is critical without also being excessive, and without unloading
+	// the model that is already loaded.
+	old := pressureLimits
+	pressureLimits.Some, pressureLimits.Full = 60, 30
+	t.Cleanup(func() { pressureLimits = old })
+	oldReading := pressureReading
+	defer func() { pressureReading = oldReading }()
+	stall := func(crit bool) {
+		if crit {
+			pressureReading = func() (monitor.Pressure, error) {
+				return monitor.Pressure{Memory: monitor.Resource{FullAvg10: 20}}, nil
+			}
+			return
+		}
+		pressureReading = func() (monitor.Pressure, error) { return monitor.Pressure{}, nil }
+	}
+	stall(true)
+	for i := 0; i < pressureLimits.CritTicks; i++ {
+		e.housekeeping()
+	}
+	e.mu.Lock()
+	struggling := e.struggling
+	e.mu.Unlock()
+	if !struggling {
+		t.Fatal("the computer was not marked as struggling after sustained critical stalls")
+	}
+	if _, err := e.hold(e.ctx, packID); err == nil || !strings.Contains(err.Error(), "stalled") {
+		t.Errorf("a model loaded while the computer is critically stalled: %v", err)
+	}
+	if _, err := e.Lease(context.Background(), "test", 100, 0, time.Minute); err == nil || !strings.Contains(err.Error(), "stalled") {
+		t.Errorf("a memory promise was made while the computer is critically stalled: %v", err)
+	}
+	stall(false)
+	for i := 0; i < pressureLimits.CritTicks; i++ {
+		e.housekeeping()
+	}
+	e.mu.Lock()
+	struggling = e.struggling
+	e.mu.Unlock()
+	if struggling {
+		t.Error("the engine kept refusing allocations after the computer went calm")
+	}
+	r, err := e.hold(e.ctx, packID)
+	if err != nil {
+		t.Fatal("the model would not load once the computer was calm:", err)
+	}
+	e.release(r)
+}
+
+// While the computer stalls badly, concurrency comes down: the idle model
+// used longest ago is unloaded, and the user is told why.
+func TestStallsReduceConcurrency(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	useKnobs(t, knobs{ReplyMS: 50})
+	give(t, e, qwenGGUF, qwenPack)
+	if err := e.Load(ggufID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Load(packID); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	e.running[ggufID].used = time.Now().Add(-time.Minute) // the one used longest ago
+	e.mu.Unlock()
+	pinPressure(t, monitor.Pressure{CPU: monitor.Resource{SomeAvg10: 40}})
+	e.housekeeping()
+	if !waitFor(10*time.Second, func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.running[ggufID] == nil
+	}) {
+		t.Fatal("the model used longest ago was not unloaded")
+	}
+	e.mu.Lock()
+	left, said := len(e.running), false
+	for _, ev := range e.events {
+		if strings.Contains(ev.Text, "stalling") {
+			said = true
+		}
+	}
+	e.mu.Unlock()
+	if left != 1 {
+		t.Errorf("expected one model still loaded, found %d", left)
+	}
+	if !said {
+		t.Error("the user was not told why the model was unloaded")
+	}
+}

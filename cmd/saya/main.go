@@ -1,0 +1,357 @@
+// Command saya starts the engine and opens its window.
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"dollhouse/engine/internal/basalt"
+	"dollhouse/engine/internal/gateway"
+	"dollhouse/engine/internal/machine"
+	"dollhouse/engine/internal/saya"
+)
+
+const help = `Saya runs AI models as fast as this computer can, and shares it with your modules.
+
+  saya             start Saya and open its window
+  saya serve       start Saya without a window
+  saya check       show what Saya sees on this computer
+  saya install     add Saya to the applications menu without starting it
+
+Options for "saya" and "saya serve":
+  --port N         use another port than 8411
+  --network        also let modules on other computers connect, encrypted, on port 8412
+  --from FOLDER    take the engine's files from a folder instead of the internet
+`
+
+const firstPort = 8411
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "saya:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	command := "open"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		command, args = args[0], args[1:]
+	}
+	f := flag.NewFlagSet("saya", flag.ContinueOnError)
+	f.Usage = func() { fmt.Print(help) }
+	port := f.Int("port", 0, "")
+	network := f.Bool("network", false, "")
+	from := f.String("from", "", "")
+	if err := f.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	home, err := saya.DefaultHome()
+	if err != nil {
+		return err
+	}
+	switch command {
+	case "open":
+		moveIn(home, args)
+		err := serve(home, *port, *network, *from, true)
+		if err != nil {
+			showProblem(home, err) // after a double click there is no terminal to read it in
+		}
+		return err
+	case "serve":
+		return serve(home, *port, *network, *from, false)
+	case "check":
+		return check(home)
+	case "install":
+		bin, how, err := install()
+		switch {
+		case err != nil:
+		case how == kept:
+			fmt.Println("The same or a newer Saya is installed already, so it was kept. The program is", bin)
+		case how == updated:
+			fmt.Println("Saya was updated to " + saya.Version + ". The program is " + bin)
+		default:
+			fmt.Println("Saya is in your applications menu now. The program is", bin)
+		}
+		return err
+	case "help":
+		fmt.Print(help)
+		return nil
+	}
+	return fmt.Errorf("there is no command %q; try: saya help", command)
+}
+
+// listen takes the port that was asked for, or the first free one of Saya's own.
+func listen(port *int) (net.Listener, error) {
+	if *port != 0 {
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
+		if err != nil {
+			return nil, portTaken{*port, err}
+		}
+		return l, nil
+	}
+	var last error
+	for p := firstPort; p < firstPort+100; p += 10 {
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+		if err == nil {
+			*port = p
+			return l, nil
+		}
+		last = err
+	}
+	return nil, noFreePort{last}
+}
+
+// The ways in which Saya can fail to start, for the page that says so.
+type portTaken struct {
+	port int
+	err  error
+}
+
+func (p portTaken) Error() string {
+	return fmt.Sprintf("Port %d is used by another program. Choose another with --port: %v", p.port, p.err)
+}
+func (p portTaken) Unwrap() error { return p.err }
+
+type noFreePort struct{ err error }
+
+func (p noFreePort) Error() string { return "No free port was found: " + p.err.Error() }
+func (p noFreePort) Unwrap() error { return p.err }
+
+var errNoAnswer = errors.New("Saya is already running, but it does not answer")
+
+func serve(home saya.Home, port int, network bool, from string, window bool) error {
+	if err := os.MkdirAll(string(home), 0o700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(home.Lock(), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		if window {
+			if at := windowOfRunning(home, 10*time.Second); at != "" {
+				return open(at)
+			}
+			return errNoAnswer
+		}
+		return errors.New("Saya is already running")
+	}
+	listener, err := listen(&port)
+	if err != nil {
+		return err
+	}
+	address := fmt.Sprintf("http://127.0.0.1:%d", port)
+	lock.Truncate(0)
+	lock.WriteAt([]byte(address), 0)
+
+	e, err := saya.New(home, machine.Live())
+	if err != nil {
+		return err
+	}
+	e.Address = address
+	if err := e.WriteControl(); err != nil {
+		return err
+	}
+	defer e.RemoveControl()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	quiet := log.New(io.Discard, "", 0)
+	main := &http.Server{Handler: e.ForUser(stop), ErrorLog: quiet, ReadHeaderTimeout: 20 * time.Second}
+	ended := make(chan error, 2)
+	go func() { ended <- main.Serve(listener) }()
+	if network {
+		if _, _, err := gateway.Certificate(home.TLS()); err != nil {
+			return err
+		}
+		pin, err := gateway.KeyPin(home.TLS())
+		if err != nil {
+			return err
+		}
+		// The certificate is renewed while Saya runs, for a new address or before it ends.
+		outside := &http.Server{Addr: fmt.Sprintf(":%d", port+1), Handler: e.ForModules(), ErrorLog: quiet, ReadHeaderTimeout: 20 * time.Second,
+			TLSConfig: &tls.Config{GetCertificate: gateway.Renewing(home.TLS()), MinVersion: tls.VersionTLS12}}
+		go func() { ended <- outside.ListenAndServeTLS("", "") }()
+		defer outside.Close()
+		for _, ip := range gateway.Addresses() {
+			fmt.Printf("Modules on other computers: https://%s\n", net.JoinHostPort(ip.String(), fmt.Sprint(port+1)))
+		}
+		fmt.Printf("They must trust %s, or check that the server's key is %s\n", filepath.Join(home.TLS(), gateway.AuthorityFile), pin)
+	}
+	if from != "" {
+		if err := e.Setup(from); err != nil {
+			fmt.Fprintln(os.Stderr, "The engine could not be set up from that folder:", err)
+		}
+	}
+	go e.Run()
+	fmt.Println("Saya is running at", address)
+	if window {
+		at := e.WindowAddress()
+		if err := open(at + news()); err != nil {
+			fmt.Println("Open this address in a browser within 30 seconds:", at)
+			fmt.Println("It works once. Run saya again for a new one.")
+		}
+	} else {
+		fmt.Println("To open its window, run saya.")
+	}
+	select {
+	case <-ctx.Done():
+		err = nil
+	case err = <-ended:
+	}
+	fmt.Println("Saya is stopping.")
+	e.Close()
+	main.Close()
+	return err
+}
+
+// open shows Saya in a window of its own when a browser can do that, else in a tab.
+func open(address string) error {
+	h, _ := os.UserHomeDir()
+	return opener{look: exec.LookPath, file: isProgram, start: start, run: try, home: h}.open(address)
+}
+
+// Browsers that can show a page as an app window of its own, by command and as Flatpak.
+var (
+	appBrowsers = []string{"chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "google-chrome-beta", "google-chrome-unstable",
+		"brave", "brave-browser", "brave-browser-stable", "vivaldi-stable", "vivaldi", "microsoft-edge-stable", "microsoft-edge"}
+	flatpakBrowsers = []string{"org.chromium.Chromium", "com.google.Chrome", "com.brave.Browser", "com.vivaldi.Vivaldi", "com.microsoft.Edge",
+		"io.github.ungoogled_software.ungoogled_chromium"}
+)
+
+var errNoBrowser = errors.New("no web browser could be opened")
+
+// opener finds a way to show the window. Its parts are replaced in tests.
+type opener struct {
+	look  func(string) (string, error)            // finds a command
+	file  func(string) bool                       // is there a program at this path
+	start func(name string, args ...string) error // starts a program and leaves it running
+	run   func(name string, args ...string) error // runs a program and waits a moment for its answer
+	home  string
+}
+
+func (o opener) open(address string) error {
+	// --class groups the window under Saya's icon, with StartupWMClass in the menu entry.
+	app := []string{"--app=" + address, "--class=saya"}
+	for _, b := range appBrowsers {
+		if p, err := o.look(b); err == nil {
+			return o.start(p, app...)
+		}
+	}
+	for _, id := range flatpakBrowsers {
+		for _, dir := range []string{filepath.Join(o.home, ".local", "share", "flatpak", "exports", "bin"), "/var/lib/flatpak/exports/bin"} {
+			if p := filepath.Join(dir, id); o.file(p) {
+				return o.start(p, app...)
+			}
+		}
+	}
+	// The user's own browser, in a tab.
+	if o.run("xdg-open", address) == nil || o.run("gio", "open", address) == nil {
+		return nil
+	}
+	if b := defaultBrowser(); b != "" && o.run("gtk-launch", b, address) == nil {
+		return nil
+	}
+	// No browser opens: a double click has no terminal, so say where Saya is in a message.
+	title, text := "Saya is running", "Open "+address+" in your web browser to see Saya."
+	for _, m := range [][]string{
+		{"notify-send", "--app-name=Saya", "--icon=saya", title, text},
+		{"kdialog", "--title", title, "--msgbox", text},
+		{"zenity", "--info", "--title=" + title, "--text=" + text},
+	} {
+		if p, err := o.look(m[0]); err == nil && o.start(p, m[1:]...) == nil {
+			break
+		}
+	}
+	return errNoBrowser
+}
+
+// defaultBrowser is the menu entry of the user's web browser, such as "firefox".
+func defaultBrowser() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	b, err := exec.CommandContext(ctx, "xdg-settings", "get", "default-web-browser").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(strings.TrimSpace(string(b)), ".desktop")
+}
+
+func isProgram(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir() && st.Mode()&0o111 != 0
+}
+
+// try runs a program that hands the address on to a browser. One that fails
+// says so at once; one that is still running after a moment has opened it.
+func try(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	select {
+	case err := <-ended:
+		return err
+	case <-time.After(3 * time.Second):
+		return nil
+	}
+}
+
+func start(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go cmd.Wait()
+	return nil
+}
+
+func check(home saya.Home) error {
+	e, err := saya.New(home, machine.Live())
+	if err != nil {
+		return err
+	}
+	m, builds := e.Check()
+	fmt.Printf("System     %s\nProcessor  %s, %d cores\nMemory     %.0f GiB\nDrive      %.0f GB free\n", m.OS.Name, m.CPU.Model, m.CPU.Cores, machine.GiB(m.Memory.Usable()), float64(m.Disk.Free)/1e9)
+	for _, c := range m.Cards {
+		fmt.Printf("Card       %s, %.0f GiB\n", c.Name, machine.GiB(c.Memory))
+		if c.Problem != "" {
+			fmt.Println("           " + c.Problem)
+		}
+	}
+	if len(m.Cards) == 0 {
+		fmt.Println("Card       none found")
+	}
+	if c := basalt.Choose(m); c.Engine != "" {
+		fmt.Println("Engine     " + basalt.Name(c.Engine) + " first")
+	} else {
+		fmt.Println("           " + c.Why)
+	}
+	fmt.Println("           llama.cpp as the last resort (" + strings.Join(builds, ", compared with ") + ")")
+	for _, w := range m.Warnings {
+		fmt.Println("Note       " + w)
+	}
+	return nil
+}

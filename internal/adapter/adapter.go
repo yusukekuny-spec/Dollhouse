@@ -58,9 +58,11 @@ type Config struct {
 	Context  int      `json:"context"` // tokens
 	Users    int      `json:"users"`   // 0: the engine decides
 	Vendor   string   `json:"vendor"`
-	Cards    []int    `json:"cards"`    // the maker's card numbers
-	Download uint64   `json:"download"` // bytes, at most
-	Disk     uint64   `json:"disk"`     // free bytes a first install needs
+	Cards    []int    `json:"cards"`           // the maker's card numbers
+	Download uint64   `json:"download"`        // bytes, at most
+	Disk     uint64   `json:"disk"`            // free bytes a first install needs
+	RAM      float64  `json:"ram_gib"`         // system memory it needs beside the card; 0 when they share it
+	Drive    bool     `json:"drive,omitempty"` // part of the model would be read from the drive for every word
 	Reasons  []string `json:"reasons,omitempty"`
 	Warnings []string `json:"warnings,omitempty"`
 }

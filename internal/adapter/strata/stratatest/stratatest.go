@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -39,7 +40,8 @@ func Main(m *testing.M) {
 
 // New serves an archive that holds the stand-in and returns an adapter for it.
 // Files named in the returned folder change how it behaves:
-// "fail" makes it refuse to start, "mute" makes its answers wrong.
+// "fail" makes it refuse to start, "mute" makes its answers wrong, "hang"
+// makes it wait without a word.
 func New(t testing.TB) (engine *strata.Engine, control string) {
 	t.Helper()
 	control = t.TempDir()
@@ -100,7 +102,7 @@ func run(role string, args []string) int {
 	}
 	f := flag.NewFlagSet("launch", flag.ContinueOnError)
 	o := map[string]*string{}
-	for _, name := range []string{"family", "model", "context", "data-dir", "access", "port", "api-key-env", "backend", "feed", "parallel", "gpu"} {
+	for _, name := range []string{"family", "model", "context", "data-dir", "access", "port", "api-key-env", "backend", "feed", "parallel", "gpu", "tune", "vram-reserve-mib"} {
 		o[name] = f.String(name, "", "")
 	}
 	stopping := f.Bool("stop", false, "")
@@ -120,6 +122,10 @@ func run(role string, args []string) int {
 	if exists(dir, "fail") {
 		fmt.Println("    Loading the model")
 		fmt.Fprintln(os.Stderr, "strata: not enough device memory")
+		return 5
+	}
+	if exists(dir, "hang") { // as when a download or a load gets stuck without a word
+		time.Sleep(time.Minute)
 		return 5
 	}
 	if exists(dir, "no-engine") {
@@ -194,8 +200,9 @@ func serve(dir string, args []string) int {
 			return
 		}
 		var req struct {
-			Model  string `json:"model"`
-			Stream bool   `json:"stream"`
+			Model    string                     `json:"model"`
+			Stream   bool                       `json:"stream"`
+			Messages []struct{ Content string } `json:"messages"`
 		}
 		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != model { // Strata refuses other names
 			w.WriteHeader(http.StatusNotFound)
@@ -212,6 +219,9 @@ func serve(dir string, args []string) int {
 			return
 		}
 		text := "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30"
+		if n := len(req.Messages); n > 0 && strings.Contains(req.Messages[n-1].Content, "harbour code is 7491") {
+			text = "7491"
+		}
 		if exists(dir, "mute") {
 			text = "!!!!!!!!"
 		}
