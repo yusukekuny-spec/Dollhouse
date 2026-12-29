@@ -1,0 +1,557 @@
+package saya
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"dollhouse/engine/internal/llama"
+)
+
+// link is what is going on with a module right now.
+type link struct {
+	State    string    `json:"state"` // "connecting", "connected", "problem", "" for off
+	Problem  string    `json:"problem,omitempty"`
+	Seen     time.Time `json:"seen"` // last sign of life
+	Requests int       `json:"requests"`
+	Tokens   int       `json:"tokens"`
+	Active   int       `json:"active"` // requests being answered or waiting
+	key      string    // hash of the key given to the program Saya started
+	url      string    // reported by the module itself
+	lease    string
+	stop     func()
+	done     <-chan struct{}
+	missed   int
+}
+
+func newID() string {
+	b := make([]byte, 6)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func (e *Engine) module(id string) (Module, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.moduleLocked(id)
+}
+
+func (e *Engine) moduleLocked(id string) (Module, bool) {
+	for _, m := range e.state.Modules {
+		if m.ID == id {
+			return m, true
+		}
+	}
+	return Module{}, false
+}
+
+func (e *Engine) linkLocked(id string) *link {
+	if e.links[id] == nil {
+		e.links[id] = &link{}
+	}
+	return e.links[id]
+}
+
+// Owner finds the module a key belongs to.
+func (e *Engine) Owner(key string) (Module, bool) {
+	if key == "" {
+		return Module{}, false
+	}
+	h := hashKey(key)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, m := range e.state.Modules {
+		l := e.links[m.ID]
+		if m.KeyHash == h || (l != nil && l.key == h) {
+			return m, true
+		}
+	}
+	return Module{}, false
+}
+
+// NewKey makes a key for a module that is started by the user. It is shown once.
+func (e *Engine) NewKey(id string) (string, error) {
+	key, hash := newKey()
+	return key, e.change(func(s *State) error {
+		for i := range s.Modules {
+			if s.Modules[i].ID == id {
+				s.Modules[i].KeyHash = hash
+				return nil
+			}
+		}
+		return errors.New("there is no such module")
+	})
+}
+
+// SaveModule adds a module or changes one.
+func (e *Engine) SaveModule(m Module) (string, error) {
+	m.Name = strings.TrimSpace(m.Name)
+	if m.Name == "" {
+		return "", errors.New("give the module a name")
+	}
+	if m.VRAM < 0 || m.RAM < 0 {
+		return "", errors.New("memory cannot be less than nothing")
+	}
+	if m.URL != "" {
+		if _, err := webAddress(m.URL); err != nil {
+			return "", err
+		}
+	}
+	m.Priority = min(max(m.Priority, 1), 3)
+	return m.ID, e.change(func(s *State) error {
+		if m.ID == "" {
+			if m.ID = makeID(m.Name); m.ID == "" {
+				m.ID = "module-" + newID()
+			}
+			if m.ID == "saya" || slices.ContainsFunc(s.Modules, func(x Module) bool { return x.ID == m.ID }) {
+				return fmt.Errorf("there is already a module called %s", m.Name)
+			}
+			if m.Color == "" {
+				m.Color = "#7a7f94"
+			}
+			m.KeyHash = ""
+			s.Modules = append(s.Modules, m)
+			return nil
+		}
+		for i, x := range s.Modules {
+			if x.ID == m.ID {
+				m.KeyHash = x.KeyHash
+				if m.Color == "" {
+					m.Color = x.Color
+				}
+				s.Modules[i] = m
+				return nil
+			}
+		}
+		return errors.New("there is no such module")
+	})
+}
+
+// RemoveModule forgets a module. The program itself is not touched.
+func (e *Engine) RemoveModule(id string) error {
+	e.Disconnect(id)
+	return e.change(func(s *State) error {
+		s.Modules = slices.DeleteFunc(s.Modules, func(m Module) bool { return m.ID == id })
+		delete(e.links, id)
+		return nil
+	})
+}
+
+func webAddress(s string) (*url.URL, error) {
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("%q is not a web address such as http://127.0.0.1:8188", s)
+	}
+	return u, nil
+}
+
+// Connect makes room for a module, starts it and waits until it answers.
+func (e *Engine) Connect(ctx context.Context, id string) error {
+	m, ok := e.module(id)
+	if !ok {
+		return fmt.Errorf("there is no module %q", id)
+	}
+	if m.Command == "" && m.URL == "" {
+		return fmt.Errorf("%s has no program yet. Fill in how it is started, or start it yourself with a key", m.Name)
+	}
+	e.mu.Lock()
+	l := e.linkLocked(id)
+	if l.State == "connecting" || l.State == "connected" {
+		e.mu.Unlock()
+		return nil
+	}
+	l.State, l.Problem, l.missed, l.url = "connecting", "", 0, ""
+	e.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	err := e.bring(ctx, m, l)
+	e.mu.Lock()
+	if err == nil {
+		l.State, l.Seen = "connected", time.Now()
+		e.noteLocked("ok", "%s is connected.", m.Name)
+	}
+	e.mu.Unlock()
+	if err != nil {
+		e.drop(l)
+		e.mu.Lock()
+		l.State, l.Problem = "problem", err.Error()
+		e.noteLocked("problem", "%s could not connect: %v.", m.Name, err)
+		e.mu.Unlock()
+	}
+	return err
+}
+
+func (e *Engine) bring(ctx context.Context, m Module, l *link) error {
+	if m.VRAM+m.RAM > 0 {
+		promise, err := e.Lease(ctx, m.ID, m.VRAM, m.RAM, 0)
+		if err != nil {
+			return err
+		}
+		e.mu.Lock()
+		l.lease = promise.ID
+		e.mu.Unlock()
+	}
+	var done <-chan struct{}
+	if m.Command != "" {
+		key, hash := newKey()
+		cmd := shell(m.Command, m.Folder)
+		cmd.Env = append(os.Environ(), "SAYA_URL="+e.Address, "SAYA_KEY="+key, "SAYA_MODULE="+m.ID,
+			"OPENAI_BASE_URL="+e.Address+"/v1", "OPENAI_API_KEY="+key)
+		stop, d, err := e.spawn(cmd, m.ID)
+		if err != nil {
+			return fmt.Errorf("its program did not start: %w", err)
+		}
+		done = d
+		e.mu.Lock()
+		l.key, l.stop, l.done = hash, stop, d
+		e.mu.Unlock()
+	}
+	for {
+		e.mu.Lock()
+		where := l.url // the module said hello
+		e.mu.Unlock()
+		if where != "" || (m.URL != "" && answers(ctx, m.URL)) {
+			return nil
+		}
+		select {
+		case <-done:
+			return errors.New("its program ended: " + lastLine(e.logFile(m.ID)))
+		case <-ctx.Done():
+			return errors.New("it did not answer in time")
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
+}
+
+func (e *Engine) logFile(id string) string { return filepath.Join(e.Home.Logs(), id+".program.log") }
+
+func shell(command, folder string) *exec.Cmd {
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Dir = folder
+	if folder == "" {
+		cmd.Dir, _ = os.UserHomeDir()
+	} else if rest, ok := strings.CutPrefix(folder, "~/"); ok {
+		h, _ := os.UserHomeDir()
+		cmd.Dir = filepath.Join(h, rest)
+	}
+	return cmd
+}
+
+// spawn starts a program that belongs to Saya and ends with it.
+func (e *Engine) spawn(cmd *exec.Cmd, name string) (stop func(), done <-chan struct{}, err error) {
+	log, err := os.Create(e.logFile(name))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer log.Close()
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := llama.StartTied(cmd); err != nil {
+		return nil, nil, err
+	}
+	d := make(chan struct{})
+	go func() { cmd.Wait(); close(d) }()
+	pid := cmd.Process.Pid
+	return func() {
+		syscall.Kill(-pid, syscall.SIGTERM) // the whole group: the shell and what it started
+		select {
+		case <-d:
+		case <-time.After(10 * time.Second):
+		}
+		syscall.Kill(-pid, syscall.SIGKILL)
+		<-d
+	}, d, nil
+}
+
+func lastLine(file string) string {
+	b, _ := os.ReadFile(file)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	last := strings.TrimSpace(lines[len(lines)-1])
+	if last == "" {
+		return "it said nothing"
+	}
+	if len(last) > 300 {
+		last = last[:300]
+	}
+	return last
+}
+
+var local = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
+
+// answers says whether anything replies at an address. Any reply will do.
+func answers(ctx context.Context, address string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := local.Do(req)
+	if err != nil {
+		return false
+	}
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	resp.Body.Close()
+	return resp.StatusCode < 500
+}
+
+// Disconnect stops the program Saya started and takes the memory back.
+func (e *Engine) Disconnect(id string) {
+	e.mu.Lock()
+	l := e.links[id]
+	if l == nil || l.State == "" {
+		e.mu.Unlock()
+		return
+	}
+	was := l.State
+	l.State, l.Problem = "", ""
+	e.mu.Unlock()
+	e.drop(l)
+	if was == "connected" {
+		e.note("note", "%s is disconnected.", e.who(id))
+	}
+}
+
+func (e *Engine) drop(l *link) {
+	e.mu.Lock()
+	stop, promise := l.stop, l.lease
+	l.stop, l.lease, l.key, l.url, l.done = nil, "", "", "", nil
+	e.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	if promise != "" {
+		e.EndLease(promise, "")
+	}
+}
+
+// Hello is a module telling Saya that it is there and where it answers.
+func (e *Engine) Hello(id, address string) error {
+	if address != "" {
+		if _, err := webAddress(address); err != nil {
+			return err
+		}
+	}
+	e.mu.Lock()
+	l := e.linkLocked(id)
+	l.Seen = time.Now()
+	if address != "" {
+		l.url = address
+	}
+	if l.State == "" || l.State == "problem" {
+		l.State, l.Problem = "connected", ""
+		e.noteLocked("ok", "%s is connected.", e.whoLocked(id))
+	}
+	e.mu.Unlock()
+	return nil
+}
+
+// moduleURL is where a connected module answers.
+func (e *Engine) moduleURL(id string) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	m, ok := e.moduleLocked(id)
+	if !ok {
+		return "", fmt.Errorf("there is no module %q", id)
+	}
+	l := e.links[id]
+	if l == nil || l.State != "connected" {
+		return "", fmt.Errorf("%s is not connected", m.Name)
+	}
+	if l.url != "" {
+		return l.url, nil
+	}
+	if m.URL != "" {
+		return m.URL, nil
+	}
+	return "", fmt.Errorf("%s has not said where it answers", m.Name)
+}
+
+// checkLinks notices modules that went away.
+func (e *Engine) checkLinks() {
+	type item struct {
+		id, address string
+		l           *link
+	}
+	var look []item
+	e.mu.Lock()
+	for id, l := range e.links {
+		if l.State != "connected" {
+			continue
+		}
+		m, _ := e.moduleLocked(id)
+		address := l.url
+		if address == "" {
+			address = m.URL
+		}
+		if ended(l.done) {
+			look = append(look, item{id, "", l})
+		} else if address != "" {
+			look = append(look, item{id, address, l})
+		} else if time.Since(l.Seen) > 2*time.Minute { // it only has a key: its requests and hellos are the sign
+			l.State = ""
+			e.noteLocked("note", "%s has not been heard from for two minutes.", e.whoLocked(id))
+		}
+	}
+	e.mu.Unlock()
+	for _, i := range look {
+		if i.address != "" && answers(e.ctx, i.address) {
+			e.mu.Lock()
+			i.l.missed, i.l.Seen = 0, time.Now()
+			e.mu.Unlock()
+			continue
+		}
+		e.mu.Lock()
+		i.l.missed++
+		gone := i.address == "" || (i.l.missed >= 3 && i.l.Active == 0)
+		if gone {
+			i.l.State, i.l.Problem = "problem", "It stopped answering."
+			e.noteLocked("problem", "%s stopped answering.", e.whoLocked(i.id))
+		}
+		e.mu.Unlock()
+		if gone {
+			e.drop(i.l)
+		}
+	}
+}
+
+func ended(done <-chan struct{}) bool {
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+
+// --- other AI programs
+
+// SaveServer adds or changes an AI program other than llama.cpp.
+func (e *Engine) SaveServer(s Server) error {
+	s.Name, s.Command = strings.TrimSpace(s.Name), strings.TrimSpace(s.Command)
+	if s.Name == "" || s.Command == "" {
+		return errors.New("give it a name and the command that starts it")
+	}
+	if !strings.Contains(s.Command, "{port}") {
+		return errors.New("the command must contain {port}, so that Saya can choose where it listens")
+	}
+	if s.Health == "" {
+		s.Health = "/health"
+	}
+	if !strings.HasPrefix(s.Health, "/") {
+		return errors.New("the ready path must start with /")
+	}
+	return e.change(func(st *State) error {
+		if s.ID == "" {
+			s.ID = makeID(s.Name)
+			if _, _, taken := e.modelLocked(s.ID); taken || s.ID == "" {
+				return errors.New("there is already a model with that name")
+			}
+			st.Servers = append(st.Servers, s)
+			return nil
+		}
+		for i := range st.Servers {
+			if st.Servers[i].ID == s.ID {
+				st.Servers[i] = s
+				return nil
+			}
+		}
+		return errors.New("there is no such program")
+	})
+}
+
+// RemoveServer forgets an AI program after stopping it.
+func (e *Engine) RemoveServer(id string) error {
+	if err := e.Unload(id); err != nil {
+		return err
+	}
+	return e.change(func(s *State) error {
+		s.Servers = slices.DeleteFunc(s.Servers, func(x Server) bool { return x.ID == id })
+		return nil
+	})
+}
+
+// startServer starts one. The caller holds the room.
+func (e *Engine) startServer(r *running) error {
+	s := *r.server
+	if s.VRAM > 0 {
+		if err := e.refreshDevices(e.ctx); err != nil {
+			return err
+		}
+	}
+	for { // the same idea as for a model, but it cannot be made smaller
+		e.mu.Lock()
+		fits := s.RAM == 0 || e.ramLeftLocked() >= s.RAM
+		if s.VRAM > 0 {
+			if len(e.devices) == 0 {
+				e.mu.Unlock()
+				return errors.New("it needs a graphics card and there is none")
+			}
+			fits = fits && e.devices[0].Free-e.owedLocked(0)-cardSpare >= s.VRAM
+		}
+		other := e.idleLocked(r.id, -1, true)
+		e.mu.Unlock()
+		if fits {
+			break
+		}
+		if other == nil {
+			return errors.New("there is not enough free memory for it")
+		}
+		if err := e.evict(e.ctx, other, "to make room for "+r.name); err != nil {
+			return err
+		}
+		if s.VRAM > 0 {
+			if err := e.refreshDevices(e.ctx); err != nil {
+				return err
+			}
+		}
+	}
+	port, err := llama.FreePort()
+	if err != nil {
+		return err
+	}
+	cmd := shell(strings.ReplaceAll(s.Command, "{port}", strconv.Itoa(port)), "")
+	cmd.Env = append(os.Environ(), "PORT="+strconv.Itoa(port))
+	stop, done, err := e.spawn(cmd, r.id)
+	if err != nil {
+		return err
+	}
+	base := "http://127.0.0.1:" + strconv.Itoa(port)
+	late := time.After(10 * time.Minute)
+	for !answers(e.ctx, base+s.Health) {
+		select {
+		case <-done:
+			return errors.New("its program ended: " + lastLine(e.logFile(r.id)))
+		case <-late:
+			stop()
+			return errors.New("it did not answer within ten minutes")
+		case <-e.ctx.Done():
+			stop()
+			return e.ctx.Err()
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
+	e.mu.Lock()
+	r.url, r.stop, r.done, r.host = base, stop, done, s.RAM
+	r.cards = map[string]int{}
+	if s.VRAM > 0 {
+		r.cards[e.devices[0].ID] = s.VRAM
+	}
+	r.gate = newGate(e.fair, 4)
+	e.mu.Unlock()
+	return nil
+}

@@ -61,6 +61,7 @@ type Config struct {
 	Cards    []int    `json:"cards"`    // the maker's card numbers
 	Download uint64   `json:"download"` // bytes, at most
 	Disk     uint64   `json:"disk"`     // free bytes a first install needs
+	RAM      float64  `json:"ram_gib"`  // system memory it needs beside the card; 0 when they share it
 	Reasons  []string `json:"reasons,omitempty"`
 	Warnings []string `json:"warnings,omitempty"`
 }

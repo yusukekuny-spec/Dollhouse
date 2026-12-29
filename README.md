@@ -1,74 +1,95 @@
-# Engine
+# Saya
 
-A Linux program that looks at the computer, picks the AI engine and settings that suit it, and gives every engine the same few commands and one address.
+Saya is a Linux program that runs AI models as fast as the computer allows, tunes itself, and shares the computer's memory between your modules. It has a window with a tab for each module. The first tab is Saya itself.
 
-This is the first part of the [design](https://claude.ai/artifact/GiPkxvXfey46cgApYp93iG). It contains the computer check, the shared commands and the shared address, with [Strata](https://github.com/Niko1221/Strata) 0.2.37 as the only engine and Qwen 4 35B as the model.
+> **Not yet proven on a graphics card.** Saya was tested with stand-in engines, and with the real llama.cpp on a processor. It has not yet run Qwen 4 35B or Muse Glimmer on a real card. See [What is tested](#what-is-tested).
 
-> **Not yet proven.** Nothing here has run on a real graphics card, and the real Strata has never been installed or started by it. See [What is tested](#what-is-tested).
+## Start
 
-## Commands
+1. Download `Saya` and double click it. KDE asks twice whether you trust it: press **Launch**, then **Continue**.
+2. Press **Set everything up**.
 
-| Command | What it does |
-| --- | --- |
-| `engine check` | Looks at the computer and says which engine fits and why. Changes nothing |
-| `engine setup` | Checks, installs the best match, starts it and tests it. `--plan` only shows the plan |
-| `engine status` | Shows how it is doing. `--test` also sends a message |
-| `engine use --goal fast` | Changes a setting. `engine use auto` returns to the automatic choice |
-| `engine undo` | Returns to the setup before the last change |
-| `engine connect NAME` | Makes a key for an app or person and shows the address |
-| `engine start`, `engine stop` | Starts it, or stops it and frees the card |
-| `engine tune`, `engine update` | Not built yet. They say so and change nothing |
+The first double click puts Saya in the applications menu, so the download can be deleted. If the setup is interrupted, it carries on when Saya is opened again. A newer download replaces the older one in the same way.
 
-The settings have the same names for every engine: `--goal` (balanced, fast, long, many), `--context`, `--users`, `--cards`, `--model` and `--engine`. What you do not set is chosen for you.
+GNOME, Cinnamon and Xfce refuse to start a program that a browser downloaded. There, download `Saya.tar.gz` instead, unpack it by double clicking it or with **Extract here**, and double click `Saya`.
 
-A change is kept only if the engine then answers a test message. Otherwise the setup that was running is started again.
+Saya never changes your drivers. An AMD card needs access to `/dev/kfd` and `/dev/dri`, which usually means that your user is in the `render` and `video` groups.
 
-## Build and try
-
-It needs Go 1.24 or newer and nothing else. The result is one file that runs on any Linux.
+### Building it
 
 ```sh
-CGO_ENABLED=0 go build -o engine ./cmd/engine
-./engine check
-go test ./...
+CGO_ENABLED=0 go build -o saya ./cmd/saya   # needs Go 1.24 or newer, and nothing else
+./saya serve      # without a window and without adding it to the menu
+./saya check      # shows what Saya sees on this computer
 ```
 
-`engine check --save pc.json` saves a description of a computer, and `engine check --from pc.json` reads it on another one.
+`scripts/package.sh` makes the file for users. It adds a ready Caldera for the chips named when it is run, so nothing is compiled on their computers.
+
+## Which engine runs what
+
+Saya takes the first engine that can run the model on the card in the computer. If it fails to start or gives wrong answers, Saya takes the next one and says so.
+
+| Card | Qwen 4 35B | Muse Glimmer 1.5 | Last resort |
+| --- | --- | --- | --- |
+| NVIDIA RTX 50 series | Basalt | Basalt | llama.cpp |
+| Radeon RX 7900 XTX | Caldera | Caldera | llama.cpp |
+| Radeon RX 6900 XT | Strata | Caldera | llama.cpp |
+| Other Radeon RX 7000 and 9000 cards | Caldera | Caldera | llama.cpp |
+| Everything else, or no card | llama.cpp | llama.cpp | |
+
+- **What fits:** before downloading, Saya reads the graphics memory and the system memory and picks an engine and a file size that fit both. A model that would be slow, or too big, says so in the window, together with the one that runs well. The needs come from the engines' makers. How fast system memory is, is an estimate (`internal/library/fit.go`).
+- **Files:** Basalt and Caldera use `.basalt` packs. llama.cpp uses GGUF files. Strata downloads its own files.
+- **Caldera** comes ready inside the download for the RX 7900 XTX and RX 6900 XT (chips gfx1100 and gfx1030). For other Radeon cards it is built on the computer from fixed source code, which needs git and a C++ compiler and takes up to an hour.
+- **Strata on the RX 6900 XT** is expected to work, not proven. Its makers say they built their RX 6000 package but did not test it on a real card. One person measured 104 tokens per second on this card, with a changed build and the larger Q6_K file. Saya uses the normal release, so it may be slower, and llama.cpp may turn out faster.
+- **Wrong answers:** prompts of 255 to 1,023 tokens were reported to give broken numbers with some Qwen 4 packs on AMD cards. No setting avoids it. Saya therefore asks each pack two test questions of that length once on each computer, and stops using a pack that fails.
+
+## How it tunes itself
+
+When nothing else is running, Saya measures the model with its starting settings, then changes one thing at a time and keeps what is at least 3% faster without worse answers. At the end it measures the starting settings again, so a busy moment does not count as a gain. Any request stops tuning at once. Strata picks its own settings.
+
+## Connecting a module
+
+A module uses the address `http://127.0.0.1:8411/v1`, which works like OpenAI's, and the key from its tab. The model name `auto` means the default model.
+
+| Request | What it does |
+| --- | --- |
+| `POST /v1/chat/completions` | Chat, also streamed |
+| `GET /v1/models` | Lists the models |
+| `GET /saya/v1/status` | Models, modules and memory |
+| `POST /saya/v1/hello` with `{"url": "…"}` | Says that the module is there, and where it listens |
+| `POST /saya/v1/lease` with `{"vram_mib": 12000, "seconds": 600}` | Asks for memory for the module's own work |
+| `POST /saya/v1/lease/ID/renew`, `DELETE /saya/v1/lease/ID` | Keeps the memory longer, or gives it back |
+| `POST /saya/v1/modules/ID/connect`, `…/disconnect` | Starts or stops another module |
+| `…/saya/v1/modules/ID/call/PATH` | Sends a request to another module |
+
+Only a module that is allowed to direct others, such as the Manager, can use the last two.
+
+**Balance.** When several modules ask at once, they take turns by how much each has used. When a module asks for memory, Saya loads its model again with less, or unloads it, and restores it afterwards.
 
 ## Good to know
 
-- **Other computers:** by default only this computer can connect. `engine setup --network` opens port 8411 with encryption, and each other computer must first trust the `authority.pem` file that `engine connect` names.
-- **Keys:** only a fingerprint of each key is stored. A key can chat but cannot change or stop anything. The log records who used it and when, never what was written.
-- **Without internet:** `engine setup --from FOLDER` takes the engine's files from a drive. The model files must already be in the folder given with `--models`.
-- **Versions:** Strata's version and the fingerprint of its program are fixed in the code. A changed download is refused.
-- **Files:** everything is in `/var/lib/dollhouse-engine` for root and in `~/.local/share/dollhouse-engine` otherwise. `ENGINE_HOME` changes that.
+- Only this computer can connect. `saya --network` opens port 8412 with encryption for modules on other computers. Two computers do not share one model yet.
+- Everything is in `~/.local/share/saya`. `SAYA_HOME` changes that.
+- Versions and fingerprints of the engines are fixed in the code. A changed download is refused.
 
 ## What is tested
 
-The tests use made-up computers and a stand-in for Strata. The computers are written from the documented formats, not captured from real machines.
-
-| Tested here | Not tested |
+| Tested | Not tested |
 | --- | --- |
-| The check and choice on 28 made-up computers, from a small laptop to servers with several cards | The check on any computer with a graphics card |
-| Setup, change, failed change, undo, start, stop, keys and the address, with the stand-in | Installing and running the real Strata, on any card |
-| Refusing a changed or unsafe download | Download sizes, speed, and whether a model really fits |
-| Encryption, from the same computer | Connecting from another computer, and Fyia |
-| | `--from` a drive, splitting a model across cards, DGX Spark, AMD and Intel cards |
-
-## Not built yet
-
-- Starting with Linux, and running engines under a limited account. For now, run it as a normal user rather than root.
-- Tuning, updating, the other four engines, one copy per card, limits per user, and the web page.
+| Choice of engine and model on made-up computers, including the RX 7900 XTX and RX 6900 XT | Any real graphics card |
+| Setup, falling back, wrong answers, memory sharing, turns, keys and tuning, with stand-in engines | The real Qwen 4 35B and Muse Glimmer files |
+| A double click on the download, up to the window: KDE's Dolphin, and with the archive GNOME's Files, Nemo and Thunar, all on Ubuntu 26.04 | CachyOS itself |
+| Installing, loading, chatting and tuning with the real llama.cpp, with a tiny model on a processor | Speed on your cards |
+| Installing the real Basalt, and building the real Caldera for the RX 7900 XTX and RX 6900 XT. Both servers start and answer in their practice mode | Basalt or Caldera computing on a card, Strata with a model |
 
 ## Where things are
 
 | Folder | What is in it |
 | --- | --- |
-| `internal/machine` | Reads the cards, driver, processor, memory and disk |
-| `internal/choose` | Kinds of cards, the order of engines for each, and the choice |
-| `internal/adapter` | The one shape every engine is given, and Strata's adapter |
-| `internal/gateway` | The shared address, keys and encryption |
-| `internal/state` | What is remembered between commands |
-| `internal/cli` | The commands |
+| `cmd/saya` | The program |
+| `internal/saya` | Setup, loading, sharing, tuning, modules and the window (`ui`) |
+| `internal/basalt`, `internal/llama` | Basalt and Caldera, and llama.cpp |
+| `internal/library` | Finding model files, and the list of known models (`catalog.json`) |
+| `internal/gguf`, `internal/pack` | Reading model files |
 
-To add an engine, write an adapter in `internal/adapter` and add it to the list in `internal/cli/cli.go`. Its place in the order is already in `internal/choose/families.go`.
+The earlier program is still in `cmd/engine`, and [its page](docs/old-engine.md) describes it. Saya uses its card check, encryption and Strata part.

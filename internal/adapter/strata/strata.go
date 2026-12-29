@@ -49,6 +49,7 @@ type Engine struct {
 	Release  string
 	Archives map[string]archive
 	Port     int
+	Extra    []string // more options for "strata launch"
 }
 
 func New() *Engine { return &Engine{Release: release, Archives: archives, Port: port} }
@@ -130,26 +131,28 @@ const gib = 1 << 30
 type build struct {
 	name      string
 	bytes     uint64
-	table     uint64  // the largest word table that may come with it
+	table     uint64  // the word table that comes with it, or the large one when there is also a small one
+	small     uint64  // the word table for computers without the memory for the large one
 	extra     uint64  // draft and picture files
 	prepared  uint64  // extra disk used while preparing
 	fromGiB   float64 // cards with at least this much memory get it
 	engineRAM float64 // what the engine itself keeps in system memory
+	grows     uint64  // how much more it takes on the card than its file
 }
 
 // Sizes and limits are Strata's own (terminal/strata_control/qwen4_fit.py).
 var (
 	builds = []build{ // smallest first
-		{"Compact", 15_262_613_504, 21_760_423_792, 1_268_416_512, 0, 0, 7},
-		{"Balanced", 24_869_666_816, 21_760_423_792, 1_268_416_512, 0, 22, 9.5},
-		{"Ultra", 28_078_309_376, 21_760_423_792, 1_268_416_512, 0, 30, 9.5},
+		{"Compact", 15_262_613_504, 21_760_423_792, 11_520_226_288, 1_268_416_512, 3_600_000_000, 0, 7, 1_183_497_626},
+		{"Balanced", 24_869_666_816, 21_760_423_792, 11_520_226_288, 1_268_416_512, 3_600_000_000, 22, 9.5, 1_183_497_626},
+		{"Ultra", 28_078_309_376, 21_760_423_792, 11_520_226_288, 1_268_416_512, 5_700_000_000, 30, 9.5, 3_283_497_626},
 	}
 	// split is the file whose use across several cards Strata documents.
-	split = build{"UD-Q4_K_XL", 24_719_106_144, 11_520_258_240, 2_619_822_144, 27 * gib, 0, 22}
+	split = build{"UD-Q4_K_XL", 24_719_106_144, 11_520_258_240, 0, 2_619_822_144, 27 * gib, 0, 22, 0}
 )
 
 const (
-	bytesPerToken = 10_560 // conversation memory, 8-bit
+	bytesPerToken = 11_840 // conversation memory, 8-bit, and its index
 	workGiB       = 1.5    // the engine's working space on the card
 	systemGiB     = 6.0    // left for Linux
 	sharedGiB     = 8.0    // left for Linux when card and system share memory
@@ -159,7 +162,7 @@ const (
 )
 
 func (b build) cardGiB(context int) float64 {
-	return float64(b.bytes)/gib + float64(context)*bytesPerToken/gib + workGiB
+	return float64(b.bytes+b.grows)/gib + float64(context)*bytesPerToken/gib + workGiB
 }
 
 func (b build) ramGiB(context int, card float64) float64 {
@@ -211,7 +214,14 @@ func (e *Engine) Configure(m machine.Machine, cards []machine.Card, s adapter.Se
 		return c, err
 	}
 	c.Model, c.Title = b.name, "Qwen 4 35B, "+b.name
-	c.Download = b.bytes + b.table + b.extra
+	table := b.table
+	if b.small > 0 && !shared && ram < b.ramGiB(c.Context, card)-b.engineRAM+float64(b.table)/gib+4 { // Strata's own rule
+		table = b.small
+	}
+	if !shared {
+		c.RAM = b.ramGiB(c.Context, card)
+	}
+	c.Download = b.bytes + table + b.extra
 	c.Disk = c.Download + b.prepared + 10*gib // room for the engine's own files
 
 	where := "the card"
@@ -231,7 +241,7 @@ func (e *Engine) Configure(m machine.Machine, cards []machine.Card, s adapter.Se
 		reason("%s fits completely in the %.0f GiB of %s.", b.name, card, where)
 	default:
 		reason("%s has %.0f GiB, so part of %s stays in system memory.", where, card, b.name)
-		if need := b.ramGiB(c.Context, card); need > ram {
+		if need := c.RAM; need > ram {
 			warn("That needs about %.0f GiB of system memory and there is %.0f GiB, so part of the model will be read from the drive, which is much slower.", need, ram)
 		}
 	}
@@ -347,7 +357,7 @@ func (e *Engine) arguments(p adapter.Paths, c adapter.Config, from string) []str
 		}
 		args = append(args, "--gpu", strings.Join(n, ","))
 	}
-	return args
+	return append(args, e.Extra...)
 }
 
 func (e *Engine) command(ctx context.Context, p adapter.Paths, key string, args ...string) *exec.Cmd {
