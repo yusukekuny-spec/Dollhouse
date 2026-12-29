@@ -421,8 +421,7 @@ func (p *Process) Ask(ctx context.Context, prompt string, tokens int, exact bool
 		} `json:"usage"`
 		Choices []struct {
 			Message struct {
-				Content   string `json:"content"`
-				Reasoning string `json:"reasoning_content"`
+				Content string `json:"content"`
 			} `json:"message"`
 		} `json:"choices"`
 		Timings struct {
@@ -447,5 +446,5 @@ func (p *Process) Ask(ctx context.Context, prompt string, tokens int, exact bool
 	if a.Timings.Read == 0 {
 		a.Timings.Read = a.Usage.Read / took
 	}
-	return Reply{a.Choices[0].Message.Content + a.Choices[0].Message.Reasoning, Speed{a.Timings.Read, a.Timings.Write}}, nil
+	return Reply{a.Choices[0].Message.Content, Speed{a.Timings.Read, a.Timings.Write}}, nil
 }

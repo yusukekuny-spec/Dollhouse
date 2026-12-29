@@ -29,7 +29,7 @@ const help = `Saya runs AI models as fast as this computer can, and shares it wi
 
   saya             start Saya and open its window
   saya serve       start Saya without a window
-  saya check       show what Saya sees on this computer
+  saya check       show what Saya sees on this computer (also saya --check)
   saya install     add Saya to the applications menu without starting it
 
 Options for "saya" and "saya serve":
@@ -49,7 +49,7 @@ func main() {
 
 func run(args []string) error {
 	command := "open"
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+	if len(args) > 0 && (args[0] == "--check" || !strings.HasPrefix(args[0], "-")) {
 		command, args = args[0], args[1:]
 	}
 	f := flag.NewFlagSet("saya", flag.ContinueOnError)
@@ -77,7 +77,7 @@ func run(args []string) error {
 		return err
 	case "serve":
 		return serve(home, *port, *network, *from, false)
-	case "check":
+	case "check", "--check":
 		return check(home)
 	case "install":
 		bin, _, err := install()

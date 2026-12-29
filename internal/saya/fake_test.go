@@ -79,6 +79,16 @@ func fakeServer() {
 		k, _ := os.ReadFile(option("--api-key-file"))
 		key = strings.TrimSpace(string(k))
 	}
+	answers := make(map[string]string)
+	for _, c := range qualitySuite() {
+		answers[c.prompt] = c.exact
+		if c.name == "json" {
+			answers[c.prompt] = `{"count":2,"ready":true}`
+		}
+		if c.name == "cargo-2048-end" && (string(broken) == "bad-baseline" || string(broken) == "bad-winner" && option("--drafter") == "dflash2") {
+			answers[c.prompt] = "000000"
+		}
+	}
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "{}") })
 	http.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+key {
@@ -92,7 +102,25 @@ func fakeServer() {
 		}
 		json.NewDecoder(r.Body).Decode(&q)
 		ask := q.Messages[len(q.Messages)-1].Content
-		text := "43 lantern 7491"
+		text := "Hello from the harbour."
+		switch {
+		case answers[ask] != "":
+			text = answers[ask]
+		case strings.HasPrefix(ask, "What is 17 + 26?"):
+			text = "43"
+		case strings.HasPrefix(ask, "Here is a list: river, stone, lantern, cloud."):
+			text = "lantern"
+		case strings.HasPrefix(ask, "Remember this: the harbour code is 7491."):
+			text = "7491"
+		case strings.HasPrefix(ask, "Remember this: the harbour code is 2863."):
+			text = "2863"
+			if string(broken) == "wrong-code" {
+				text = "7491"
+			}
+		}
+		if string(broken) == "combined" && text != "2863" {
+			text = "43 lantern 7491"
+		}
 		if string(broken) == "nonsense" && len(ask) > 600 {
 			text = "!!!!!!!!"
 		}

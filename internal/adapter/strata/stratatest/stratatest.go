@@ -216,6 +216,8 @@ func serve(dir string, args []string) int {
 		text := "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30"
 		if n := len(req.Messages); n > 0 && strings.Contains(req.Messages[n-1].Content, "harbour code is 7491") {
 			text = "7491"
+		} else if n > 0 && strings.Contains(req.Messages[n-1].Content, "harbour code is 2863") {
+			text = "2863"
 		}
 		if exists(dir, "mute") {
 			text = "!!!!!!!!"

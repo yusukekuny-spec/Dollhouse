@@ -124,7 +124,13 @@ func TestDoesNotDownloadWhatCannotFit(t *testing.T) {
 }
 
 func TestPackFirstThenLlama(t *testing.T) {
-	for _, c := range []struct{ how, says string }{{"", ""}, {"start", "not supported"}, {"nonsense", "nonsense"}} {
+	for _, c := range []struct{ how, says string }{
+		{"", ""},
+		{"start", "not supported"},
+		{"nonsense", "nonsense"},
+		{"wrong-code", "nonsense"},
+		{"combined", "nonsense"},
+	} {
 		t.Run("broken: "+c.how, func(t *testing.T) {
 			e := newEngine(t, rx7900xtx)
 			give(t, e, qwenPack, qwenGGUF)
@@ -291,7 +297,7 @@ func TestTuningKeepsWhatIsFaster(t *testing.T) {
 			e.mu.Lock()
 			rec, ok := e.state.Tuned[e.tuneKeyLocked(m)]
 			e.mu.Unlock()
-			if !ok || rec.After.Write < 80 || rec.Best.Draft != want || (want == "" && rec.Best.Batch != 1024) {
+			if !ok || strings.Count(rec.Checks, "13 of 13") != 2 || rec.After.Write < 80 || rec.Best.Draft != want || (want == "" && rec.Best.Batch != 1024) {
 				t.Fatalf("tuned: %v %+v", ok, rec)
 			}
 			again, err := New(e.Home, rx7900xtx.Source(t)) // it survives a restart
@@ -444,5 +450,42 @@ func TestDamagedSettingsDoNotStopSaya(t *testing.T) {
 	}
 	if _, err := os.Stat(e.Home.file() + ".damaged"); err != nil {
 		t.Error("the damaged file was thrown away")
+	}
+}
+
+func TestTuningRejectsCombinedAnswers(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenPack)
+	breakPacks(t, e, "combined")
+	m, _, _ := e.model(packID)
+	got, err := e.try(t.Context(), m, e.plain(m), nil, screen)
+	if err != errWrong || got.passed != 0 {
+		t.Fatalf("combined answers passed %d checks, error %v", got.passed, err)
+	}
+}
+
+func TestTuningCertificationRejection(t *testing.T) {
+	for _, failure := range []string{"bad-baseline", "bad-winner"} {
+		t.Run(failure, func(t *testing.T) {
+			e := newEngine(t, rx7900xtx)
+			give(t, e, qwenPack)
+			breakPacks(t, e, failure)
+			m, _, _ := e.model(packID)
+			rec, err := e.search(t.Context(), &tuning{}, m)
+			if failure == "bad-baseline" {
+				if err == nil || !strings.Contains(err.Error(), "cargo-2048-end") || rec.Best.Build != "" {
+					t.Fatalf("baseline: %+v, %v", rec, err)
+				}
+				return
+			}
+			if err != nil || rec.Best != e.plain(m) || rec.After != rec.Before || !strings.Contains(rec.Checks, "12 of 13") {
+				t.Fatalf("winner: %+v, %v", rec, err)
+			}
+			for _, trial := range rec.Trials {
+				if trial.Kept && trial.Uses != rec.Best {
+					t.Fatalf("kept rejected candidate: %+v", trial)
+				}
+			}
+		})
 	}
 }

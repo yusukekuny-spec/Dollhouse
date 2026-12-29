@@ -40,7 +40,8 @@ type running struct {
 	busy     int
 	used     time.Time
 	gate     *gate
-	speed    llama.Speed // of the last real reply
+	reload   time.Duration // time spent starting the successful process
+	speed    llama.Speed   // of the last real reply
 }
 
 // lease is memory promised to a module.
@@ -74,6 +75,7 @@ type Engine struct {
 	room chan struct{}
 
 	mu         sync.Mutex
+	metrics    requestMetrics
 	state      State
 	computer   machine.Machine
 	devices    []llama.Device // as seen by the first suitable build
@@ -466,9 +468,12 @@ func (e *Engine) placeLocked(device string) int {
 		}
 	}
 	digits := strings.TrimLeft(device, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
-	n := 0
+	n := -1
 	fmt.Sscanf(digits, "%d", &n)
-	return min(n, max(len(e.devices)-1, 0))
+	if n < 0 || n >= len(e.devices) {
+		return -1
+	}
+	return n
 }
 
 // oursLocked is what loaded models take on a card.
@@ -477,7 +482,7 @@ func (e *Engine) oursLocked(card int) int {
 	for _, r := range e.running {
 		for name, mib := range r.cards {
 			if e.placeLocked(name) == card {
-				n += mib
+				n = addMemory(n, mib)
 			}
 		}
 	}
@@ -487,17 +492,20 @@ func (e *Engine) oursLocked(card int) int {
 // owedLocked is memory that was promised to modules on a card but that they have not
 // taken yet. What they did take is already missing from the free memory.
 func (e *Engine) owedLocked(card int) int {
+	if card < 0 || card >= len(e.devices) {
+		return 0
+	}
 	promised := 0
 	for _, l := range e.leases {
 		if l.Card == card {
-			promised += l.VRAM
+			promised = addMemory(promised, l.VRAM)
 		}
 	}
 	if promised == 0 {
 		return 0
 	}
 	d := e.devices[card]
-	taken := max(0, d.Total-d.Free-e.oursLocked(card)-e.bases[card])
+	taken := max(0, max(0, d.Total-d.Free-e.oursLocked(card))-e.bases[card])
 	return max(0, promised-taken)
 }
 
@@ -558,7 +566,7 @@ func (e *Engine) evict(ctx context.Context, r *running, why string) error {
 		e.mu.Lock()
 		busy := r.busy
 		e.mu.Unlock()
-		if busy == 0 {
+		if busy == 0 && ctx.Err() == nil {
 			break
 		}
 		select {
@@ -678,7 +686,9 @@ func (e *Engine) start(r *running, m library.Model) {
 	err := e.takeRoom(e.ctx)
 	if err == nil {
 		if r.server != nil {
+			started := time.Now()
 			err = e.startServer(r)
+			r.reload = time.Since(started)
 		} else {
 			err = e.startModel(r, m)
 		}
@@ -803,7 +813,7 @@ func (e *Engine) sane(m library.Model, p *llama.Process) error {
 	defer cancel()
 	for i, words := range []int{230, 600} {
 		code := []string{"7491", "2863"}[i]
-		a, err := p.Ask(ctx, "Remember this: the harbour code is " + code + ".\n\n"+passage(int64(words), words)+"\n\nWhat is the harbour code? Reply with only the number.", 400, false)
+		a, err := p.Ask(ctx, "Remember this: the harbour code is "+code+".\n\n"+passage(int64(words), words)+"\n\nWhat is the harbour code? Reply with only the number.", 400, false)
 		if err != nil {
 			return err
 		}
@@ -880,7 +890,12 @@ func (e *Engine) launch(ctx context.Context, m library.Model, recipe llama.Recip
 			return nil, err
 		}
 	}
-	return e.run(ctx, m, recipe, filepath.Join(e.Home.Logs(), m.ID+".log"))
+	begin := time.Now()
+	proc, err := e.run(ctx, m, recipe, filepath.Join(e.Home.Logs(), m.ID+".log"))
+	if err == nil && r != nil {
+		r.reload = time.Since(begin)
+	}
+	return proc, err
 }
 
 // run starts a model on the engine its recipe names.
@@ -981,7 +996,7 @@ func (e *Engine) tuneKeyLocked(m library.Model) string {
 	} else if m.Runner != "" {
 		version = m.Runner + e.strata().Info().Version
 	}
-	return strings.Join([]string{"exact-v2", m.ID, fmt.Sprint(m.Info.Size), e.computer.Fingerprint(), e.state.Settings.Goal, version}, "/")
+	return strings.Join([]string{"certified-v3", m.ID, fmt.Sprint(m.Info.Size), e.computer.Fingerprint(), e.state.Settings.Goal, version}, "/")
 }
 
 // recipe is the tuned one when there is one, with the user's own choices on top.
@@ -1003,35 +1018,16 @@ func (e *Engine) recipe(m library.Model) (r llama.Recipe, tuned bool) {
 // Lease promises memory to a module, unloading or shrinking models if it must.
 // It waits for replies that are being written, until ctx ends.
 func (e *Engine) Lease(ctx context.Context, module string, vram, ram int, ttl time.Duration) (*lease, error) {
-	if vram < 0 || ram < 0 || vram+ram == 0 {
+	if vram < 0 || ram < 0 || (vram == 0 && ram == 0) {
 		return nil, errors.New("say how much memory is needed, in MiB")
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := e.takeRoom(ctx); err != nil {
-		return nil, errors.New("Saya is busy tuning or loading; try again soon")
+		return nil, err
 	}
 	defer e.giveRoom()
-	if vram > 0 {
-		if err := e.refreshDevices(ctx); err != nil {
-			return nil, err
-		}
-	}
-	card := -1
-	e.mu.Lock()
-	if vram > 0 {
-		for i, d := range e.devices {
-			if d.Total-cardSpare >= vram && (card < 0 || d.Free-e.owedLocked(i) > e.devices[card].Free-e.owedLocked(card)) {
-				card = i
-			}
-		}
-	}
-	total := int(e.computer.Memory.Usable() >> 20)
-	e.mu.Unlock()
-	switch {
-	case vram > 0 && card < 0:
-		return nil, fmt.Errorf("no graphics card here has %d MiB of memory to give", vram)
-	case ram > total-min(systemSpare, total/4):
-		return nil, fmt.Errorf("this computer does not have %d MiB of system memory to give", ram)
-	}
 	var moved []string
 	defer func() { // bring back what had to go, now smaller
 		e.mu.Lock()
@@ -1042,15 +1038,26 @@ func (e *Engine) Lease(ctx context.Context, module string, vram, ram int, ttl ti
 		}
 	}()
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if vram > 0 {
 			if err := e.refreshDevices(ctx); err != nil {
 				return nil, err
 			}
 		}
 		e.mu.Lock()
-		cardOK := vram == 0 || e.devices[card].Free-e.owedLocked(card)-cardSpare >= vram
-		ramOK := ram == 0 || e.ramLeftLocked() >= ram
-		if cardOK && ramOK {
+		plan := e.planLeaseLocked(vram, ram)
+		if err := ctx.Err(); err != nil {
+			e.mu.Unlock()
+			return nil, err
+		}
+		if plan == nil {
+			e.mu.Unlock()
+			return nil, errors.New("there is not enough free memory: other programs or modules are using it")
+		}
+		card := plan.card
+		if len(plan.victims) == 0 {
 			l := &lease{ID: newID(), Module: module, Card: card, VRAM: vram, RAM: ram}
 			if ttl > 0 {
 				l.Until = time.Now().Add(ttl)
@@ -1063,17 +1070,10 @@ func (e *Engine) Lease(ctx context.Context, module string, vram, ram int, ttl ti
 			e.mu.Unlock()
 			return l, nil
 		}
-		where := -1
-		if !cardOK {
-			where = card
-		}
-		r := e.idleLocked("", where, true)
+		r := plan.victims[0]
 		e.mu.Unlock()
-		if r == nil {
-			return nil, fmt.Errorf("there is not enough free memory: other programs or modules are using it")
-		}
 		if err := e.evict(ctx, r, "to make room for "+e.who(module)); err != nil {
-			return nil, fmt.Errorf("%s is still busy; try again when it is done", r.name)
+			return nil, err
 		}
 		moved = append(moved, r.id)
 	}

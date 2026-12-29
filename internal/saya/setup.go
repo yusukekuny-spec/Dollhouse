@@ -194,7 +194,7 @@ func (e *Engine) offerLocked(x library.Entry) Offer {
 		room := e.roomLocked(c.Card)
 		if v := x.Pack(c.Engine, c.Chip, room, context, e.unfit); v != nil {
 			a := x.RatePack(*v, room, context)
-			a.Why = basalt.Name(c.Engine) + " is the fastest engine for your card, and this is the best size for it. " + a.Why
+			a.Why = basalt.Name(c.Engine) + " supports your card. " + a.Why
 			return Offer{c.Engine, a}
 		}
 	}

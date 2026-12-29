@@ -1,11 +1,14 @@
 package saya
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -96,14 +99,29 @@ func (e *Engine) tune(ctx context.Context, t *tuning, m library.Model) {
 		rec, err = e.search(ctx, t, m)
 		return err
 	}()
-	t.cancel()
 	e.mu.Lock()
+	if err == nil {
+		err = ctx.Err()
+	}
+	t.cancel()
 	e.tuning = nil
+	key := e.tuneKeyLocked(m)
+	old, exists := e.state.Tuned[key]
+	if err == nil && rec.Goal != e.state.Settings.Goal {
+		err = errors.New("the tuning goal changed")
+	}
 	switch {
 	case err == nil:
-		e.state.Tuned[e.tuneKeyLocked(m)] = rec
+		e.state.Tuned[key] = rec
 		if serr := e.Home.save(e.state); serr != nil {
+			if exists {
+				e.state.Tuned[key] = old
+			} else {
+				delete(e.state.Tuned, key)
+			}
+			err = serr
 			e.noteLocked("problem", "The tuning result could not be saved: %v.", serr)
+			break
 		}
 		text := fmt.Sprintf("%s is tuned. It now writes %.1f words per second", m.Name, rec.After.Write*wordsPerToken)
 		if gain := rec.After.Write/max(rec.Before.Write, 0.01) - 1; gain > 0.02 {
@@ -115,10 +133,13 @@ func (e *Engine) tune(ctx context.Context, t *tuning, m library.Model) {
 		e.last = time.Now()
 	default:
 		e.noteLocked("problem", "%s could not be tuned: %v.", m.Name, err)
-		e.state.Tuned[e.tuneKeyLocked(m)] = Record{At: time.Now(), Goal: e.state.Settings.Goal, Best: rec.Best, Checks: err.Error()}
+		if exists || rec.Goal != "" && rec.Goal != e.state.Settings.Goal {
+			break
+		}
+		e.state.Tuned[key] = Record{At: time.Now(), Goal: e.state.Settings.Goal, Best: rec.Best, Checks: err.Error()}
 		if rec.Best.Build == "" { // nothing worked, so there is nothing to remember, but do not try for ever
 			e.state.Settings.AutoTune = false
-			delete(e.state.Tuned, e.tuneKeyLocked(m))
+			delete(e.state.Tuned, key)
 		}
 		e.Home.save(e.state)
 	}
@@ -147,7 +168,62 @@ func seconds(goal string, s llama.Speed) float64 {
 	return read/max(s.Read, 0.01) + write/max(s.Write, 0.01)
 }
 
-const worthwhile = 1.03 // smaller gains are noise
+const worthwhile = 1.03
+
+var errTiming = errors.New("invalid tuning speed")
+
+func validRate(n float64) bool { return n > 0 && !math.IsInf(n, 0) }
+
+// Rank whole replies so read and write rates always come from the same round.
+func medianSpeed(goal string, samples [3]llama.Speed) (llama.Speed, float64, error) {
+	for _, s := range samples {
+		if !validRate(s.Read) || !validRate(s.Write) {
+			return llama.Speed{}, 0, errTiming
+		}
+	}
+	slices.SortFunc(samples[:], func(a, b llama.Speed) int {
+		return cmp.Compare(seconds(goal, a), seconds(goal, b))
+	})
+	mid := seconds(goal, samples[1])
+	spread := (seconds(goal, samples[2]) - seconds(goal, samples[0])) / mid
+	if !validRate(mid) || math.IsInf(spread, 0) || math.IsNaN(spread) {
+		return llama.Speed{}, 0, errTiming
+	}
+	return samples[1], spread, nil
+}
+
+func improves(goal string, base, candidate result) bool {
+	gain := seconds(goal, base.speed) / seconds(goal, candidate.speed)
+	return validRate(gain) && gain >= worthwhile && gain-1 > max(base.spread, candidate.spread)
+}
+
+// Compare in both orders to guard against drift and warm-up effects.
+func verifyPair(goal string, measure func(candidate bool) (result, error)) (result, result, bool, error) {
+	var runs [4]result
+	for i, candidate := range []bool{false, true, true, false} {
+		r, err := measure(candidate)
+		if err != nil {
+			return result{}, result{}, false, fmt.Errorf("verification run %d: %w", i+1, err)
+		}
+		if r.passed != len(checks) {
+			return result{}, result{}, false, errWrong
+		}
+		if !validRate(r.speed.Read) || !validRate(r.speed.Write) || r.spread < 0 || math.IsNaN(r.spread) || math.IsInf(r.spread, 0) {
+			return result{}, result{}, false, errTiming
+		}
+		runs[i] = r
+	}
+	base, challenger := runs[0], runs[1]
+	if seconds(goal, runs[3].speed) < seconds(goal, base.speed) {
+		base = runs[3]
+	}
+	if seconds(goal, runs[2].speed) > seconds(goal, challenger.speed) {
+		challenger = runs[2]
+	}
+	base.spread = max(runs[0].spread, runs[3].spread)
+	challenger.spread = max(runs[1].spread, runs[2].spread)
+	return base, challenger, improves(goal, base, challenger), nil
+}
 
 // search tries one kind of change after another and keeps what helps.
 func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record, error) {
@@ -172,16 +248,16 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record
 		e.mu.Unlock()
 	}
 
-	say("Measuring the starting speed", 0)
-	size := work{read: 60, write: 12}
-	base, err := e.try(ctx, m, best, &size, -1, true)
+	say("Measuring three starting rounds and checking answers", 0)
+	size := work{goal: goal, read: 60, write: 12}
+	base, err := e.try(ctx, m, best, &size, baselineGate)
 	if err != nil {
 		return rec, err
 	}
 	rec.Best, rec.Before, rec.After = best, base.speed, base.speed
-	rec.Checks = fmt.Sprintf("Passed %d of %d answer checks", base.passed, len(checks))
+	rec.Checks = fmt.Sprintf("Baseline passed %d of %d certification checks", base.passed, certificationCases)
 	add(Trial{Label: "Starting settings", Speed: base.speed, Kept: true, Uses: best})
-	fastest := seconds(goal, base.speed)
+	leading := base
 
 	// Part of the model on the processor changes which settings matter.
 	onCards := 0
@@ -224,8 +300,8 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record
 			if s.set(&next); next == start {
 				continue
 			}
-			say(s.label, planned)
-			got, err := e.try(ctx, m, next, &size, base.passed, false)
+			say(s.label+" (three rounds)", planned)
+			got, err := e.try(ctx, m, next, &size, timingOnly)
 			if ctx.Err() != nil {
 				return rec, context.Canceled
 			}
@@ -238,10 +314,10 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record
 			default:
 				now := seconds(goal, got.speed)
 				x.Gain = seconds(goal, rec.Before)/now - 1
-				if fastest/now >= worthwhile {
+				if improves(goal, leading, got) {
 					// Only a likely winner is worth the time of checking its answers.
-					say("Checking the answers", planned)
-					if _, err := e.try(ctx, m, next, nil, base.passed, true); errors.Is(err, errWrong) {
+					say("Screening candidate answers", planned)
+					if _, err := e.try(ctx, m, next, nil, screen); errors.Is(err, errWrong) {
 						x.Note = "Faster, but its answers got worse, so it was not kept"
 					} else if err == nil {
 						if winner >= 0 {
@@ -249,50 +325,84 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model) (Record
 							t.trials[winner].Kept = false
 							e.mu.Unlock()
 						}
-						x.Kept, fastest, best, rec.After = true, now, next, got.speed
+						x.Kept, leading, best, rec.After = true, got, next, got.speed
 						e.mu.Lock()
 						winner = len(t.trials)
 						e.mu.Unlock()
 					} else if ctx.Err() != nil {
-						return rec, context.Canceled
+						return rec, ctx.Err()
+					} else {
+						x.Note = "Could not verify the answers"
 					}
+				} else if now < seconds(goal, leading.speed) {
+					x.Note = "The gain was within measurement noise"
 				}
 			}
 			add(x)
 		}
 	}
-	// Another program may have slowed the first measurement, which would make any
-	// change look good. So the start is measured again before a change is kept.
 	if start := rec.Best; best != start {
-		say("Measuring the starting settings again", planned+1)
-		again, err := e.try(ctx, m, start, &size, base.passed, false)
-		if ctx.Err() != nil {
-			return rec, context.Canceled
-		}
+		verificationStart := len(t.trials)
+		planned = verificationStart + 4
+		before, after, keep, err := verifyPair(goal, func(candidate bool) (result, error) {
+			recipe, label := start, "Starting settings"
+			if candidate {
+				recipe, label = best, "Final candidate"
+			}
+			phase := fmt.Sprintf("%s (verification %d/4)", label, len(t.trials)-verificationStart+1)
+			say("Measuring and checking: "+phase, planned)
+			r, err := e.try(ctx, m, recipe, &size, screen)
+			if ctx.Err() != nil {
+				return result{}, ctx.Err()
+			}
+			if err == nil {
+				add(Trial{Label: phase, Speed: r.speed, Uses: recipe})
+			}
+			return r, err
+		})
 		if err != nil {
-			return rec, fmt.Errorf("baseline verification failed: %w", err)
+			return rec, err
 		}
-		{
-			x := Trial{Label: "Starting settings again", Speed: again.speed, Uses: start}
-			now := seconds(goal, again.speed)
-			if now < seconds(goal, rec.Before) {
-				rec.Before = again.speed
+		rec.Before, rec.After = before.speed, after.speed
+		reason := "The gain did not consistently exceed measurement noise"
+		if keep {
+			say("Certifying final candidate answers", planned)
+			final, err := e.try(ctx, m, best, nil, winnerGate)
+			if ctx.Err() != nil {
+				return rec, ctx.Err()
 			}
-			if now/fastest < worthwhile {
-				best, rec.After, x.Kept = start, again.speed, true
-				x.Note = "The first measurement was slow for another reason, so nothing was changed"
-			}
-			e.mu.Lock()
-			for i := range t.trials {
-				if i > 0 && t.trials[i].Speed.Write > 0 {
-					t.trials[i].Gain = seconds(goal, rec.Before)/seconds(goal, t.trials[i].Speed) - 1
+			rec.Checks += fmt.Sprintf(". Final candidate passed %d of %d certification checks", final.passed, certificationCases)
+			if err != nil {
+				if !errors.Is(err, errWrong) {
+					return rec, fmt.Errorf("final certification: %w", err)
 				}
-				t.trials[i].Kept = t.trials[i].Kept && !x.Kept
+				keep = false
+				reason = "Final candidate failed certification: " + err.Error()
+				rec.Checks += " (" + err.Error() + ")"
 			}
-			e.mu.Unlock()
-			x.Gain = seconds(goal, rec.Before)/now - 1
-			add(x)
 		}
+		if !keep {
+			best, rec.After = start, before.speed
+		}
+		e.mu.Lock()
+		for i := range t.trials {
+			x := &t.trials[i]
+			if x.Speed.Write > 0 {
+				x.Gain = seconds(goal, rec.Before)/seconds(goal, x.Speed) - 1
+			}
+			x.Kept = false
+		}
+		for i := len(t.trials) - 1; i >= verificationStart; i-- {
+			x := &t.trials[i]
+			if x.Uses == best && x.Speed == rec.After {
+				x.Kept = true
+				if !keep {
+					x.Note = reason
+				}
+				break
+			}
+		}
+		e.mu.Unlock()
 	}
 	e.mu.Lock()
 	rec.Trials = append([]Trial{}, t.trials...)
@@ -359,9 +469,13 @@ func (e *Engine) ggufSteps(m library.Model, best llama.Recipe, cards, cores, thr
 
 // work is how much to measure with. It is set from the first look, so that a
 // trial takes seconds on a fast card and does not take an hour on a slow processor.
-type work struct{ read, write int }
+type work struct {
+	read, write int
+	goal        string
+}
 
 type result struct {
+	spread float64
 	speed  llama.Speed
 	passed int
 	cards  map[string]int
@@ -369,9 +483,18 @@ type result struct {
 
 var errWrong = errors.New("the answers got worse")
 
+type trialMode int
+
+const (
+	timingOnly trialMode = iota
+	screen
+	baselineGate
+	winnerGate
+)
+
 // try starts the model once, measures it, and can check its answers.
 // With size nil it only checks.
-func (e *Engine) try(ctx context.Context, m library.Model, rec llama.Recipe, size *work, mustPass int, check bool) (result, error) {
+func (e *Engine) try(ctx context.Context, m library.Model, rec llama.Recipe, size *work, mode trialMode) (result, error) {
 	var out result
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
@@ -382,25 +505,34 @@ func (e *Engine) try(ctx context.Context, m library.Model, rec llama.Recipe, siz
 	defer p.Stop()
 	out.cards, _ = p.Usage()
 	if size != nil {
-		if mustPass < 0 { // the first look
+		if mode == baselineGate { // the first look
 			first, err := p.Ask(ctx, passage(1, size.read), size.write, true)
 			if err != nil {
 				return out, err
 			}
+			if !validRate(first.Speed.Read) || !validRate(first.Speed.Write) {
+				return out, errTiming
+			}
 			size.read = min(max(int(first.Speed.Read*4), 100), 2500)
 			size.write = min(max(int(first.Speed.Write*4), 16), 192)
 		}
-		for round := range 2 {
-			got, err := e.measure(ctx, p, rec, *size, round)
+		var samples [3]llama.Speed
+		for round := range samples {
+			samples[round], err = e.measure(ctx, p, rec, *size, round)
 			if err != nil {
 				return out, err
 			}
-			if out.speed.Write == 0 || seconds("balanced", got) < seconds("balanced", out.speed) {
-				out.speed = got
-			}
+		}
+		out.speed, out.spread, err = medianSpeed(size.goal, samples)
+		if err != nil {
+			return out, err
 		}
 	}
-	if check {
+	if mode == baselineGate || mode == winnerGate {
+		out.passed, err = certify(ctx, p)
+		return out, err
+	}
+	if mode == screen {
 		for _, c := range checks {
 			a, err := p.Ask(ctx, c.ask, 256, false)
 			if err != nil {
@@ -420,12 +552,12 @@ func (e *Engine) try(ctx context.Context, m library.Model, rec llama.Recipe, siz
 // measure reads one long text and writes one long answer. With several
 // conversations at once it adds up what they write together.
 func (e *Engine) measure(ctx context.Context, p *llama.Process, rec llama.Recipe, w work, round int) (llama.Speed, error) {
-	e.mu.Lock()
-	goal := e.state.Settings.Goal
-	e.mu.Unlock()
 	many := 1
-	if goal == "many" {
+	if w.goal == "many" {
 		many = rec.Slots
+		if many < 1 {
+			return llama.Speed{}, errTiming
+		}
 	}
 	long, err := p.Ask(ctx, passage(int64(round+2), w.read), 1, true)
 	if err != nil {
@@ -447,6 +579,9 @@ func (e *Engine) measure(ctx context.Context, p *llama.Process, rec llama.Recipe
 		a := <-replies
 		if a.err != nil {
 			err = a.err
+		}
+		if !validRate(a.Speed.Write) && err == nil {
+			err = errTiming
 		}
 		s.Write += a.Speed.Write
 	}

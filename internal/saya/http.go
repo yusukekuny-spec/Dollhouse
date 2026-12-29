@@ -465,6 +465,10 @@ var straight = &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 16, IdleConnTime
 
 // pass sends a request to a model, loading it first if needed, in fair turns.
 func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
+	started := time.Now()
+	wait, first := time.Duration(-1), time.Duration(-1)
+	success := false
+	defer func() { e.recordRequest(time.Since(started), wait, first, success) }()
 	who := m.ID
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, largestRequest))
 	if err != nil {
@@ -495,7 +499,9 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 		l.Seen = time.Now()
 		e.mu.Unlock()
 	}()
+	queued := time.Now()
 	run, err := e.hold(r.Context(), id)
+	wait = time.Since(queued)
 	if err != nil {
 		if r.Context().Err() == nil {
 			w.Header().Set("Retry-After", "10")
@@ -505,9 +511,11 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 	}
 	defer e.release(run)
 	if err := run.gate.enter(r.Context(), who); err != nil {
+		wait = time.Since(queued)
 		return // the module hung up while waiting
 	}
 	begin := time.Now()
+	wait = begin.Sub(queued)
 	defer func() { run.gate.leave(who, time.Since(begin).Seconds(), max(m.Priority, 1)) }()
 
 	serves := run.serves // some engines refuse a name they do not know, such as "auto"
@@ -546,12 +554,16 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 	}
 	w.Header().Set("X-Saya-Model", id)
 	w.WriteHeader(resp.StatusCode)
+	stream := bytes.Equal(fields["stream"], []byte("true")) || strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")
 	var tail []byte
 	buf := make([]byte, 32<<10)
 	out := http.NewResponseController(w)
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			if stream && first < 0 {
+				first = time.Since(started)
+			}
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				return
 			}
@@ -562,6 +574,7 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 			}
 		}
 		if rerr != nil {
+			success = rerr == io.EOF && resp.StatusCode < 400
 			break
 		}
 	}
@@ -613,6 +626,7 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 	api := func(pattern string, f http.HandlerFunc) { mux.HandleFunc(pattern, guard(f)) }
 
 	api("GET /api/state", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, e.Snapshot()) })
+	api("GET /api/metrics", e.serveMetrics)
 	api("GET /api/live", e.live)
 	api("POST /api/begin", func(w http.ResponseWriter, r *http.Request) {
 		if b, ok := read[struct{ Entry, Variant string }](w, r); ok {
