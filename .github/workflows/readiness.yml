@@ -23,6 +23,7 @@ jobs:
           for f in internal/saya/ui/*.js; do node --check --input-type=module < "$f"; done
           if test -f tools/check-workspace.mjs; then node --test tools/check-workspace.mjs; fi
           if test -f tools/saya_worker_test.py; then python3 -m unittest discover -s tools -p 'saya_worker_test.py'; fi
+      - run: go test -v -timeout 90s ./internal/saya -run 'TestBoardWorkflow|TestWorkspaceOwnerBoundaries'
       - run: go vet ./...
       - run: go test -timeout 12m ./...
       - run: node --test tools/chat-stream.test.mjs

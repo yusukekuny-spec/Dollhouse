@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Saya 0.10 local task client. Task text never becomes a command."""
+import argparse
+import asyncio
+import getpass
+import http.client
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from urllib.parse import urlsplit
+
+
+def endpoint(url):
+    u = urlsplit(url)
+    if (u.scheme != "http" or u.hostname not in ("127.0.0.1", "::1")
+            or u.username is not None or u.password is not None or not u.port
+            or u.path not in ("", "/", "/v1", "/v1/") or u.query or u.fragment):
+        raise ValueError("Use Saya's numeric loopback HTTP address with its port.")
+    return u.hostname, u.port
+
+
+class Worker:
+    def __init__(self, address, key):
+        self.host, self.port = endpoint(address)
+        self.key = key.strip()
+        if not self.key:
+            raise ValueError("A dedicated module key is required")
+
+    def call(self, action="list", task="", note=""):
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=20)
+        try:
+            data = json.dumps(dict(action=action, id=task, note=note))
+            conn.request("POST", "/saya/v1/tasks", data, {
+                "Authorization": "Bearer " + self.key,
+                "Content-Type": "application/json"})
+            res = conn.getresponse()
+            value = json.loads(res.read(33554432))
+            if res.status != 200:
+                raise ValueError(value.get("error", {}).get("message", "Request failed"))
+            return value["items"]
+        finally:
+            conn.close()
+
+
+def command(adapter, repo, source):
+    # Both paths are supplied by the operator. No task-specified paths or flags.
+    root = Path(repo).resolve(strict=True)
+    media = Path(source).resolve(strict=True)
+    if adapter == "misa" and media.is_file():
+        return [str((root/"misa.sh").resolve(strict=True)), "--make3d", str(media)]
+    if adapter == "sadi":
+        return [sys.executable, str((root/"sadi.py").resolve(strict=True)), str(media)]
+    raise ValueError("Choose a Misa image or a Sadi clip.")
+
+
+async def inspect_scene(repo, project):
+    sys.path.insert(0, str((Path(repo)/"server").resolve(strict=True)))
+    from fyia_mcp.editor_client import EditorClient
+    editor = EditorClient(Path(project).resolve(strict=True), needs=("tool.call",))
+    try:
+        result = await editor.call("tool.call", {"name": "scene_tree", "args": {}})
+        if not result.get("ok"):
+            raise ValueError("Fyia could not inspect the open scene")
+        print(json.dumps(result, indent=2))
+    finally:
+        await editor.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["list", "claim", "submit", "fail", "export", "run"])
+    parser.add_argument("id", nargs="?")
+    parser.add_argument("--url", default=os.getenv("SAYA_URL", "http://127.0.0.1:8411"))
+    parser.add_argument("--output")
+    parser.add_argument("--repo")
+    parser.add_argument("--input")
+    parser.add_argument("--adapter", choices=["fyia", "misa", "sadi"])
+    args = parser.parse_args()
+    endpoint(args.url)
+    key = os.environ.pop("SAYA_KEY", "") or getpass.getpass("Module key: ")
+    client = Worker(args.url, key)
+    if args.action == "list":
+        print(json.dumps(client.call(), indent=2))
+        return
+    if not args.id:
+        parser.error("Specify the task ID.")
+    if args.action in ("claim", "submit", "fail"):
+        note = "" if args.action == "claim" else input("Evidence or error to share with Saya: ")
+        print(json.dumps(client.call(args.action, args.id, note), indent=2))
+        return
+    task = next((t for t in client.call() if t["id"] == args.id), None)
+    if not task or task["state"] != "running":
+        parser.error("Claim the task first.")
+    if args.action == "export":
+        if not args.output:
+            parser.error("Choose a new JSON file with --output.")
+        fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(task, f, indent=2)
+        return
+    capabilities = {"misa": "character.create", "sadi": "cinematic.create", "fyia": "godot.inspect"}
+    if not args.repo or not args.input or args.adapter not in capabilities:
+        parser.error("Choose a trusted --repo, --adapter and --input.")
+    if task["module"] != args.adapter or capabilities[args.adapter] != task["capability"]:
+        parser.error("Adapter does not match the assigned module and capability.")
+    print(json.dumps(task, indent=2))
+    if input("Use this local tool? It may download dependencies and write assets. Type RUN: ") != "RUN":
+        return
+    if args.adapter == "fyia":
+        asyncio.run(inspect_scene(args.repo, args.input))
+    else:
+        subprocess.run(command(args.adapter, args.repo, args.input), check=True)
+    print("Inspect the output. Use submit or fail to report evidence separately.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError, ImportError, http.client.HTTPException) as error:
+        sys.exit(str(error))

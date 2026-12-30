@@ -23,6 +23,7 @@ type workItem struct {
  After []string `json:"after"`
  State string `json:"state"`
  Evidence string `json:"evidence"`
+ QA string `json:"qa"`
  Review string `json:"review"`
  Updated time.Time `json:"updated"`
 }
@@ -114,6 +115,7 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem,error) {
    for _,id:=range x.After {
     if !slices.ContainsFunc(jobs,func(j assignment)bool{return j.Project==p.ID && j.ID==id && j.State!="cancelled"}){return nil,errors.New("invalid prerequisite")}
    }
+   x.QA=""
    x.ID,x.Project,x.Revision,x.Updated=newID(),p.ID,p.Revision,now
    x.State,x.Evidence,x.Review="draft","",""
    jobs=append(jobs,assignment{workItem:x})
@@ -141,7 +143,16 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem,error) {
    if j.State!="running" || strings.TrimSpace(b.Note)==""{return nil,errors.New("claim first and include evidence")}
    j.Evidence,j.State=b.Note,"review"
    if b.Action=="fail"{j.State="failed"}
+  case "qa":
+   if j.State!="review" || j.Module=="reviewer" || j.QA!="" || len(jobs)>=4096 {return nil,errors.New("review unavailable")}
+   j.QA=newID()
+   review:=workItem{ID:j.QA,Project:p.ID,Revision:p.Revision,Module:"reviewer",Capability:"qa.review",State:"draft",Updated:now,
+    Task:"Evaluate this submission independently. Report unmet criteria and observations.\n"+j.Task+"\nSubmitted evidence:\n"+j.Evidence,Criteria:j.Criteria}
+   jobs=append(jobs,assignment{workItem:review})
+   return nil,e.writeBoard(jobs)
   case "accept","return":
+   if b.Action=="accept" && j.QA!="" && !slices.ContainsFunc(jobs,func(x assignment)bool{return x.ID==j.QA && x.State=="accepted"}){return nil,errors.New("finish the independent QA review first, or return the task for changes")}
+   if b.Action=="return"{j.QA=""}
    if j.State!="review" || strings.TrimSpace(b.Note)==""{return nil,errors.New("review the evidence and record your verification")}
    j.Review,j.State=b.Note,"accepted"
    if b.Action=="return"{j.State="changes"}

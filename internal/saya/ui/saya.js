@@ -88,7 +88,7 @@ function drawSide() {
   if (!real.length) h += '<div class="none">None set up yet</div>';
   if (examples.length) h += '<div class="group">Examples, not set up yet</div>' + examples.map((m) => one(m.id, mark(m), m.id === "manager" ? "Manager API" : m.name, m.role, '<span class="hide">, example, not set up</span>', m.color, "example")).join("");
   h += one("new", '<span class="mark">+</span>', "Add a module", "", "", "", "add");
-  put("side", h + `<div class="group">Support</div>${btn("report", "Report a problem")}`);
+  put("side", h + `${btn("workshop","Module Workshop")}<div class="group">Support</div>${btn("report", "Report a problem")}`);
 }
 // A module from the examples that nobody has set up or used yet.
 const setUp = (m) => Boolean(m.command || m.url || m.has_key || m.link.state || m.link.requests || active(m));

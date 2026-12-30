@@ -9,6 +9,18 @@ const Developer = (() => {
     ["caro","prop.create","Create a prop","Share the asset, dimensions and import checks."],
     ["sadi","cinematic.create","Create a cutscene from a clip","Share a Godot scene and playback results."]
   ];
+  function quality(rows,p,routes) {
+    const warnings=[];
+    if(!p.brief.scope?.trim())warnings.push("Define the first playable build.");
+    if(!rows.some(x=>x.state!=="cancelled"))warnings.push("Create at least one task.");
+    for(const t of rows.filter(x=>x.state!=="cancelled")) {
+      if(t.state!=="accepted")warnings.push(t.id+" still needs approval.");
+      if(!routes[t.module]?.offers?.includes(t.capability))warnings.push(t.module+" lacks "+t.capability+".");
+      if(t.revision!==p.revision)warnings.push(t.id+" references an earlier brief. Recheck its scope.");
+      if(t.state==="accepted" && (!t.review||!t.evidence))warnings.push(t.id+" lacks verification.");
+    }
+    return warnings.length ? "<ul>"+warnings.map(v=>"<li>"+esc(v)+"</li>").join("")+"</ul>" : "<p>Planning checks passed. Playtesting is still required.</p>";
+  }
   async function refresh() {
     const [board,registry]=await Promise.all([post({action:"list"}),send("registry",undefined,"GET")]);
     items=board.items||[];routes=registry;
@@ -20,19 +32,20 @@ const Developer = (() => {
       const canSend=routes[x.module]?.offers?.includes(x.capability)&&module(x.module)?.has_key;
       const action=(a,t)=>btn("taskAction",t,a+"/"+x.id);
       return `<details class="sheet pad"><summary>${esc(x.state)} · ${line(x)}</summary>
-        <p>${esc(x.module)} · ${esc(x.capability)} · revision ${x.revision}</p>
+        <p>${esc(x.module)} · ${esc(x.capability)} · ${esc(x.id)} · revision ${x.revision}</p>
         <pre>${esc(x.task)}</pre><b>Acceptance criteria</b><pre>${esc(x.criteria)}</pre>
         ${blocked.length?"<p>Waiting for "+blocked.map(id=>names[id]).join(", ")+"</p>":""}
         ${x.evidence?"<b>Module evidence</b><pre>"+esc(x.evidence)+"</pre>":""}
         ${x.review?"<b>Owner review</b><pre>"+esc(x.review)+"</pre>":""}
         ${x.state==="review"?`<textarea id="qa-${x.id}" placeholder="What did you verify? Record any gaps."></textarea>`:""}
         <div class="acts">${["draft","changes","failed"].includes(x.state) && !blocked.length ? canSend?action("dispatch","Approve and send"):"Configure a key and capability in Workshop first.":""}
-        ${x.state==="review"?action("accept","Accept")+action("return","Request changes"):""}
+        ${x.state==="review"?action("accept","Accept")+action("return","Request changes")+(x.qa?"QA task "+esc(x.qa):x.module!=="reviewer"?action("qa","Draft independent QA"):""):""}
         ${["cancelled","accepted"].includes(x.state)?"":action("cancel","Cancel task")}</div></details>`;
     };
     render("Developer · "+project.title,`<div class="acts">${btn("openProject","Back to project",project.id)}${btn("refreshTasks","Refresh")}</div>
       <p>Draft work first. Only approved tasks are shared. Caro and scene authoring use a manual handoff. A module must claim a task and submit evidence before you can accept it.</p>
       ${items.map(card).join("")||"<p>No tasks yet.</p>"}
+      <h3>QA checklist</h3>${quality(items,project,routes)}
       <h3>New task</h3>
       <div class="field"><label for="route">Target or template</label><select id="route">${choices.map(([id,c,name],n)=>`<option value="${n}">${esc(name)} · ${esc(c)}</option>`).join("")}</select></div>
       <textarea id="taskBody" maxlength="12000" placeholder="Describe the work and the context to share."></textarea>
