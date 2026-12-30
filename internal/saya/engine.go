@@ -104,6 +104,7 @@ type Engine struct {
 	warm         *warmNote               // the last predictive load try, however it went
 	jobs         map[string]*Job
 	tuning       *tuning
+	tunes        sync.WaitGroup // the tuning under way, with the loads after it; Close waits for it
 	events       []Event
 	strataBase   *strata.Engine
 	unfit        map[string][]Unfit // files that did not fit in memory, until Saya closes; see State.Unfit
@@ -214,6 +215,13 @@ func (e *Engine) Run() {
 func (e *Engine) Close() {
 	e.CancelTuning()
 	e.quit()
+	// Tuning goes on after it lets go of e.tuning: it saves its report and
+	// loads models again, which can start a program. Wait for it, so that no
+	// program is left running and no file is written after Close. Taking mu
+	// first lets a Tune that saw Saya open finish adding itself.
+	e.mu.Lock()
+	e.mu.Unlock()
+	e.tunes.Wait()
 	e.mu.Lock()
 	var stops []func()
 	for _, r := range e.running {

@@ -64,9 +64,12 @@ func (e *Engine) Tune(id string, auto bool) error {
 	ctx, cancel := context.WithCancel(e.ctx)
 	t := &tuning{model: id, name: m.Name, auto: auto, step: "Waiting for replies to finish", cancel: cancel, started: time.Now()}
 	e.mu.Lock()
-	if e.tuning != nil {
+	if e.tuning != nil || e.ctx.Err() != nil {
 		e.mu.Unlock()
 		cancel()
+		if e.ctx.Err() != nil {
+			return errors.New("Saya is closing")
+		}
 		return errors.New("Saya is already tuning")
 	}
 	// The goal, the key and the settings are decided now: what was measured
@@ -74,8 +77,12 @@ func (e *Engine) Tune(id string, auto bool) error {
 	// the end.
 	t.goal, t.key, t.settings = e.goalLocked(), e.tuneKeyLocked(m), e.state.Settings
 	e.tuning = t
+	e.tunes.Add(1)
 	e.mu.Unlock()
-	go e.tune(ctx, t, m)
+	go func() {
+		defer e.tunes.Done()
+		e.tune(ctx, t, m)
+	}()
 	return nil
 }
 
