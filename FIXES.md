@@ -115,3 +115,9 @@ Five reviewers checked the fixed code at the same time, each from one angle. The
 - **`OPENAI_` variables no longer pass to programs Saya starts** (env.go). Modules still get `OPENAI_BASE_URL` and `OPENAI_API_KEY` from `bring`.
 - **`/saya/v1/status` shows other modules' ids and states, but not their names or roles.** The caller's own entry is unchanged. Anything that read other modules' names there needs changing.
 - **Not changed:** the memory each waiting request keeps before its turn (finding not shown by a test).
+
+## Check 5: test validity (not applied)
+This check found tests missing, not code bugs, apart from the round 1 fix 5 problem fixed under check 2. Its suggested tests are kept in `docs/adversarial-tests/test-validity.md` and were not added to the packages, because nothing was run before this push. Running them is the first thing to do next.
+
+## Checks run on round 2
+`go build ./...` and `go vet` on the changed packages: clean. No tests were run, at your request. Some existing tests may need updating, for example any that read other modules' names from `/saya/v1/status`, or that expect a second window to keep working after a new one opens.

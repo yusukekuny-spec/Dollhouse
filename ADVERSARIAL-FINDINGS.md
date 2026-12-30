@@ -1,6 +1,6 @@
 # Findings from the five adversarial checks (not applied yet)
 
-Run on the fixed code (the 10 fixes in FIXES.md). Paused on Dec 30 at the user's request; nothing below has been changed in the code. The test files each lane wrote were in scratch copies (/tmp/adv1..5) and are summarized here.
+Run on the fixed code (the 10 fixes in FIXES.md). Most of these were then fixed, untested, in the round 2 commits; FIXES.md says which and lists what was left. The test files each lane wrote were in scratch copies (/tmp/adv1..5) and are summarized here.
 
 ## Concurrency
 1. HIGH: the private suite calls `pause` (breathe) while its own engine process runs, so the room is let go and a request can load a second model beside it (saya/eval.go suiteAsker.Ask, tune.go suiteRun call, breathe). Fix: don't pass pause into suiteRun; pause only between trials.
