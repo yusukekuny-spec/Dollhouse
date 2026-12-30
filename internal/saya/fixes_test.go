@@ -84,14 +84,14 @@ func TestLeaseReturnsACopy(t *testing.T) {
 	wg.Wait()
 }
 
-// A card name that holds no number, or a number past the cards seen, is no
-// card: it is not charged to card 0 or to the last card.
+// A card name that holds no number is no card. A number past the cards seen
+// goes to the last card, which is right beside built-in graphics.
 func TestUnknownCardNamesAreNoCard(t *testing.T) {
 	e := newEngine(t, rx7900xtx)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.devices = []llama.Device{{ID: "Vulkan0", Name: "Radeon", Total: 24000, Free: 20000}}
-	for name, want := range map[string]int{"Vulkan0": 0, "ROCm0": 0, "card0": 0, "CPU": -1, "Vulkan3": -1, "": -1} {
+	for name, want := range map[string]int{"Vulkan0": 0, "ROCm0": 0, "card0": 0, "CPU": -1, "Vulkan3": 0, "": -1} {
 		if got := e.placeLocked(name); got != want {
 			t.Errorf("placeLocked(%q) = %d, want %d", name, got, want)
 		}

@@ -590,15 +590,16 @@ func (e *Engine) placeLocked(device string) int {
 			return i
 		}
 	}
-	// A name that holds no number, or a number past the cards seen now, is no
-	// card at all: guessing card 0 or the last card would charge memory to a
-	// card that does not hold it.
+	// A name that holds no number, such as "CPU", is no card at all. A number
+	// past the cards seen now goes to the last card, as before: with built-in
+	// graphics beside a real card, llama.cpp calls the real card "Vulkan1"
+	// while the list for packs holds it alone, as card0.
 	digits := strings.TrimLeft(device, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
 	n, err := strconv.Atoi(digits)
-	if err != nil || n < 0 || n >= len(e.devices) {
+	if err != nil || n < 0 || len(e.devices) == 0 {
 		return -1
 	}
-	return n
+	return min(n, len(e.devices)-1)
 }
 
 // oursLocked is what loaded models take on a card.

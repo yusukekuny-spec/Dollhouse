@@ -70,20 +70,24 @@ func (e *Engine) planLeaseLocked(vram, ram int) *leasePlan {
 	}
 	// The budget above counts only Saya's own promises and models, not what
 	// other programs use. So the promise must also fit what the system has
-	// free now, plus what unloading every loaded model could give back.
+	// free now: short is what is missing from it, and the models unloaded
+	// must give back at least that much. When even unloading every loaded
+	// model would not cover it, there is no plan.
+	short := 0
 	if ram > 0 {
+		short = max(0, ram-int(e.computer.Memory.Available>>20))
 		reclaim := 0
 		for _, r := range models {
 			reclaim = addMemory(reclaim, r.host)
 		}
-		if ram > addMemory(int(e.computer.Memory.Available>>20), reclaim) {
+		if short > reclaim {
 			return nil
 		}
 	}
 	slices.SortFunc(models, victimOrder)
 	var best *leasePlan
 	if vram == 0 {
-		e.searchLeaseLocked(-1, 0, budget-ram, ram > 0, models, &best)
+		e.searchLeaseLocked(-1, 0, budget-ram, short, ram > 0, models, &best)
 		return best
 	}
 	for i, d := range e.devices {
@@ -96,15 +100,16 @@ func (e *Engine) planLeaseLocked(vram, ram int) *leasePlan {
 		if owed > d.Total-need {
 			continue
 		}
-		e.searchLeaseLocked(i, need+owed-max(0, min(d.Free, d.Total)), budget-ram, ram > 0, models, &best)
+		e.searchLeaseLocked(i, need+owed-max(0, min(d.Free, d.Total)), budget-ram, short, ram > 0, models, &best)
 	}
 	return best
 }
 
 // searchLeaseLocked tries the sets of models that could be unloaded until
 // the deficits are covered: gpu is the graphics memory still needed on the
-// card, host is how much system memory the models that are kept may use.
-func (e *Engine) searchLeaseLocked(card, gpu, host int, checkRAM bool, models []*running, best **leasePlan) {
+// card, host is how much system memory the models that are kept may use, and
+// short is system memory that the models unloaded must give back.
+func (e *Engine) searchLeaseLocked(card, gpu, host, short int, checkRAM bool, models []*running, best **leasePlan) {
 	type candidate struct {
 		r         *running
 		gpu, host int
@@ -129,14 +134,14 @@ func (e *Engine) searchLeaseLocked(card, gpu, host int, checkRAM bool, models []
 	// Bound time under the mutex. Taking useful victims first visits a feasible
 	// plan on the first path whenever one exists, even with many loaded models.
 	remaining := max(16384, len(choices)+1)
-	var visit func(int, int, int, leasePlan)
-	visit = func(i, need, left int, p leasePlan) {
+	var visit func(int, int, int, int, leasePlan)
+	visit = func(i, need, left, short int, p leasePlan) {
 		if remaining == 0 {
 			return
 		}
 		remaining--
 		if i == len(choices) {
-			if need > 0 {
+			if need > 0 || short > 0 {
 				return
 			}
 			p.extraGPU, p.extraRAM = -need, left
@@ -153,12 +158,12 @@ func (e *Engine) searchLeaseLocked(card, gpu, host int, checkRAM bool, models []
 			next.busy = addMemory(p.busy, c.r.busy)
 			next.reload += min(c.r.reload, time.Duration(math.MaxInt64)-p.reload)
 			if *best == nil || next.busy < (*best).busy || next.busy == (*best).busy && next.reload <= (*best).reload {
-				visit(i+1, need-min(c.gpu, math.MaxInt+min(0, need)), left, next)
+				visit(i+1, need-min(c.gpu, math.MaxInt+min(0, need)), left, short-min(c.host, math.MaxInt+min(0, short)), next)
 			}
 		}
 		if c.host <= left {
-			visit(i+1, need, left-c.host, p)
+			visit(i+1, need, left-c.host, short, p)
 		}
 	}
-	visit(0, gpu, host, leasePlan{card: card})
+	visit(0, gpu, host, short, leasePlan{card: card})
 }

@@ -158,11 +158,21 @@ func (e *Engine) warmFitsLocked(id string) string {
 	if server != nil {
 		return fmt.Sprintf("%s is a server program, and Saya only loads its own models ahead", m.Name)
 	}
-	need := int(m.Info.Weights()>>20) + warmSlack
-	free := 0
-	for _, k := range e.computer.Cards {
-		if k.Problem == "" && !k.Integrated {
-			free += int(k.Free >> 20)
+	// The same test launch makes, so that a load ahead never ends up
+	// unloading models to make its own room: the weights and a tenth more,
+	// the engine's own room, the spare on each card, and memory promised to
+	// modules.
+	need := int(m.Info.Weights()>>20)*11/10 + warmSlack
+	free := -cardSpare
+	if len(e.devices) > 0 {
+		for i, d := range e.devices {
+			free += d.Free - e.owedLocked(i)
+		}
+	} else {
+		for _, k := range e.computer.Cards {
+			if k.Problem == "" && !k.Integrated {
+				free += int(k.Free >> 20)
+			}
 		}
 	}
 	if need <= free {

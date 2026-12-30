@@ -88,3 +88,13 @@ Five reviewers checked the fixed code at the same time, each from one angle. The
 - **Unloads that hold the room are bounded to 30 seconds:** `restart` (setup.go), `startServer` (modules.go) and `launch` (engine.go). On a timeout they skip the model or say to try again.
 - **A late disconnect ends only the leases it found.** `Disconnect` and the gone path in `checkLinks` collect lease IDs under the lock (`leaseIDsLocked`, `endLeases`), so a Connect made meanwhile keeps its lease.
 - **Not changed:** the narrow window in Connect's error path (finding 5, not shown by a test).
+
+## Check 2: memory accounting (untested)
+- **Round 1's fix 5 is corrected.** `planLeaseLocked` now works out how much system memory is missing from what is free (`short`), and `searchLeaseLocked` only accepts plans whose unloaded models give back at least that much. Before, a promise could pass on what unloading *could* free, with nothing unloaded.
+- **Round 1's fix 6 is partly undone.** `placeLocked` again sends a number past the known cards to the last card, because with built-in graphics beside a real card, llama.cpp's "Vulkan1" is the only card on the list used for packs. A name with no number (such as "CPU") still counts as no card. `TestUnknownCardNamesAreNoCard` was changed to match.
+- **A load ahead uses launch's own memory test** (`warmFitsLocked` in predict.go): the weights plus a tenth, the spare on each card, and memory promised to modules. It can no longer pass and then unload other models.
+- **Not changed, because each needs a design decision:**
+  - Cards that share system memory (DGX Spark, a built-in-only computer) can have the same memory promised twice.
+  - A lease keeps its card's position in a list that can change.
+  - `launch` ignores system memory promised to modules once a card exists.
+  - Unused system-memory promises are not taken off what is free.
