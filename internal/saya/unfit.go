@@ -160,7 +160,7 @@ func (e *Engine) markUnfit(m library.Model, err error) {
 	if engine == "" {
 		return
 	}
-	e.addUnfit(engine, u, !errors.Is(err, llama.ErrNoMemory))
+	e.addUnfit(engine, u, !errors.Is(err, llama.ErrNoMemory) && !errors.Is(err, errNonsense))
 }
 
 func (e *Engine) addUnfit(engine string, u Unfit, lasting bool) {

@@ -146,6 +146,12 @@ func openEngine(home Home, source machine.Source, readOnly bool) (*Engine, error
 	if err != nil {
 		return nil, err
 	}
+	// Older versions persisted a single missed recall prompt as a hardware failure.
+	for k, list := range st.Unfit {
+		st.Unfit[k] = slices.DeleteFunc(list, func(u Unfit) bool {
+			return u.Reason == "it answers with nonsense on this card"
+		})
+	}
 	e := &Engine{Home: home, readOnly: readOnly, Runtime: llama.Runtime{Dir: home.Engines()}, source: source, state: st, room: make(chan struct{}, 1),
 		running: map[string]*running{}, unfit: map[string][]Unfit{}, bases: map[int]int{}, links: map[string]*link{}, jobs: map[string]*Job{},
 		prefixes:   map[string]*prefixTrack{},
@@ -1028,7 +1034,7 @@ func (e *Engine) standIn(m library.Model, failed []string) (library.Model, bool)
 	return library.Model{}, false
 }
 
-var errNonsense = errors.New("it answers with nonsense on this card")
+var errNonsense = errors.New("startup recall check failed twice")
 
 // loadKind sorts a failed load. "file": another file of the model may work,
 // because this one gave wrong answers or did not fit. "engine": the engine
@@ -1065,32 +1071,49 @@ func (e *Engine) sane(m library.Model, p *llama.Process) error {
 	if proven {
 		return nil
 	}
-	ask := func(prompt string, limit time.Duration) (llama.Reply, error) {
+	ask := func(prompt string, tokens int, limit time.Duration) (llama.Reply, error) {
 		ctx, cancel := context.WithTimeout(e.ctx, limit)
 		defer cancel()
-		return p.Ask(ctx, prompt, 400, false)
+		return p.Ask(ctx, prompt, tokens, false)
 	}
 	for _, words := range []int{230, 600} {
-		prompt := "Remember this: the harbour code is 7491.\n\n" + passage(int64(words), words) + "\n\nWhat is the harbour code? Reply with only the number."
-		a, err := ask(prompt, answerLimit)
-		if errors.Is(err, context.DeadlineExceeded) && e.ctx.Err() == nil {
-			a, err = ask(prompt, answerLonger)
-		}
-		if errors.Is(err, context.DeadlineExceeded) && e.ctx.Err() == nil {
-			return errTooSlow
-		}
-		if err != nil {
-			if e.ctx.Err() != nil || errors.Is(err, context.Canceled) || !lostEngine(err) {
-				return err
+		for attempt, code := range []string{"7491", "3862"} {
+			// Use a fresh passage of the same length so the second attempt
+			// exercises the same context range without replaying a greedy miss.
+			prompt := "Remember this: the harbour code is " + code + ".\n\n" +
+				passage(int64(words+attempt), words) + "\n\nWhat is the harbour code? Reply with only the number."
+			tokens := 400
+			if attempt > 0 {
+				tokens = 1024
 			}
-			// The engine runs on this computer, so a broken connection to it
-			// is the engine stopping, not the internet: said as a network
-			// problem, the user would be told to check their connection.
-			return fault.Newf(fault.Engine, "it stopped while answering the test questions: %w", err)
-		}
-		e.noteWrote(a.Wrote) // the question was answered; its tokens are part of the run
-		if !says(a.Text, "7491") {
-			return errNonsense
+			a, err := ask(prompt, tokens, answerLimit)
+			if errors.Is(err, context.DeadlineExceeded) && e.ctx.Err() == nil {
+				a, err = ask(prompt, tokens, answerLonger)
+			}
+			if errors.Is(err, context.DeadlineExceeded) && e.ctx.Err() == nil {
+				return errTooSlow
+			}
+			if err != nil {
+				if e.ctx.Err() != nil || errors.Is(err, context.Canceled) || !lostEngine(err) {
+					return err
+				}
+				// The engine runs on this computer, so a broken connection to it
+				// is the engine stopping, not the internet: said as a network
+				// problem, the user would be told to check their connection.
+				return fault.Newf(fault.Engine, "it stopped while answering the test questions: %w", err)
+			}
+			e.noteWrote(a.Wrote) // the question was answered; its tokens are part of the run
+			if says(a.Text, code) {
+				break
+			}
+			reason := "the final answer did not contain the requested code"
+			if strings.TrimSpace(a.Text) == "" {
+				reason = "the engine returned no final answer"
+			}
+			if attempt > 0 {
+				return fmt.Errorf("%w (%d-word passage): %s. Choose Try again to repeat the check", errNonsense, words, reason)
+			}
+			e.note("note", "%s: %s on the %d-word check. Retrying with a new passage.", m.Name, reason, words)
 		}
 	}
 	return e.change(func(s *State) error { s.Proven[key] = true; return nil })

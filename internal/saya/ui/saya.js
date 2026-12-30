@@ -321,7 +321,7 @@ function missing() {
 function unfit() {
   const list = S.unfit || [];
   if (!list.length) return "";
-  return `<section class="sheet pad"><h3>Did not work on this computer</h3><p class="soft small">Saya uses something else instead. Try again after a driver or engine update.</p>${list.map((u) => `<div class="row"><div class="grow"><b>${esc(u.name)}</b>${u.engine ? ` <span class="soft small">on ${esc(engineLabel[u.engine] || u.engine)}</span>` : ""}<p class="small soft">${esc(u.reason)}${u.lasting ? "" : " Saya forgets this when it closes."}</p></div>${btn("unfitclear", "Try again", u.model)}</div>`).join("")}</section>`;
+  return `<section class="sheet pad"><h3>Startup checks</h3><p class="soft small">Choose Try again to clear a saved failure, then start the model again.</p>${list.map((u) => `<div class="row"><div class="grow"><b>${esc(u.name)}</b>${u.engine ? ` <span class="soft small">on ${esc(engineLabel[u.engine] || u.engine)}</span>` : ""}<p class="small soft">${esc(u.reason)}${u.lasting ? "" : " Saya forgets this when it closes."}</p></div>${btn("unfitclear", "Try again", u.model)}</div>`).join("")}</section>`;
 }
 function tuning() {
   const t = S.tuning;
