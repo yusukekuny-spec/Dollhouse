@@ -26,9 +26,18 @@ Quit any running copy of Saya before installing. Choose one format. Both use the
 
 ### CachyOS
 
-**Upgrading from a Chromium shortcut?** Choose **Quit Saya**, then unpin the old shortcut. After installation, launch `/usr/bin/saya` and pin the new window. If two menu entries appear, open the packaged one with `gtk-launch io.github.yusukekuny_spec.Saya`.
+[**Download Saya for CachyOS**](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.6-rc.1/saya-cachyos-0.4.6-1-x86_64.pkg.tar.zst) · Recommended
 
-**Recommended on CachyOS.** Paste this block into Bash to download the package, verify its checksum, install desktop dependencies and open Saya. Next time, launch **Saya** from the applications menu.
+Save it to Downloads, then run this command and open **Saya** from the applications menu.
+
+```bash
+sudo pacman -U ~/Downloads/saya-cachyos-0.4.6-1-x86_64.pkg.tar.zst
+```
+
+<details>
+<summary>Install directly from Bash with SHA-256 verification</summary>
+
+Paste this block into Bash to download the package, verify its checksum, install desktop dependencies and open Saya. Next time, launch **Saya** from the applications menu.
 
 ```bash
 (
@@ -43,15 +52,29 @@ Quit any running copy of Saya before installing. Choose one format. Both use the
 ) && /usr/bin/saya
 ```
 
-Prefer to [download the package yourself](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.6-rc.1/saya-cachyos-0.4.6-1-x86_64.pkg.tar.zst)? From your download folder run `sudo pacman -U ./saya-cachyos-0.4.6-1-x86_64.pkg.tar.zst`.
+</details>
+
+<details>
+<summary>Older shortcuts, automatic startup and removal</summary>
+
+**Upgrading from a Chromium shortcut?** Choose **Quit Saya**, then unpin the old shortcut. After installation, launch `/usr/bin/saya` and pin the new window. If two menu entries appear, open the packaged one with `gtk-launch io.github.yusukekuny_spec.Saya`.
 
 To run at login, quit Saya and run `systemctl --user enable --now saya.service`. To remove the package, stop and disable the service if enabled, then run `sudo pacman -R saya-cachyos`.
 
+</details>
+
 ### AppImage
 
-Saya uses GTK 4 and an embedded WebKitGTK view. It never launches Chromium. The AppImage requires system Python 3, PyGObject, GTK 4 and WebKitGTK 6.0. On CachyOS install them with `sudo pacman -S --needed python-gobject gtk4 webkitgtk-6.0`. The native package handles these dependencies automatically.
-
 [Download the AppImage](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.6-rc.1/Saya-0.4.6-x86_64.AppImage)
+
+In your file manager, open **Properties → Permissions**, allow execution, then double-click Saya.
+
+Requires Python 3, PyGObject, GTK 4 and WebKitGTK 6.0.
+
+<details>
+<summary>Verify and run from a terminal, or troubleshoot startup</summary>
+
+From the download folder, run the following in Bash.
 
 ```bash
 echo "05f532db5e65bc1bf34417d6467ade03bf9ff45d997933b83da6602724300865  Saya-0.4.6-x86_64.AppImage" | sha256sum -c - &&
@@ -60,6 +83,12 @@ chmod +x Saya-0.4.6-x86_64.AppImage &&
 ```
 
 If FUSE is unavailable, run `./Saya-0.4.6-x86_64.AppImage --appimage-extract-and-run`.
+
+
+
+On CachyOS install them with `sudo pacman -S --needed python-gobject gtk4 webkitgtk-6.0`. The native package handles these dependencies automatically.
+
+</details>
 
 ### Your first chat
 
