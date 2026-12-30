@@ -77,3 +77,14 @@ The results are filled in at the end of this file.
 - `go test ./internal/saya/` (no race checker): all pass, 250 seconds.
 - `go test -race -skip TestTuning ./internal/saya/`: all pass, 308 seconds. The tuning tests were skipped only to stay under the race checker's time limit; they pass without it.
 - `scripts/package.sh` was not run, and nothing was tried on a real graphics card.
+
+# Round 2: five adversarial checks
+
+Five reviewers checked the fixed code at the same time, each from one angle. Their findings are in ADVERSARIAL-FINDINGS.md. **None of the round 2 fixes below has been tested.** At your request they were pushed before any test run; each was only built (`go build ./...` and `go vet`). The failing tests each reviewer wrote are kept, not compiled, in `docs/adversarial-tests/` (rename `.go.txt` to `_test.go` in the right package to run them).
+
+## Check 1: concurrency (untested)
+- **Tuning's questions no longer give the room away with their engine running.** `search` in tune.go now calls `pause` before each suite, and `suiteRun` gets no pause.
+- **Automatic tuning doesn't start while someone waits for the room or a load ahead runs.** The `housekeeping` condition now also needs `e.wants == 0 && !e.warming`.
+- **Unloads that hold the room are bounded to 30 seconds:** `restart` (setup.go), `startServer` (modules.go) and `launch` (engine.go). On a timeout they skip the model or say to try again.
+- **A late disconnect ends only the leases it found.** `Disconnect` and the gone path in `checkLinks` collect lease IDs under the lock (`leaseIDsLocked`, `endLeases`), so a Connect made meanwhile keeps its lease.
+- **Not changed:** the narrow window in Connect's error path (finding 5, not shown by a test).

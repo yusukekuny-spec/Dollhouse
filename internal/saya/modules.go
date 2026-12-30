@@ -385,8 +385,11 @@ func answers(ctx context.Context, address string) bool {
 // Disconnect stops the program Saya started and takes the memory back, also
 // while it is still connecting.
 func (e *Engine) Disconnect(id string) {
-	defer e.endLeasesOf(id)
 	e.mu.Lock()
+	// The leases to end are the ones held now: a Connect made while the
+	// program below is being stopped gets new ones, which must stay.
+	held := e.leaseIDsLocked(id)
+	defer e.endLeases(id, held)
 	l := e.links[id]
 	if l == nil || l.State == "" {
 		e.mu.Unlock()
@@ -409,13 +412,24 @@ func (e *Engine) Disconnect(id string) {
 // endLeasesOf gives back all memory a module holds.
 func (e *Engine) endLeasesOf(id string) {
 	e.mu.Lock()
+	ids := e.leaseIDsLocked(id)
+	e.mu.Unlock()
+	e.endLeases(id, ids)
+}
+
+// leaseIDsLocked lists the leases a module holds now.
+func (e *Engine) leaseIDsLocked(id string) []string {
 	var ids []string
 	for _, x := range e.leases {
 		if x.Module == id {
 			ids = append(ids, x.ID)
 		}
 	}
-	e.mu.Unlock()
+	return ids
+}
+
+// endLeases gives back the leases named, and no others.
+func (e *Engine) endLeases(id string, ids []string) {
 	for _, x := range ids {
 		e.EndLease(x, id)
 	}
@@ -577,14 +591,16 @@ func (e *Engine) checkLinks() {
 		e.mu.Lock()
 		i.l.missed++
 		gone := i.address == "" || (i.l.missed >= 3 && i.l.Active == 0)
+		var held []string
 		if gone {
 			i.l.State, i.l.Problem = "problem", "It stopped answering."
 			e.noteLocked("problem", "%s stopped answering.", e.whoLocked(i.id))
+			held = e.leaseIDsLocked(i.id) // as in Disconnect: only what it holds now
 		}
 		e.mu.Unlock()
 		if gone {
 			e.drop(i.l)
-			e.endLeasesOf(i.id)
+			e.endLeases(i.id, held)
 		}
 	}
 }
@@ -678,8 +694,12 @@ func (e *Engine) startServer(r *running) error {
 		if other == nil {
 			return errors.New("there is not enough free memory for it")
 		}
-		if err := e.evict(e.ctx, other, "to make room for "+r.name); err != nil {
-			return err
+		// Bounded, because the room is held while a busy model finishes.
+		ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+		err := e.evict(ctx, other, "to make room for "+r.name)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("%s is still answering, so there is no room yet; try again in a moment", other.name)
 		}
 		if s.VRAM > 0 {
 			if err := e.refreshDevices(e.ctx); err != nil {

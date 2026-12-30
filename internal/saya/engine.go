@@ -1098,8 +1098,16 @@ func (e *Engine) launch(ctx context.Context, m library.Model, recipe llama.Recip
 			break
 		}
 		e.mu.Unlock()
-		if err := e.evict(ctx, other, "to make room for "+m.Name); err != nil {
-			return nil, err
+		// Bounded: the room is held, and a request that slipped in after
+		// the idle check could keep this model busy for a long time.
+		wait, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := e.evict(wait, other, "to make room for "+m.Name)
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, fmt.Errorf("%s is still answering, so there is no room for %s yet; try again in a moment", other.name, m.Name)
 		}
 	}
 	return e.run(ctx, m, recipe, filepath.Join(e.Home.Logs(), m.ID+".log"))
@@ -1734,7 +1742,7 @@ func (e *Engine) housekeeping() {
 	tune := ""
 	stop := e.tuning != nil && e.tuning.auto && stalled
 	quiet := autoTuneQuiet[min(e.tuneMisses, len(autoTuneQuiet)-1)]
-	if s.AutoTune && !stalled && !st.Excessive && e.tuning == nil && len(e.leases) == 0 && now.Sub(e.last) > quiet && now.Sub(e.asked) > moduleQuiet && len(e.jobs) == 0 {
+	if s.AutoTune && !stalled && !st.Excessive && e.tuning == nil && e.wants == 0 && !e.warming && len(e.leases) == 0 && now.Sub(e.last) > quiet && now.Sub(e.asked) > moduleQuiet && len(e.jobs) == 0 {
 		for _, r := range e.running {
 			if r.server != nil || r.state != "ready" || r.busy > 0 || r.squeezed {
 				continue

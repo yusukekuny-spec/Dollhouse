@@ -412,7 +412,13 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause f
 	// The private suite says what the starting settings answer, so that a
 	// change making the answers worse can be refused later. See eval.go.
 	say("Asking the private questions", 0)
-	baseEval, baseEvalErr := e.suiteRun(ctx, m, best, pause)
+	// The suite is not handed pause: pausing gives the room back, and the
+	// suite's own engine process would keep its memory unseen meanwhile.
+	// Requests get their turn before it starts instead.
+	if err := pause(); err != nil {
+		return rec, err
+	}
+	baseEval, baseEvalErr := e.suiteRun(ctx, m, best, nil)
 	rec.Quality = qualityLine(baseEval, baseEvalErr, "the starting settings")
 	bestLabel := ""
 
@@ -530,7 +536,7 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause f
 		keptHeadsUp := "" // what the suite could not ask, when the change was kept anyway
 		if keep {
 			say("Asking the private questions of the best change", planned+1)
-			winEval, winErr := e.suiteRun(ctx, m, best, pause)
+			winEval, winErr := e.suiteRun(ctx, m, best, nil) // pause ran before the confirming rounds; see the start's suite
 			rec.Quality += "; " + qualityLine(winEval, winErr, "the best change")
 			refuse, note := qualityGate(baseEval, baseEvalErr, winEval, winErr)
 			if refuse {
