@@ -548,6 +548,17 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause f
 			gain = seconds(goal, rec.Before)/seconds(goal, median(goal, after)) - 1
 		}
 		keep := confirmedGain(whole, gain, spread)
+		// Three unusually similar samples can understate noise. Require the
+		// slowest candidate to beat the fastest baseline by the same margin.
+		if keep {
+			for _, x := range before {
+				for _, y := range after {
+					if seconds(goal, x) < worthwhile*seconds(goal, y) {
+						keep = false
+					}
+				}
+			}
+		}
 		// A change that is faster but answers worse is refused: the private
 		// suite asks the best change the questions it asked the start.
 		qualityNote := ""

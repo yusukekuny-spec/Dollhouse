@@ -7,6 +7,17 @@ on:
 permissions:
   contents: read
 jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          npm install --ignore-scripts --prefix "$RUNNER_TEMP/ui" playwright@1.56.1
+          "$RUNNER_TEMP/ui/node_modules/.bin/playwright" install --with-deps webkit
+          NODE_PATH="$RUNNER_TEMP/ui/node_modules" node tools/check-workspace-ui.cjs
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 18

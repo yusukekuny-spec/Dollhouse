@@ -71,7 +71,7 @@ Acceptance|What proves the prototype is enjoyable?|Which failures block a releas
         const remaining=[...rows.slice(j+1),...rows.slice(0,j+1)];
         const dest=nav==="Next unanswered" ? remaining.find(y=>!a[y.id] || a[y.id]==="Ask later") : rows[j+(nav==="Back"?-1:1)];
         changed();paint(dest?.id||x.id);
-        if(!dest && nav!=="Back") $("answer").placeholder="End of this interview. Save the project.";
+        if(!dest && nav!=="Back") host.insertAdjacentHTML("beforeend","<p>End of this interview. Save the project to keep your answers.</p>");
       };
     }
     paint(i.cursor);

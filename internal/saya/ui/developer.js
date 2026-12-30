@@ -67,12 +67,15 @@ const Developer = (() => {
     refreshTasks:refresh,
     insertBrief(){ $("taskBody").value+="\n\n"+prompt; $("taskBody").dispatchEvent(new Event("input",{bubbles:true})); },
     async planSteps(){
-      const pending=(project.steps||[]).filter(x=>!x.done);
+      const pending=(project.steps||[]).filter(x=>!x.done && x.owner!=="Me");
       if(!pending.length) throw Error("Add an unfinished milestone first.");
       if(!confirm("Create a sequential draft for each unfinished milestone? Unassigned tasks use the selected target."))return;
       const options=[...profiles,...Object.entries(routes).flatMap(([id,v])=>(v.offers||[]).map(c=>[id,c,id,"Provide output and verification."]))];
       const items=pending.map(x=>{
-        const [module,capability,,criteria]=options.find(o=>o[0]===x.owner)||options[Number($("route").value)];
+        const chosen=options[Number($("route").value)];
+        const target=!x.owner || x.owner===chosen[0]?chosen:options.find(o=>o[0]===x.owner);
+        if(!target)throw Error("Register a capability for "+x.owner+" first.");
+        const [module,capability,,criteria]=target;
         return {module,capability,task:x.task,criteria};
       });
       await post({action:"plan",chain:true,items});await refresh();
@@ -81,6 +84,7 @@ const Developer = (() => {
       const [action,id]=value.split("/");
       const x=items.find(y=>y.id===id);
       if(action==="dispatch"&&!confirm("Send the displayed task, acceptance criteria, dependency IDs and any previous evidence or review to "+x.module+"?"))return;
+      if(action==="accept"&&!confirm("Accept the submitted evidence and unlock dependent work?"))return;
       if(action==="cancel"&&!confirm("Cancel delivery? This cannot stop external work already started."))return;
       await post({action,id,note:$("qa-"+id)?.value||""});await refresh();
     }
