@@ -188,7 +188,10 @@ func (r Runtime) Install(ctx context.Context, b Build, from string, progress fun
 	tree := filepath.Join(work, "tree")
 	var before uint64
 	for i, p := range b.Pieces {
-		file := filepath.Join(work, "piece")
+		// Each piece is downloaded beside the build's folder, not into work:
+		// work is removed whenever Install fails, and with it the .part file
+		// that the next try would carry on from.
+		file := filepath.Join(filepath.Dir(dest), ".download-"+b.ID+"-"+p.file())
 		if from != "" {
 			err = adapter.CopyVerified(filepath.Join(from, p.file()), file, p.SHA256)
 		} else {

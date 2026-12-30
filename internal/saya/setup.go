@@ -289,6 +289,8 @@ func (e *Engine) Get(entryID, variant string) (string, error) {
 		total += f.Size
 		if st, err := os.Stat(filepath.Join(folder, f.Path)); err == nil && uint64(st.Size()) == f.Size {
 			have += f.Size
+		} else if st, err := os.Stat(filepath.Join(folder, f.Path) + ".part"); err == nil && st.Size() > 0 {
+			have += min(uint64(st.Size()), f.Size) // what an earlier try left carries on
 		}
 	}
 	e.mu.Lock()

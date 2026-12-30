@@ -214,6 +214,11 @@ func (e *Engine) runStrata(ctx context.Context, recipe llama.Recipe, log string)
 		case <-time.After(time.Second):
 			if !st.Running {
 				err = fault.Newf(fault.Engine, "Strata stopped while loading the model")
+			} else {
+				// Its server answered: once the launch command has ended,
+				// the server writes nothing, so its answers are what show
+				// that it is not stuck.
+				timer.Reset(limit)
 			}
 		}
 	}

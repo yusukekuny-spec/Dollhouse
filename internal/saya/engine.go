@@ -727,16 +727,21 @@ func (e *Engine) evict(ctx context.Context, r *running, why string) error {
 // Load makes a model ready and returns when it is.
 func (e *Engine) Load(id string) error {
 	r, err := e.hold(e.ctx, id)
-	if err == nil {
-		e.release(r)
-		err = e.change(func(s *State) error {
-			if r.server == nil {
-				s.Last = id
-			}
-			return nil
-		})
+	if err != nil {
+		return err
 	}
-	return err
+	e.release(r)
+	// The model is loaded either way: a state file that cannot be written
+	// only means it is not loaded again by itself after a restart.
+	if serr := e.change(func(s *State) error {
+		if r.server == nil {
+			s.Last = id
+		}
+		return nil
+	}); serr != nil {
+		e.problem(fmt.Sprintf("%s is loaded, but Saya could not remember it for the next start: %v.", r.name, serr), serr)
+	}
+	return nil
 }
 
 // Unload frees a model's memory.
@@ -1023,7 +1028,13 @@ func (e *Engine) sane(m library.Model, p *llama.Process) error {
 			return errTooSlow
 		}
 		if err != nil {
-			return err
+			if e.ctx.Err() != nil || errors.Is(err, context.Canceled) {
+				return err
+			}
+			// The engine runs on this computer, so a broken connection to it
+			// is the engine stopping, not the internet: said as a network
+			// problem, the user would be told to check their connection.
+			return fault.Newf(fault.Engine, "it stopped while answering the test questions: %w", err)
 		}
 		e.noteWrote(a.Wrote) // the question was answered; its tokens are part of the run
 		if !says(a.Text, "7491") {

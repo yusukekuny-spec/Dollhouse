@@ -98,3 +98,11 @@ Five reviewers checked the fixed code at the same time, each from one angle. The
   - A lease keeps its card's position in a list that can change.
   - `launch` ignores system memory promised to modules once a card exists.
   - Unused system-memory promises are not taken off what is free.
+
+## Check 3: failure paths (untested)
+- **A failed llama.cpp download carries on next time.** `Install` (internal/llama/install.go) now downloads each piece beside the build's folder (`.download-BUILD-FILE`), not into the temporary folder that is removed when Install fails. So the `.part` file is still there for the next try, as the messages promise.
+- **The space check counts what earlier tries already downloaded.** `Get` (saya/setup.go) adds each file's `.part` bytes, up to its size, so after freeing enough space for the rest, Try again works.
+- **An engine that stops during the test questions is reported as the engine, not the internet.** `sane` wraps a broken connection as `fault.Engine`, so the right message shows and the pack is marked as failing here.
+- **A load that worked is reported as working** even when the state file can't be written. `Load` adds a note instead of returning that error.
+- **Strata isn't stopped as stuck while its server answers.** `runStrata` resets its timer whenever the status check answers.
+- **Not changed:** Setup failing every second time when the first llama.cpp build can't run but Vulkan can (finding 4). The fix touches how builds are set aside and restored, and it needs its test run first.
