@@ -36,7 +36,7 @@
     p.interview.skip ||= [];
     p.interview.depth ||= "Quick";
     show(p.id ? "Manager · Game project" : "Develop a game", `
-      <div class="acts">${btn("projects","All projects")}${btn("saveProject","Save project","","go")}${p.id ? btn("archiveProject",p.archived?"Restore":"Archive"):""}</div>
+      <div class="acts">${btn("projects","All projects")}${p.id?btn("developer","Developer"):""}${btn("saveProject","Save project","","go")}${p.id ? btn("archiveProject",p.archived?"Restore":"Archive"):""}</div>
       <div class="field"><label for="projectTitle">Working title</label><input id="projectTitle" maxlength="75" value="${esc(p.title)}"></div>
       <section class="sheet pad" id="piya"></section>
       <p>Save with just a title. Return to fill in the rest at any time.</p>
@@ -89,6 +89,10 @@
   }
   Object.assign(acts, {
     dismissPanel() { if (leave()) section().close(); },
+    async developer() {
+      if(dirty) throw Error("Save your project before opening Developer.");
+      await Developer(project,show,brief());
+    },
     async projects() {
       if (!leave()) return;
       const {items,skipped} = await send("projects",undefined,"GET");

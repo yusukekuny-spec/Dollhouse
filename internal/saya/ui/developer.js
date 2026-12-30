@@ -1,0 +1,75 @@
+const Developer = (() => {
+  let project, items, routes, render, prompt;
+  const post = args=>send("tasks",{project:project.id,revision:project.revision,...args});
+  const line = x=>esc(x.task.slice(0,85));
+  const profiles = [
+    ["fyia","godot.scene","Build a playable Godot scene","Share the scene path and a playtest result."],
+    ["misa","character.create","Create a character","Share a character mesh and deformation checks."],
+    ["caro","prop.create","Create a prop","Share the asset, dimensions and import checks."],
+    ["sadi","cinematic.plan","Plan a cutscene","Share a shot list, timing and review notes."]
+  ];
+  async function refresh() {
+    const [board,registry]=await Promise.all([post({action:"list"}),send("registry",undefined,"GET")]);
+    items=board.items||[];routes=registry;
+    const available = Object.entries(routes).flatMap(([id,v])=>(v.offers||[]).map(c=>[id,c,id+" · "+c,"Describe how to verify the output."]));
+    const choices=[...profiles,...available];
+    const names=Object.fromEntries(items.map(x=>[x.id,line(x)]));
+    const card=x=>{
+      const blocked=(x.after||[]).filter(id=>!items.some(j=>j.id===id&&j.state==="accepted"));
+      const canSend=routes[x.module]?.offers?.includes(x.capability)&&module(x.module)?.has_key;
+      const action=(a,t)=>btn("taskAction",t,a+"/"+x.id);
+      return `<details class="sheet pad"><summary>${esc(x.state)} · ${line(x)}</summary>
+        <p>${esc(x.module)} · ${esc(x.capability)} · revision ${x.revision}</p>
+        <pre>${esc(x.task)}</pre><b>Acceptance criteria</b><pre>${esc(x.criteria)}</pre>
+        ${blocked.length?"<p>Waiting for "+blocked.map(id=>names[id]).join(", ")+"</p>":""}
+        ${x.evidence?"<b>Module evidence</b><pre>"+esc(x.evidence)+"</pre>":""}
+        ${x.review?"<b>Owner review</b><pre>"+esc(x.review)+"</pre>":""}
+        ${x.state==="review"?`<textarea id="qa-${x.id}" placeholder="What did you verify? Record any gaps."></textarea>`:""}
+        <div class="acts">${["draft","changes","failed"].includes(x.state) && !blocked.length ? canSend?action("dispatch","Approve and send"):"Configure a key and capability in Workshop first.":""}
+        ${x.state==="review"?action("accept","Accept")+action("return","Request changes"):""}
+        ${["cancelled","accepted"].includes(x.state)?"":action("cancel","Cancel task")}</div></details>`;
+    };
+    render("Developer · "+project.title,`<div class="acts">${btn("openProject","Back to project",project.id)}${btn("refreshTasks","Refresh")}</div>
+      <p>Draft work first. Only approved tasks are shared. A module must claim a task and submit evidence before you can accept it.</p>
+      ${items.map(card).join("")||"<p>No tasks yet.</p>"}
+      <h3>New task</h3>
+      <div class="field"><label for="route">Target or template</label><select id="route">${choices.map(([id,c,name],n)=>`<option value="${n}">${esc(name)} · ${esc(c)}</option>`).join("")}</select></div>
+      <textarea id="taskBody" maxlength="12000" placeholder="Describe the work and the context to share."></textarea>
+      <div class="acts">${btn("insertBrief","Append project brief")}</div>
+      <label for="criteria">What counts as done?</label><textarea maxlength="1500" id="criteria"></textarea>
+      <h3>Prerequisites</h3>${items.filter(x=>x.state!=="cancelled").map(x=>`<p><label><input type="checkbox" name="after" value="${x.id}"> ${line(x)}</label></p>`).join("")}
+      <div class="acts">${btn("draftTask","Save draft","","go")}${btn("planSteps","Draft from milestones")}</div>`);
+    const select=()=>choices[Number($("route").value)];
+    $("route").onchange=()=>{$("criteria").value=select()[3];};
+    $("route").onchange();
+    acts.draftTask=async()=>{
+      const [module,capability]=select();
+      const after=[...document.querySelectorAll("#workspace input[name=after]:checked")].map(x=>x.value);
+      await post({action:"plan",items:[{module,capability,task:$("taskBody").value,criteria:$("criteria").value,after}]});
+      await refresh();
+    };
+  }
+  Object.assign(acts,{
+    refreshTasks:refresh,
+    insertBrief(){ $("taskBody").value+="\n\n"+prompt; $("taskBody").dispatchEvent(new Event("input",{bubbles:true})); },
+    async planSteps(){
+      const pending=(project.steps||[]).filter(x=>!x.done);
+      if(!pending.length) throw Error("Add an unfinished milestone first.");
+      if(!confirm("Create a sequential draft for each unfinished milestone? Unassigned tasks use the selected target."))return;
+      const options=[...profiles,...Object.entries(routes).flatMap(([id,v])=>(v.offers||[]).map(c=>[id,c,id,"Provide output and verification."]))];
+      const items=pending.map(x=>{
+        const [module,capability,,criteria]=options.find(o=>o[0]===x.owner)||options[Number($("route").value)];
+        return {module,capability,task:x.task,criteria};
+      });
+      await post({action:"plan",chain:true,items});await refresh();
+    },
+    async taskAction(value){
+      const [action,id]=value.split("/");
+      const x=items.find(y=>y.id===id);
+      if(action==="dispatch"&&!confirm("Send the displayed task, acceptance criteria, dependency IDs and any previous evidence or review to "+x.module+"?"))return;
+      if(action==="cancel"&&!confirm("Cancel delivery? This cannot stop external work already started."))return;
+      await post({action,id,note:$("qa-"+id)?.value||""});await refresh();
+    }
+  });
+  return async(p,show,brief)=>{project=p;render=show;prompt=brief;await refresh();};
+})();

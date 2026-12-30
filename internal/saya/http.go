@@ -165,7 +165,7 @@ type tuningView struct {
 }
 
 // Version of Saya.
-const Version = "0.7.0"
+const Version = "0.8.0"
 
 var catalog = library.Catalog()
 
@@ -402,6 +402,7 @@ func (e *Engine) forModules(network bool) http.Handler {
 	for _, route := range []string{"GET /saya/v1/capabilities", "POST /saya/v1/messages", "GET /saya/v1/messages", "DELETE /saya/v1/messages/{id}"} {
 		mux.HandleFunc(route, with(e.exchange))
 	}
+	mux.HandleFunc("POST /saya/v1/tasks", with(e.taskAPI))
 	mux.HandleFunc("GET /v1/models", with(func(w http.ResponseWriter, r *http.Request, m Module) {
 		list := []map[string]any{}
 		for _, x := range e.Snapshot().Models {
@@ -750,6 +751,7 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 	mux.HandleFunc("POST /control/quit", e.control(func(w http.ResponseWriter, r *http.Request) { done(w, nil); go quit() }))
 	api := func(pattern string, f http.HandlerFunc) { mux.HandleFunc(pattern, e.guard(f)) }
 
+	api("POST /api/tasks", func(w http.ResponseWriter, r *http.Request) { e.taskAPI(w, r, Module{}) })
 	api("GET /api/projects", e.projects)
 	api("GET /api/projects/{id}", e.projects)
 	api("POST /api/projects", e.projects)
