@@ -121,8 +121,9 @@ type Engine struct {
 	// saveMu serializes writes of the state file. It is taken before mu so a
 	// slow disk never holds mu, and so writes land in the order states changed.
 	saveMu   sync.Mutex
-	readOnly bool  // made by Look: the state is never written
-	door     *door // the window's and the control file's secrets
+	readOnly bool     // made by Look: the state is never written
+	journal  *journal // logs/saya.log, nil when read-only
+	door     *door    // the window's and the control file's secrets
 }
 
 // New opens Saya's folder and looks at the computer.
@@ -153,6 +154,10 @@ func openEngine(home Home, source machine.Source, readOnly bool) (*Engine, error
 		strataBase: strata.New(), fair: &fair{}, last: time.Now(), door: newDoor()}
 	e.Packs = basalt.Runtime{Dir: home.Engines(), Libraries: e.Runtime.Folder("cuda13")}
 	e.ctx, e.quit = context.WithCancel(context.Background())
+	if !readOnly {
+		e.journal = newJournal(home.Logs())
+		go e.journal.run(e.ctx)
+	}
 	if note != "" {
 		e.addLocked(Event{At: time.Now(), Kind: "problem", Text: note, Detail: why.Error()})
 	}
@@ -267,6 +272,7 @@ func (e *Engine) noteLocked(kind, format string, a ...any) {
 }
 
 func (e *Engine) addLocked(ev Event) {
+	e.journal.add(ev)
 	e.events = append(e.events, ev)
 	if len(e.events) > 200 {
 		e.events = e.events[len(e.events)-200:]

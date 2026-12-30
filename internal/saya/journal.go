@@ -1,0 +1,143 @@
+package saya
+
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+)
+
+// journalLimit is how large saya.log grows before it becomes saya.log.1.
+const journalLimit = 5 << 20
+
+// journal is Saya's own log, logs/saya.log: every event and problem with its
+// time, and what the web servers had to say. Past journalLimit the file
+// becomes saya.log.1, replacing the one before, so at most two are kept.
+// Only the user can read it.
+type journal struct {
+	mu    sync.Mutex
+	path  string
+	limit int64
+	f     *os.File
+	size  int64
+	queue chan string // events waiting to be written, so a slow disk never holds the engine
+}
+
+func newJournal(dir string) *journal {
+	return &journal{path: filepath.Join(dir, "saya.log"), limit: journalLimit, queue: make(chan string, 256)}
+}
+
+// Write adds p to the log as it is; the web servers' log lines carry their own
+// time. Each call lands whole, from any number of goroutines. Anything that
+// looks like a key or a code is blanked first.
+func (j *journal) Write(p []byte) (int, error) {
+	line := scrub(string(p))
+	if !strings.HasSuffix(line, "\n") {
+		line += "\n"
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.f == nil {
+		if err := j.openLocked(); err != nil {
+			return 0, err
+		}
+	}
+	if j.size > 0 && j.size+int64(len(line)) > j.limit {
+		j.f.Close()
+		j.f = nil
+		os.Rename(j.path, j.path+".1")
+		if err := j.openLocked(); err != nil {
+			return 0, err
+		}
+	}
+	n, err := j.f.WriteString(line)
+	j.size += int64(n)
+	if err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (j *journal) openLocked() error {
+	f, err := os.OpenFile(j.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	j.f, j.size = f, fi.Size()
+	return nil
+}
+
+// add queues an event for the log. When the queue is full the line is
+// dropped: the activity list still has it.
+func (j *journal) add(ev Event) {
+	if j == nil {
+		return
+	}
+	line := ev.At.Format("2006/01/02 15:04:05") + " " + ev.Kind + ": " + oneLine(ev.Text)
+	if ev.Cause != "" {
+		line += " [" + ev.Cause + "]"
+	}
+	if ev.Detail != "" {
+		line += " (" + oneLine(ev.Detail) + ")"
+	}
+	select {
+	case j.queue <- line:
+	default:
+	}
+}
+
+// run writes queued events until ctx ends, then what is left, and closes the file.
+func (j *journal) run(ctx context.Context) {
+	for {
+		select {
+		case line := <-j.queue:
+			j.Write([]byte(line))
+		case <-ctx.Done():
+			for {
+				select {
+				case line := <-j.queue:
+					j.Write([]byte(line))
+				default:
+					j.mu.Lock()
+					if j.f != nil {
+						j.f.Close()
+						j.f = nil
+					}
+					j.mu.Unlock()
+					return
+				}
+			}
+		}
+	}
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+var (
+	sayaKeys   = regexp.MustCompile(`saya-[a-z2-7]{32}`)
+	namedLeaks = regexp.MustCompile(`(?i)(bearer\s+|x-api-key:\s*|\b[\w-]*?(?:key|token|code|session|secret|password)=)[^\s&"',;)]+`)
+)
+
+// scrub blanks module keys and anything given as a key, token, code, session
+// or password, so that the log can be shared when asking for help.
+func scrub(s string) string {
+	s = sayaKeys.ReplaceAllString(s, "saya-[hidden]")
+	return namedLeaks.ReplaceAllString(s, "${1}[hidden]")
+}
+
+// Log is where Saya's own log is written, for the web servers' error lines.
+// An engine made by Look writes no log.
+func (e *Engine) Log() io.Writer {
+	if e.journal == nil {
+		return io.Discard
+	}
+	return e.journal
+}
