@@ -60,3 +60,42 @@ func TestEvictCountsAModelThatEndedAsGone(t *testing.T) {
 		}
 	}
 }
+
+// New settings restart the loaded models, but one that is answering is skipped
+// at once rather than waited for while the room is held, so a lease asked
+// meanwhile is not kept waiting behind the reply.
+func TestRestartSkipsABusyModel(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenGGUF)
+	if err := e.Load(ggufID); err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.hold(context.Background(), ggufID) // a reply that is being written
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.release(r)
+	done := make(chan struct{})
+	go func() { e.restart(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("restart waited for the busy model while holding the room")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	l, err := e.Lease(ctx, "", 1000, 0, time.Minute)
+	if err != nil {
+		t.Fatalf("a lease after the restart was refused: %v", err)
+	}
+	e.EndLease(l.ID, "")
+	e.mu.Lock()
+	state, noted := r.state, false
+	for _, ev := range e.events {
+		noted = noted || strings.Contains(ev.Text, "keeps the old settings")
+	}
+	e.mu.Unlock()
+	if state != "ready" || !noted {
+		t.Fatalf("the busy model should stay loaded (%q) with a note saying why (noted: %v)", state, noted)
+	}
+}

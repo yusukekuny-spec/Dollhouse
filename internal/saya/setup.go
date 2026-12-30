@@ -568,9 +568,19 @@ func (e *Engine) restart() {
 	}
 	e.mu.Unlock()
 	for _, r := range now {
-		// Bounded as in Unload: the room is held, and a long reply would
-		// otherwise keep every load and lease waiting. A model still busy
-		// keeps its old settings until it is next loaded.
+		// A model that is answering is skipped, not waited for: the room is
+		// held here, and waiting on each busy model in turn would keep every
+		// load and lease waiting. It keeps its old settings until it is next
+		// loaded. A reply that slips in after this check is still bounded.
+		e.mu.Lock()
+		busy := r.busy > 0
+		if busy {
+			e.noteLocked("note", "%s is answering, so it keeps the old settings until it is next loaded.", r.name)
+		}
+		e.mu.Unlock()
+		if busy {
+			continue
+		}
 		if e.evictWithin(e.ctx, r, "to use the new settings") == nil {
 			again = append(again, r.id)
 		}
