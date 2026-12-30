@@ -95,7 +95,23 @@ func cookieName(host string) string {
 
 func (d *door) hasSession(r *http.Request) bool {
 	c, err := r.Cookie(cookieName(r.Host))
-	return err == nil && same(c.Value, d.session)
+	if err != nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return same(c.Value, d.session)
+}
+
+// newSession makes a fresh session secret each time a window code is spent,
+// so that a code someone else caught first gives them a session that ends
+// as soon as Saya is opened again. A window opened before then has to be
+// opened again too.
+func (d *door) newSession() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.session = randomText()
+	return d.session
 }
 
 // onThisComputer refuses names other than this computer's own, which stops
@@ -153,7 +169,7 @@ func (e *Engine) openWindow(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "<!doctype html><meta charset=utf-8><title>Saya</title><p>This address has been used already, or is too old. Open Saya again from the applications menu.</p>")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName(r.Host), Value: e.door.session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: cookieName(r.Host), Value: e.door.newSession(), Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	http.Redirect(w, r, "/"+news(r.URL.Query()), http.StatusSeeOther)
 }
 

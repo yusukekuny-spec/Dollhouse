@@ -365,7 +365,11 @@ func lastLine(file string) string {
 	return last
 }
 
-var local = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
+// local never follows a redirect: the address a module gave was checked by
+// mayAnswerAt, and a redirect would send Saya anywhere else. A redirect still
+// counts as an answer.
+var local = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 // answers says whether anything replies at an address. Any reply will do.
 func answers(ctx context.Context, address string) bool {

@@ -175,7 +175,7 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	quiet := log.New(io.Discard, "", 0)
-	main := &http.Server{Handler: e.ForUser(stop), ErrorLog: quiet, ReadHeaderTimeout: 20 * time.Second}
+	main := &http.Server{Handler: e.ForUser(stop), ErrorLog: quiet, ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
 	ended := make(chan error, 2)
 	go func() { ended <- main.Serve(listener) }()
 	if network {
@@ -187,7 +187,7 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 			return err
 		}
 		// The certificate is renewed while Saya runs, for a new address or before it ends.
-		outside := &http.Server{Addr: fmt.Sprintf(":%d", port+1), Handler: e.ForModules(), ErrorLog: quiet, ReadHeaderTimeout: 20 * time.Second,
+		outside := &http.Server{Addr: fmt.Sprintf(":%d", port+1), Handler: e.ForModules(), ErrorLog: quiet, ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10,
 			TLSConfig: &tls.Config{GetCertificate: gateway.Renewing(home.TLS()), MinVersion: tls.VersionTLS12}}
 		go func() { ended <- outside.ListenAndServeTLS("", "") }()
 		defer outside.Close()

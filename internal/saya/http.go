@@ -417,7 +417,13 @@ func (e *Engine) forModules(network bool) http.Handler {
 			models = append(models, model{x.ID, x.State, x.Busy, x.Speed})
 		}
 		for _, x := range s.Modules {
-			modules = append(modules, module{x.ID, x.Name, x.Role, x.Link.State})
+			// Another module's name and role are the user's business, not
+			// this key's: only its id and whether it is there are shown.
+			if x.ID == m.ID {
+				modules = append(modules, module{x.ID, x.Name, x.Role, x.Link.State})
+			} else {
+				modules = append(modules, module{ID: x.ID, State: x.Link.State})
+			}
 		}
 		reply(w, http.StatusOK, map[string]any{"you": m.ID, "tuning": s.Tuning != nil, "cards": s.Computer.Cards, "models": models, "modules": modules})
 	}))

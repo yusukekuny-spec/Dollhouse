@@ -1383,6 +1383,14 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 	if struggling {
 		return nil, errors.New("the computer is stalled too badly to promise more memory right now; it is taken again when the computer is calm")
 	}
+	// A module that may not borrow this much is told so at once, before it
+	// takes the room: waiting for the room stops automatic tuning. The check
+	// is made again once the room is held.
+	if capped {
+		if err := e.mayLease(module, vram, ram); err != nil {
+			return nil, err
+		}
+	}
 	if err := e.takeRoom(ctx); err != nil {
 		return nil, errors.New("Saya is busy tuning or loading; try again soon")
 	}

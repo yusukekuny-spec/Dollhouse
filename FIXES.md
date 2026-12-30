@@ -106,3 +106,12 @@ Five reviewers checked the fixed code at the same time, each from one angle. The
 - **A load that worked is reported as working** even when the state file can't be written. `Load` adds a note instead of returning that error.
 - **Strata isn't stopped as stuck while its server answers.** `runStrata` resets its timer whenever the status check answers.
 - **Not changed:** Setup failing every second time when the first llama.cpp build can't run but Vulkan can (finding 4). The fix touches how builds are set aside and restored, and it needs its test run first.
+
+## Check 4: HTTP and security (untested)
+- **Each window code now gives a fresh session secret** (`door.newSession` in window.go, and `hasSession` reads it under the lock). If someone else catches a code from the browser's command line, their session ends the next time Saya is opened. Any window opened earlier has to be opened again too.
+- **The module liveness check no longer follows redirects** (the `local` client in modules.go). A module could otherwise use a redirect to get past the address check in `mayAnswerAt`.
+- **Both servers have `IdleTimeout` (2 minutes) and `MaxHeaderBytes` (64 KiB)** (cmd/saya/main.go), so connections can't be held open forever without a key.
+- **A module that may not borrow memory is refused before it takes the room.** `lease` calls `mayLease` first, and again once the room is held, so its request no longer stops automatic tuning.
+- **`OPENAI_` variables no longer pass to programs Saya starts** (env.go). Modules still get `OPENAI_BASE_URL` and `OPENAI_API_KEY` from `bring`.
+- **`/saya/v1/status` shows other modules' ids and states, but not their names or roles.** The caller's own entry is unchanged. Anything that read other modules' names there needs changing.
+- **Not changed:** the memory each waiting request keeps before its turn (finding not shown by a test).

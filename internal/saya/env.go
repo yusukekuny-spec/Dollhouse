@@ -15,7 +15,9 @@ import (
 var passedEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TZ", "TMPDIR",
 	"DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"}
 
-var passedPrefixes = []string{"LC_", "XDG_", "SAYA_", "OPENAI_"}
+// OPENAI_ is not passed: it would hand the user's own OpenAI keys to every
+// program Saya starts. Modules get the two OpenAI names they need from bring.
+var passedPrefixes = []string{"LC_", "XDG_", "SAYA_"}
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
