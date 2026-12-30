@@ -13,7 +13,8 @@ func TestBoardWorkflow(t *testing.T){
  p:=gameProject{ID:"11111111111111111111111111111111",Revision:1,Brief:map[string]string{}}
  if err:=projectWrite(dir,p);err!=nil{t.Fatal(err)}
  e.state.Modules=[]Module{{ID:"fyia",KeyHash:hashKey("one")},{ID:"misa",KeyHash:hashKey("two")}}
- e.state.Registry=map[string]manifest{"fyia":{Offers:[]string{"godot.inspect"}}}
+ e.state.Modules=append(e.state.Modules,Module{ID:"reviewer",KeyHash:hashKey("three")})
+ e.state.Registry=map[string]manifest{"reviewer":{Offers:[]string{"qa.review"}},"fyia":{Offers:[]string{"godot.inspect"}}}
  x:=workItem{Task:"scene",Criteria:"nodes",Module:"fyia",Capability:"godot.inspect"}
  request:=workRequest{Project:p.ID,Revision:1,Action:"plan",Items:[]workItem{x,x},Chain:true}
  if _,err:=e.board(request,"","");err!=nil{t.Fatal(err)}
@@ -34,6 +35,15 @@ func TestBoardWorkflow(t *testing.T){
  perform(0,"submit","fyia","one","",false)
  perform(0,"submit","fyia","one","root exists",true)
  perform(1,"dispatch","","","",false)
+ perform(0,"qa","","","",true)
+ perform(0,"accept","","","confirmed",false)
+ rows,err=e.board(workRequest{Project:p.ID,Action:"list"},"","")
+ if err!=nil || len(rows)!=3{t.Fatal(rows,err)}
+ perform(2,"dispatch","","","",true)
+ perform(2,"claim","fyia","one","",false)
+ perform(2,"claim","reviewer","three","",true)
+ perform(2,"submit","reviewer","three","scene checked",true)
+ perform(2,"accept","","","verified",true)
  perform(0,"accept","","","confirmed",true)
  perform(1,"dispatch","","","",true)
  e.state.Modules[0].KeyHash=hashKey("rotated")

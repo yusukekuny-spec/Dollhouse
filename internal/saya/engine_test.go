@@ -128,7 +128,7 @@ func TestDoesNotDownloadWhatCannotFit(t *testing.T) {
 }
 
 func TestPackFirstThenLlama(t *testing.T) {
-	for _, c := range []struct{ how, says string }{{"", ""}, {"start", "not supported"}, {"nonsense", "nonsense"}} {
+	for _, c := range []struct{ how, says string }{{"", ""}, {"start", "not supported"}, {"nonsense", "startup recall check failed twice"}} {
 		t.Run("broken: "+c.how, func(t *testing.T) {
 			e := newEngine(t, rx7900xtx)
 			give(t, e, qwenPack, qwenGGUF)

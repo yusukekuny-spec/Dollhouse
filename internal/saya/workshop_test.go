@@ -5,6 +5,8 @@ import (
  "net/http/httptest"
  "testing"
  "strings"
+ "archive/zip"
+ "io"
 )
 
 func TestWorkspaceOwnerBoundaries(t *testing.T){
@@ -30,5 +32,26 @@ func TestWorkspaceOwnerBoundaries(t *testing.T){
  b,_:=json.Marshal(p)
  post("projects",string(b),200)
  post("projects",string(b),409)
- if strings.Contains(post("report?save=1","{}",200),"private"){t.Fatal("project leaked")}
+ var result struct{File string}
+ if err:=json.Unmarshal([]byte(post("report?save=1","{}",200)),&result);err!=nil{t.Fatal(err)}
+ z,err:=zip.OpenReader(result.File)
+ if err!=nil{t.Fatal(err)}
+ defer z.Close()
+ for _,file:=range z.File{
+  r,err:=file.Open();if err!=nil{t.Fatal(err)}
+  data,err:=io.ReadAll(r);r.Close()
+  if err!=nil||strings.Contains(string(data),"private"){t.Fatal("invalid report or project leaked",file.Name)}
+ }
+ var key struct{ Key string }
+ if err:=json.Unmarshal([]byte(post("modules/art-worker/key","{}",200)),&key);err!=nil||key.Key==""{t.Fatal("missing key")}
+ var board struct{Items []workItem}
+ query:=func(action,id string)string{
+  req,_:=json.Marshal(workRequest{Action:action,Project:p.ID,Revision:2,ID:id,Items:[]workItem{{Task:"review",Module:"art-worker",Capability:"art.test",Criteria:"shape"}}})
+  return post("tasks",string(req),200)
+ }
+ query("plan","")
+ if err:=json.Unmarshal([]byte(query("list","")),&board);err!=nil||len(board.Items)!=1{t.Fatal("missing task")}
+ query("dispatch",board.Items[0].ID)
+ if code,out:=ask(t,"POST",server.URL+"/saya/v1/tasks",`{"action":"list"}`,"Authorization","Bearer "+key.Key);code!=200||!strings.Contains(out,board.Items[0].ID)||strings.Contains(out,"private"){t.Fatal(code,out)}
+ if code,_:=ask(t,"POST",server.URL+"/saya/v1/tasks",`{"action":"list"}`);code!=401{t.Fatal("missing key allowed")}
 }

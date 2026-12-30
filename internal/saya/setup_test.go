@@ -189,9 +189,8 @@ func TestWrongAnswersTryAnotherPack(t *testing.T) {
 	}
 }
 
-// A pack that answered with nonsense is remembered, in the same run and after a
-// restart, until the user asks for another try.
-func TestFailedPackIsRemembered(t *testing.T) {
+// Recall misses suppress retries for the session. Engine faults remain persistent.
+func TestRecallFailureResetsAfterRestart(t *testing.T) {
 	e := newEngine(t, rx7900xtx)
 	give(t, e, qwenPack, qwenGGUF)
 	breakPacks(t, e, "nonsense")
@@ -214,10 +213,10 @@ func TestFailedPackIsRemembered(t *testing.T) {
 	if err := again.Load(packID); err != nil {
 		t.Fatal(err)
 	}
-	if n := basaltStarts(t) - before; n > 0 {
-		t.Errorf("after a restart Caldera loaded the broken pack again (%d starts)", n)
+	if n := basaltStarts(t) - before; n != 1 {
+		t.Errorf("expected one fresh Caldera attempt after a restart, got %d", n)
 	}
-	if u := again.Snapshot().Unfit; len(u) != 1 || u[0].Model != packID || !u[0].Lasting || !strings.Contains(u[0].Reason, "nonsense") {
+	if u := again.Snapshot().Unfit; len(u) != 1 || u[0].Model != packID || u[0].Lasting || !strings.Contains(u[0].Reason, "startup recall check failed twice") {
 		t.Errorf("the window does not show what failed: %+v", u)
 	}
 	if err := again.ClearUnfit(packID); err != nil {
