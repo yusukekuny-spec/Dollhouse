@@ -31,6 +31,7 @@ import (
 const help = `Saya runs AI models as fast as this computer can, and shares it with your modules.
 
   saya             start Saya and open its window
+  saya quit        stop Saya and its running models
   saya serve       start Saya without a window
   saya check       show what Saya sees on this computer
   saya install     add Saya to the applications menu without starting it
@@ -58,7 +59,7 @@ func main() {
 }
 
 // The commands, for telling a misplaced one from any other word.
-var commands = []string{"open", "serve", "check", "install", "version", "help"}
+var commands = []string{"open", "serve", "quit", "check", "install", "version", "help"}
 
 func run(args []string) error {
 	if len(args) > 0 && (args[0] == "--version" || args[0] == "-version") {
@@ -113,6 +114,14 @@ func run(args []string) error {
 		return err
 	}
 	switch command {
+	case "quit":
+		r, err := saya.FindRunning(home)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return r.Quit(ctx)
 	case "open":
 		moveIn(home, args)
 		err := serveBound(home, *port, *network, *bind, *from, true)
@@ -226,7 +235,7 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 		if window {
 			if at := windowOfRunning(home, 10*time.Second); at != "" {
 				// Without a browser, as on a server, the address is enough.
-				showWindow(os.Stdout, func(link string) error { return open(home, link) }, at, at)
+				showWindow(os.Stdout, func(link string) error { return open(home, link, "attached") }, at, at)
 				return nil
 			}
 			return errNoAnswer
@@ -324,7 +333,7 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 	if window {
 		at := e.WindowAddress()
 		// The launcher's code works for 30 seconds, and then the file has no use.
-		showWindow(os.Stdout, func(link string) error { return open(home, link) }, at, at+news())
+		showWindow(os.Stdout, func(link string) error { return open(home, link, "desktop") }, at, at+news())
 	} else {
 		fmt.Printf("To open the window, run %q without arguments.\n", os.Args[0])
 	}
@@ -387,8 +396,13 @@ func windowCommand() *exec.Cmd {
 	return cmd
 }
 
-func open(_ saya.Home, address string) error {
+func open(home saya.Home, address, mode string) error {
+	bin, err := os.Executable()
+	if err != nil {
+		return err
+	}
 	cmd := windowCommand()
+	cmd.Args = append(cmd.Args, bin, filepath.Join(string(home), "saya.control"), mode)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err

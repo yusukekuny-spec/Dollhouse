@@ -41,7 +41,7 @@ jobs:
         run: |
           cd dist
           sha256sum -c SHA256SUMS
-          gh release create v0.4.5-rc.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Saya 0.4.5 RC 1 · Linux x86-64" \
-            --notes 'Desktop icon update. Quit Saya and unpin old browser shortcuts before launching the new package. No Chromium. AppImage needs system Python 3, PyGObject, GTK 4 and WebKitGTK 6.0. Choose the AppImage (chmod +x) or the native CachyOS package (sudo pacman -U). Quit any existing instance first. Engines and model weights are installed during setup. Caldera needs Git and a C++ compiler. No runtime or GPU tests were run for this preview.' \
+          gh release create v0.4.6-rc.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Saya 0.4.6 RC 1 · Linux x86-64" \
+            --notes 'Plasma system tray preview. Close to hide, click to restore, right-click to quit. Quit the old instance before upgrading. No Chromium. AppImage needs system Python 3, PyGObject, GTK 4 and WebKitGTK 6.0. Choose the AppImage (chmod +x) or the native CachyOS package (sudo pacman -U). Quit any existing instance first. Engines and model weights are installed during setup. Caldera needs Git and a C++ compiler. No runtime or GPU tests were run for this preview.' \
             *.AppImage *.pkg.tar.zst SHA256SUMS

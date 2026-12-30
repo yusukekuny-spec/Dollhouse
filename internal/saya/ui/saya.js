@@ -114,7 +114,7 @@ function closingNote() {
   if (remember("told-closing")) return "";
   const n = S.settings.sleep_after;
   const stop = n > 0 ? `Models stop by themselves after ${n} ${n === 1 ? "minute" : "minutes"} without use.` : "Models keep running until you stop them. You can change this in Settings.";
-  return `<div class="sheet pad note row"><p class="grow">Saya keeps running when you close this window, so your modules can use it. ${stop} Quit Saya stops everything.</p>${btn("toldclosing", "Got it")}</div>`;
+  return `<div class="sheet pad note row"><p class="grow">With a system tray, closing this window hides Saya. Click the tray icon to bring it back. ${stop} Quit Saya stops everything.</p>${btn("toldclosing", "Got it")}</div>`;
 }
 
 function draw() {
