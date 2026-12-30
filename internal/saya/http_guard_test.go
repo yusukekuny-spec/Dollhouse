@@ -5,11 +5,13 @@ package saya
 import (
 	"bytes"
 	"context"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -347,5 +349,36 @@ func TestOpeningKeepsOnlyItsOwnNotes(t *testing.T) {
 		if got := news(q); got != want {
 			t.Errorf("%q gives %q, want %q", in, got, want)
 		}
+	}
+}
+
+// The launcher holds a one-time code, so it goes once the code is spent.
+func TestSpentCodeRemovesTheLauncher(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	s := httptest.NewServer(e.ForUser(func() {}))
+	defer s.Close()
+	e.Address = s.URL
+	if _, err := e.Home.WriteLauncher(e.WindowAddress()); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(e.Home.Launcher()); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("launcher: %v %v", st, err)
+	}
+	b, _ := os.ReadFile(e.Home.Launcher())
+	at := regexp.MustCompile(`href="([^"]+)"`).FindStringSubmatch(string(b))
+	if at == nil {
+		t.Fatalf("no address in %s", b)
+	}
+	c := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	a, err := c.Get(html.UnescapeString(at[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Body.Close()
+	if a.StatusCode != http.StatusSeeOther {
+		t.Fatalf("the launcher's address answered %d", a.StatusCode)
+	}
+	if _, err := os.Stat(e.Home.Launcher()); err == nil {
+		t.Error("the launcher is still there")
 	}
 }

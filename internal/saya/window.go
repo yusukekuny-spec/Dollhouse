@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -159,7 +160,8 @@ func (e *Engine) openWindow(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	if !e.door.useCode(r.URL.Query().Get("c")) {
+	code := r.URL.Query().Get("c")
+	if !e.door.useCode(code) {
 		if e.door.hasSession(r) { // the window was opened before and is simply reloaded
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
@@ -169,6 +171,7 @@ func (e *Engine) openWindow(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "<!doctype html><meta charset=utf-8><title>Saya</title><p>This address has been used already, or is too old. Open Saya again from the applications menu.</p>")
 		return
 	}
+	e.Home.RemoveLauncher(code)
 	http.SetCookie(w, &http.Cookie{Name: cookieName(r.Host), Value: e.door.newSession(), Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	http.Redirect(w, r, "/"+news(r.URL.Query()), http.StatusSeeOther)
 }
@@ -190,6 +193,45 @@ func (e *Engine) control(f http.HandlerFunc) http.HandlerFunc {
 }
 
 func (h Home) control() string { return filepath.Join(string(h), "saya.control") }
+
+// Launcher is a page in Saya's own folder that leads the browser to the
+// window. The browser is started with this file rather than the address,
+// because every account on the computer can read a program's command line,
+// and the address holds the one-time code. Only the user can read the file.
+func (h Home) Launcher() string { return filepath.Join(string(h), "window.html") }
+
+// WriteLauncher writes the launcher for this address and gives its file:// address.
+func (h Home) WriteLauncher(address string) (string, error) {
+	if err := os.MkdirAll(string(h), 0o700); err != nil {
+		return "", err
+	}
+	a := html.EscapeString(address)
+	page := "<!doctype html><meta charset=utf-8><meta name=referrer content=no-referrer>" +
+		`<meta http-equiv="refresh" content="0;url=` + a + `"><title>Saya</title>` +
+		`<p><a href="` + a + `">Open Saya</a></p>`
+	f, err := os.CreateTemp(string(h), ".window-*") // only the user can read it
+	if err != nil {
+		return "", err
+	}
+	_, err = f.WriteString(page)
+	err = errors.Join(err, f.Chmod(0o600), f.Close())
+	if err == nil {
+		err = os.Rename(f.Name(), h.Launcher())
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return (&url.URL{Scheme: "file", Path: h.Launcher()}).String(), nil
+}
+
+// RemoveLauncher takes the launcher away if it still leads to a page with
+// this code, and leaves a newer one alone.
+func (h Home) RemoveLauncher(code string) {
+	if b, err := os.ReadFile(h.Launcher()); err == nil && code != "" && strings.Contains(string(b), code) {
+		os.Remove(h.Launcher())
+	}
+}
 
 type controlFile struct {
 	Address string `json:"address"`
@@ -220,6 +262,7 @@ func (e *Engine) RemoveControl() {
 	var c controlFile
 	if json.Unmarshal(b, &c) == nil && same(c.Secret, e.door.control) {
 		os.Remove(e.Home.control())
+		os.Remove(e.Home.Launcher()) // its code works no more
 	}
 }
 

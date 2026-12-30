@@ -148,7 +148,7 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 		if window {
 			if at := windowOfRunning(home, 10*time.Second); at != "" {
-				return open(at)
+				return open(home, at)
 			}
 			return errNoAnswer
 		}
@@ -204,7 +204,9 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 	fmt.Println("Saya is running at", address)
 	if window {
 		at := e.WindowAddress()
-		if err := open(at + news()); err != nil {
+		// The launcher's code works for 30 seconds, and then the file has no use.
+		time.AfterFunc(40*time.Second, func() { home.RemoveLauncher(strings.TrimPrefix(at, address+"/open?c=")) })
+		if err := open(home, at+news()); err != nil {
 			fmt.Println("Open this address in a browser within 30 seconds:", at)
 			fmt.Println("It works once. Run saya again for a new one.")
 		}
@@ -223,9 +225,10 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 }
 
 // open shows Saya in a window of its own when a browser can do that, else in a tab.
-func open(address string) error {
+// The browser gets a launcher file in Saya's folder, never the address itself.
+func open(home saya.Home, address string) error {
 	h, _ := os.UserHomeDir()
-	return opener{look: exec.LookPath, file: isProgram, start: start, run: try, home: h}.open(address)
+	return opener{look: exec.LookPath, file: isProgram, start: start, run: try, home: h, launch: home.WriteLauncher}.open(address)
 }
 
 // Browsers that can show a page as an app window of its own, by command and as Flatpak.
@@ -240,14 +243,22 @@ var errNoBrowser = errors.New("no web browser could be opened")
 
 // opener finds a way to show the window. Its parts are replaced in tests.
 type opener struct {
-	look  func(string) (string, error)            // finds a command
-	file  func(string) bool                       // is there a program at this path
-	start func(name string, args ...string) error // starts a program and leaves it running
-	run   func(name string, args ...string) error // runs a program and waits a moment for its answer
-	home  string
+	look   func(string) (string, error)            // finds a command
+	file   func(string) bool                       // is there a program at this path
+	start  func(name string, args ...string) error // starts a program and leaves it running
+	run    func(name string, args ...string) error // runs a program and waits a moment for its answer
+	home   string
+	launch func(address string) (string, error) // writes a page that leads to the address, and gives the page's address
 }
 
 func (o opener) open(address string) error {
+	// Other accounts can read a program's command line, so the browser is
+	// given a file that only the user can read, which leads to the address.
+	page, err := o.launch(address)
+	if err != nil {
+		return err
+	}
+	address = page
 	// --class groups the window under Saya's icon, with StartupWMClass in the menu entry.
 	app := []string{"--app=" + address, "--class=saya"}
 	for _, b := range appBrowsers {
