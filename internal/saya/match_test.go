@@ -56,8 +56,8 @@ func TestMatchHTTP(t *testing.T) {
 	give(t, e, qwenGGUF)
 	s := httptest.NewServer(e.ForUser(func() {}))
 	defer s.Close()
-	cookie := window(t, e, s.URL)
-	head := []string{"X-Saya", "1", "Cookie", cookie}
+	cookie, token := windowToken(t, e, s.URL)
+	head := []string{"X-Saya", token, "Cookie", cookie}
 	if code, body := ask(t, "POST", s.URL+"/api/match", `{"model":"nope"}`, head...); code != 400 {
 		t.Errorf("a model that is not here: %d %s", code, body)
 	}

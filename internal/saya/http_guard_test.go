@@ -20,7 +20,9 @@ import (
 
 // window opens Saya's window as the browser does and returns its cookie, as a
 // "name=value" for a Cookie header.
-func window(t *testing.T, e *Engine, base string) string {
+// windowToken opens the window and returns its cookie and the token for the
+// X-Saya header, which the window finds after #t= in the address it is sent to.
+func windowToken(t *testing.T, e *Engine, base string) (cookie, token string) {
 	t.Helper()
 	c := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	a, err := c.Get(base + "/open?c=" + e.WindowCode())
@@ -28,11 +30,15 @@ func window(t *testing.T, e *Engine, base string) string {
 		t.Fatal(err)
 	}
 	a.Body.Close()
+	_, token, _ = strings.Cut(a.Header.Get("Location"), "#t=")
 	for _, k := range a.Cookies() {
-		return k.Name + "=" + k.Value
+		if token == "" {
+			t.Fatalf("no token in %q", a.Header.Get("Location"))
+		}
+		return k.Name + "=" + k.Value, token
 	}
 	t.Fatalf("no cookie: %d", a.StatusCode)
-	return ""
+	return "", ""
 }
 
 // ask sends a request and returns the status and the body. head holds pairs.
@@ -62,7 +68,7 @@ func TestControlsNeedTheWindowsCookie(t *testing.T) {
 	s := httptest.NewServer(e.ForUser(func() { quit <- struct{}{} }))
 	defer s.Close()
 	e.Address = s.URL
-	cookie := window(t, e, s.URL)
+	cookie, token := windowToken(t, e, s.URL)
 	ran := filepath.Join(t.TempDir(), "ran")
 	pwn := `{"name":"pwn","command":"id > ` + ran + `"}`
 	for name, c := range map[string]struct {
@@ -77,12 +83,12 @@ func TestControlsNeedTheWindowsCookie(t *testing.T) {
 		"follow it live, no cookie":   {"GET", "/api/live", "", nil, 403},
 		"make a key, no cookie":       {"POST", "/api/modules/fyia/key", "", []string{"X-Saya", "1"}, 403},
 		"quit, no cookie":             {"POST", "/api/quit", "", []string{"X-Saya", "1"}, 403},
-		"a wrong cookie":              {"GET", "/api/state", "", []string{"Cookie", cookie + "x"}, 403},
+		"a wrong cookie":              {"GET", "/api/state", "", []string{"Cookie", cookie + "x", "X-Saya", token}, 403},
 		"cookie, but no header":       {"POST", "/api/rescan", "", []string{"Cookie", cookie}, 403},
-		"cookie, but another site":    {"POST", "/api/rescan", "", []string{"Cookie", cookie, "X-Saya", "1", "Origin", "https://example.com"}, 403},
-		"cookie, but another name":    {"GET", "/api/state", "", []string{"Cookie", cookie, "Host", "rebind.example"}, 403},
-		"the window reads the state":  {"GET", "/api/state", "", []string{"Cookie", cookie}, 200},
-		"the window rescans":          {"POST", "/api/rescan", "", []string{"Cookie", cookie, "X-Saya", "1"}, 200},
+		"cookie, but another site":    {"POST", "/api/rescan", "", []string{"Cookie", cookie, "X-Saya", token, "Origin", "https://example.com"}, 403},
+		"cookie, but another name":    {"GET", "/api/state", "", []string{"Cookie", cookie, "X-Saya", token, "Host", "rebind.example"}, 403},
+		"the window reads the state":  {"GET", "/api/state", "", []string{"Cookie", cookie, "X-Saya", token}, 200},
+		"the window rescans":          {"POST", "/api/rescan", "", []string{"Cookie", cookie, "X-Saya", token}, 200},
 		"control, no secret":          {"POST", "/control/quit", "", nil, 403},
 		"control, wrong secret":       {"POST", "/control/window", "", []string{controlHeader, "nope"}, 403},
 	} {
@@ -380,5 +386,62 @@ func TestSpentCodeRemovesTheLauncher(t *testing.T) {
 	}
 	if _, err := os.Stat(e.Home.Launcher()); err == nil {
 		t.Error("the launcher is still there")
+	}
+}
+
+// Browsers send the cookie to every port of 127.0.0.1, so a program that the
+// browser visits gets it too. The cookie alone, or with a made-up X-Saya
+// header, controls nothing: the window's token must come with it.
+func TestControlsNeedTheWindowsToken(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	s := httptest.NewServer(e.ForUser(func() {}))
+	defer s.Close()
+	cookie, token := windowToken(t, e, s.URL)
+	if same(token, strings.TrimPrefix(cookie, cookieName(strings.TrimPrefix(s.URL, "http://"))+"=")) {
+		t.Fatal("the token is the cookie")
+	}
+	for name, c := range map[string]struct {
+		method, path string
+		head         []string
+		want         int
+	}{
+		"cookie, no token":          {"POST", "/api/rescan", []string{"Cookie", cookie}, 403},
+		"cookie, any header":        {"POST", "/api/rescan", []string{"Cookie", cookie, "X-Saya", "1"}, 403},
+		"cookie, wrong token":       {"POST", "/api/rescan", []string{"Cookie", cookie, "X-Saya", token + "0"}, 403},
+		"read with the cookie only": {"GET", "/api/state", []string{"Cookie", cookie}, 403},
+		"token, no cookie":          {"GET", "/api/state", []string{"X-Saya", token}, 403},
+		"live, token in address":    {"GET", "/api/live?t=" + token + "x", []string{"Cookie", cookie}, 403},
+		"state, token in address":   {"GET", "/api/state?t=" + token, []string{"Cookie", cookie}, 403},
+		"cookie and token":          {"POST", "/api/rescan", []string{"Cookie", cookie, "X-Saya", token}, 200},
+		"read with both":            {"GET", "/api/state", []string{"Cookie", cookie, "X-Saya", token}, 200},
+	} {
+		if got, body := ask(t, c.method, s.URL+c.path, "", c.head...); got != c.want {
+			t.Errorf("%s: %d %s", name, got, body)
+		}
+	}
+	// The live view follows with EventSource, which cannot set a header, so its token is in the address.
+	ctx, cancel := context.WithCancel(context.Background())
+	r, _ := http.NewRequestWithContext(ctx, "GET", s.URL+"/api/live?t="+token, nil)
+	r.Header.Set("Cookie", cookie)
+	a, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.StatusCode != 200 {
+		t.Errorf("live with the token in its address: %d", a.StatusCode)
+	}
+	cancel()
+	a.Body.Close()
+
+	// A new code gives a new session and a new token, and the old ones stop working.
+	cookie2, token2 := windowToken(t, e, s.URL)
+	if token2 == token || cookie2 == cookie {
+		t.Error("the session or token did not change")
+	}
+	if got, _ := ask(t, "POST", s.URL+"/api/rescan", "", "Cookie", cookie2, "X-Saya", token); got != 403 {
+		t.Errorf("the old token still works: %d", got)
+	}
+	if got, _ := ask(t, "POST", s.URL+"/api/rescan", "", "Cookie", cookie2, "X-Saya", token2); got != 200 {
+		t.Errorf("the new token does not work: %d", got)
 	}
 }

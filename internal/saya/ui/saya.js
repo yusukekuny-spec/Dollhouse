@@ -2,6 +2,19 @@
 // Saya's window. The page is drawn from one snapshot that the engine sends
 // whenever something changes. Forms are drawn once, so typing is never lost.
 
+// Saya opens the window at an address that ends in #t= and the window's token.
+// The page keeps it for this window only, takes it out of the address and
+// sends it with every request, because the cookie alone reaches every port.
+const token = (() => {
+  const m = location.hash.match(/^#t=([0-9a-f]+)$/);
+  if (m) {
+    sessionStorage.setItem("saya-token", m[1]);
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+  return sessionStorage.getItem("saya-token") || "";
+})();
+const head = { "X-Saya": token, "Content-Type": "application/json" };
+
 let S = null; // the last snapshot
 let tab = location.hash.slice(1) || "saya";
 let view = "overview";
@@ -28,7 +41,7 @@ const goals = {
 };
 
 async function send(path, body, method = "POST") {
-  const r = await fetch("/api/" + path, { method, headers: { "X-Saya": "1", "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const r = await fetch("/api/" + path, { method, headers: head, body: body === undefined ? undefined : JSON.stringify(body) });
   const a = await r.json().catch(() => ({}));
   if (r.status === 403) throw new Error("This window is no longer connected to Saya. Open Saya again from your applications menu.");
   if (!r.ok) throw new Error(a.error?.message || "Saya did not accept this.");
@@ -440,7 +453,7 @@ async function say(text) {
   fillTalk();
   try {
     const messages = talk.filter((t) => t !== a && t.text).map((t) => ({ role: t.me ? "user" : "assistant", content: t.text }));
-    const r = await fetch("/api/chat", { method: "POST", signal: talking.signal, headers: { "X-Saya": "1", "Content-Type": "application/json" }, body: JSON.stringify({ model: $("t-model").value, messages, stream: true, stream_options: { include_usage: true } }) });
+    const r = await fetch("/api/chat", { method: "POST", signal: talking.signal, headers: head, body: JSON.stringify({ model: $("t-model").value, messages, stream: true, stream_options: { include_usage: true } }) });
     if (!r.ok) throw new Error((await r.json()).error.message);
     a.note = "";
     const read = r.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -658,7 +671,7 @@ const forms = {
     const id = f.dataset.id, old = module(id) || {};
     const r = await send("modules", { ...old, link: undefined, id, name: val("m-name"), role: val("m-role"), command: val("m-command"), folder: val("m-folder"), url: val("m-url"), vram: mib("m-vram"), ram: mib("m-ram"), priority: Number(val("m-priority")), model: val("m-model"), env: val("m-env").split(/[\s,]+/).filter(Boolean) });
     toast(id ? "Saved." : "Added.");
-    if (!id) { S = await (await fetch("/api/state")).json(); plainNames(); go(r.id); }
+    if (!id) { S = await (await fetch("/api/state", { headers: head })).json(); plainNames(); go(r.id); }
   },
 };
 document.addEventListener("submit", async (e) => {
@@ -671,7 +684,7 @@ document.addEventListener("submit", async (e) => {
 });
 addEventListener("hashchange", () => { const to = location.hash.slice(1) || "saya"; if (to !== tab) go(to); });
 
-const live = new EventSource("/api/live");
+const live = new EventSource("/api/live?t=" + encodeURIComponent(token)); // EventSource cannot send the header
 // Models that Saya knows are shown under their plain names.
 function plainNames() {
   for (const x of S.catalog) {

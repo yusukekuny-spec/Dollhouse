@@ -131,8 +131,8 @@ func TestProfilesHTTP(t *testing.T) {
 	}
 	s := httptest.NewServer(e.ForUser(func() {}))
 	defer s.Close()
-	cookie := window(t, e, s.URL)
-	head := []string{"X-Saya", "1", "Cookie", cookie}
+	cookie, token := windowToken(t, e, s.URL)
+	head := []string{"X-Saya", token, "Cookie", cookie}
 	if code, body := ask(t, "GET", s.URL+"/api/profiles", "", head...); code != 200 || !strings.Contains(body, "kept-one") {
 		t.Errorf("the list did not come back: %d %s", code, body)
 	}

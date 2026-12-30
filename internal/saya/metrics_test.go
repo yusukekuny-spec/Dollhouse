@@ -69,8 +69,8 @@ func TestMetricsEndpoint(t *testing.T) {
 	}
 	s := httptest.NewServer(e.ForUser(func() {}))
 	defer s.Close()
-	cookie := window(t, e, s.URL)
-	code, body := ask(t, "GET", s.URL+"/api/metrics", "", "Cookie", cookie)
+	cookie, token := windowToken(t, e, s.URL)
+	code, body := ask(t, "GET", s.URL+"/api/metrics", "", "Cookie", cookie, "X-Saya", token)
 	if code != 200 {
 		t.Fatalf("%d %s", code, body)
 	}
@@ -93,7 +93,7 @@ func TestMetricsEndpoint(t *testing.T) {
 	if got, _ := ask(t, "GET", s.URL+"/api/metrics", ""); got != 403 {
 		t.Errorf("without the window's cookie: %d", got)
 	}
-	if got, _ := ask(t, "GET", s.URL+"/api/metrics", "", "Cookie", cookie, "Origin", "https://example.com"); got != 403 {
+	if got, _ := ask(t, "GET", s.URL+"/api/metrics", "", "Cookie", cookie, "X-Saya", token, "Origin", "https://example.com"); got != 403 {
 		t.Errorf("from another web site: %d", got)
 	}
 }

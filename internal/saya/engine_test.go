@@ -420,7 +420,7 @@ func TestModulesNeedTheirKey(t *testing.T) {
 	}
 	s := httptest.NewServer(e.ForUser(func() {}))
 	defer s.Close()
-	cookie := window(t, e, s.URL)
+	cookie, token := windowToken(t, e, s.URL)
 	call := func(method, path, key, body string, head ...string) (int, string) {
 		r, _ := http.NewRequest(method, s.URL+path, strings.NewReader(body))
 		if key != "" {
@@ -452,7 +452,7 @@ func TestModulesNeedTheirKey(t *testing.T) {
 		"controls, no header":  {"POST", "/api/rescan", "", nil, 403},
 		"controls, other site": {"POST", "/api/rescan", "", []string{"X-Saya", "1", "Origin", "https://example.com"}, 403},
 		"controls, no cookie":  {"POST", "/api/rescan", "", []string{"X-Saya", "1"}, 403},
-		"controls":             {"POST", "/api/rescan", "", []string{"X-Saya", "1", "Cookie", cookie}, 200},
+		"controls":             {"POST", "/api/rescan", "", []string{"X-Saya", token, "Cookie", cookie}, 200},
 		"the page":             {"GET", "/", "", nil, 200},
 	} {
 		if got, body := call(c.method, c.path, c.key, ask, c.head...); got != c.want {

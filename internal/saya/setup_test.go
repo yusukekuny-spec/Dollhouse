@@ -251,8 +251,9 @@ func TestEngineFaultIsRemembered(t *testing.T) {
 	s := httptest.NewServer(again.ForUser(func() {}))
 	defer s.Close()
 	r, _ := http.NewRequest("POST", s.URL+"/api/unfit/clear", strings.NewReader(`{"model":"all"}`))
-	r.Header.Set("X-Saya", "1")
-	r.Header.Set("Cookie", window(t, again, s.URL))
+	cookie, token := windowToken(t, again, s.URL)
+	r.Header.Set("X-Saya", token)
+	r.Header.Set("Cookie", cookie)
 	if a, err := http.DefaultClient.Do(r); err != nil || a.StatusCode != 200 {
 		t.Fatalf("%v %v", a, err)
 	}

@@ -27,6 +27,12 @@ import (
 // gives the window a cookie that holds the session secret, which scripts on
 // the page cannot read and other web sites cannot send.
 //
+// Browsers send a cookie of 127.0.0.1 to every port of this computer, so a
+// program of another account that the browser visits would get the cookie
+// too. Each request must also carry the window's token in the X-Saya header.
+// The window gets the token after # in the address it is sent to, which
+// browsers never send anywhere, and keeps it for itself.
+//
 // A second start of saya, and later "saya stop-work", reach the running Saya
 // through the control secret, kept in a file that only the user can read.
 
@@ -35,6 +41,7 @@ const codeLife = 30 * time.Second
 type door struct {
 	mu      sync.Mutex
 	session string
+	token   string // for the X-Saya header, made with each session
 	control string
 	codes   map[string]time.Time // one-time codes and when they stop working
 }
@@ -48,7 +55,7 @@ func randomText() string {
 }
 
 func newDoor() *door {
-	return &door{session: randomText(), control: randomText(), codes: map[string]time.Time{}}
+	return &door{session: randomText(), token: randomText(), control: randomText(), codes: map[string]time.Time{}}
 }
 
 // WindowCode makes a code that opens the window once.
@@ -104,15 +111,22 @@ func (d *door) hasSession(r *http.Request) bool {
 	return same(c.Value, d.session)
 }
 
-// newSession makes a fresh session secret each time a window code is spent,
-// so that a code someone else caught first gives them a session that ends
-// as soon as Saya is opened again. A window opened before then has to be
-// opened again too.
-func (d *door) newSession() string {
+// hasToken is true when t is the token of the current session.
+func (d *door) hasToken(t string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.session = randomText()
-	return d.session
+	return same(t, d.token)
+}
+
+// newSession makes a fresh session secret and token each time a window code
+// is spent, so that a code someone else caught first gives them a session
+// that ends as soon as Saya is opened again. A window opened before then has
+// to be opened again too.
+func (d *door) newSession() (session, token string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.session, d.token = randomText(), randomText()
+	return d.session, d.token
 }
 
 // onThisComputer refuses names other than this computer's own, which stops
@@ -135,17 +149,21 @@ func onThisComputer(w http.ResponseWriter, r *http.Request) bool {
 
 // guard keeps other web sites and other programs from controlling Saya.
 // Web sites can neither use this address's name nor set the header, and only
-// the window has the cookie.
+// the window has both the cookie and the token.
 func (e *Engine) guard(f http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !onThisComputer(w, r) {
 			return
 		}
-		if r.Method != http.MethodGet && r.Header.Get("X-Saya") == "" {
+		t := r.Header.Get("X-Saya")
+		if t == "" && r.Method == http.MethodGet && r.URL.Path == "/api/live" {
+			t = r.URL.Query().Get("t") // the page follows this with EventSource, which cannot set a header
+		}
+		if t == "" {
 			fail(w, http.StatusForbidden, "The X-Saya header is missing.")
 			return
 		}
-		if !e.door.hasSession(r) {
+		if !e.door.hasSession(r) || !e.door.hasToken(t) {
 			fail(w, http.StatusForbidden, "This window is not allowed to control Saya. Open Saya again from the applications menu.")
 			return
 		}
@@ -172,8 +190,9 @@ func (e *Engine) openWindow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e.Home.RemoveLauncher(code)
-	http.SetCookie(w, &http.Cookie{Name: cookieName(r.Host), Value: e.door.newSession(), Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	http.Redirect(w, r, "/"+news(r.URL.Query()), http.StatusSeeOther)
+	session, token := e.door.newSession()
+	http.SetCookie(w, &http.Cookie{Name: cookieName(r.Host), Value: session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.Redirect(w, r, "/"+news(r.URL.Query())+"#t="+token, http.StatusSeeOther)
 }
 
 const controlHeader = "X-Saya-Control"
