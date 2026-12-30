@@ -52,8 +52,12 @@ type TaskResult struct {
 	Passed   bool   `json:"passed"`
 	Tries    int    `json:"tries"`
 	Retried  bool   `json:"retried,omitempty"`
-	Note     string `json:"note,omitempty"`
-	Excerpt  string `json:"excerpt,omitempty"`
+	// Unasked says the engine never gave an answer to judge: the question, or
+	// its corrective retry, could not be asked. Such a row fails, but it says
+	// nothing about the model's answers, so comparisons can leave it out.
+	Unasked bool   `json:"unasked,omitempty"`
+	Note    string `json:"note,omitempty"`
+	Excerpt string `json:"excerpt,omitempty"`
 }
 
 // Result is what the suite said about one model. Ran is false when the suite
@@ -66,9 +70,10 @@ type Result struct {
 	Tasks  []TaskResult `json:"tasks"`
 	Passed int          `json:"passed"`
 	Total  int          `json:"total"`
-	// Unasked is how many questions could not be asked at all — the engine
-	// stopped, the time ran out. They fail on their own rows; the count
-	// lets a comparison say when it compared less than the whole suite.
+	// Unasked is how many questions the engine never answered — the engine
+	// stopped, the time ran out — whether on the first ask or on a corrective
+	// retry. They fail on their own rows, marked Unasked; the count lets a
+	// comparison say when it compared less than the whole suite.
 	Unasked int `json:"unasked,omitempty"`
 	// Dropped is how many questions were left out before the suite ran,
 	// because they did not fit the window the model runs with. They were
@@ -123,6 +128,7 @@ func Run(ctx context.Context, a Asker, model string, tasks []Task) (Result, erro
 		switch {
 		case err != nil:
 			tr.Note = "the question could not be asked: " + err.Error()
+			tr.Unasked = true
 			res.Unasked++
 		default:
 			note, ok := check(t, text)
@@ -140,6 +146,7 @@ func Run(ctx context.Context, a Asker, model string, tasks []Task) (Result, erro
 					// among the questions that could not be asked, and the
 					// last answer that was taken stays as the excerpt.
 					note = "the question could not be asked again: " + rerr.Error()
+					tr.Unasked = true
 					res.Unasked++
 					break
 				}

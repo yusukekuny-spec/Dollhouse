@@ -86,7 +86,9 @@ func fitPlan(need, expert int, hasExperts bool, card, ram int) (string, string) 
 	switch {
 	case need <= card:
 		return library.Good, fmt.Sprintf("Its %d MiB of weights fit the %d MiB the cards have free, which is fastest.", need, card)
-	case hasExperts && need > card && need-card <= expert && expert <= ram:
+	case hasExperts && need > card && need-card <= expert && need-card <= ram:
+		// Only the part beyond the cards goes to system memory, so only that
+		// part has to fit there, not every expert.
 		return library.Good, fmt.Sprintf("It needs %d MiB and the cards have %d MiB free; the %d MiB of experts beyond that stay in system memory, which costs little for a model with experts.", need, card, need-card)
 	case need <= card+ram:
 		return library.Slow, fmt.Sprintf("It needs %d MiB and this computer has %d MiB free between the cards and system memory; about %d MiB would run from system memory, so replies come slower.", need, card+ram, need-card)

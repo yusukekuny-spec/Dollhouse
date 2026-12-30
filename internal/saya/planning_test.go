@@ -20,7 +20,11 @@ func TestFitPlan(t *testing.T) {
 		{"all on the cards", 20000, 0, false, 24000, 30000, library.Good},
 		{"exactly what the cards have free", 24000, 0, false, 24000, 30000, library.Good},
 		{"experts beyond the cards stay in system memory", 20000, 15000, true, 8000, 30000, library.Good},
-		{"experts too big for system memory", 20000, 40000, true, 8000, 30000, library.Slow},
+		// Only the 12000 MiB beyond the cards go to system memory, so that is
+		// what must fit there; the old case gave 40000 MiB of experts to a
+		// 20000 MiB model, which cannot happen. See TestFitPlanWeighsOnlyTheOverflow.
+		{"experts beyond the cards do not fit system memory", 20000, 15000, true, 8000, 10000, library.None},
+		{"more than the experts spills over", 20000, 5000, true, 8000, 30000, library.Slow},
 		{"partly in system memory", 20000, 0, false, 8000, 30000, library.Slow},
 		{"nowhere to put it", 20000, 0, false, 100, 100, library.None},
 	}

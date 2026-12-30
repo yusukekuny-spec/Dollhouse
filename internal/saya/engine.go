@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -482,6 +484,17 @@ func (e *Engine) takeRoom(ctx context.Context) error {
 
 func (e *Engine) giveRoom() { <-e.room }
 
+// tryRoom takes the room only if it is free right now. Unlike takeRoom it
+// never waits and never stops tuning: it is for work that can be put off.
+func (e *Engine) tryRoom() bool {
+	select {
+	case e.room <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
 // refreshDevices looks at the cards and their free memory, as llama.cpp sees them.
 func (e *Engine) refreshDevices(ctx context.Context) error { return e.refreshCards(ctx, false) }
 
@@ -577,10 +590,15 @@ func (e *Engine) placeLocked(device string) int {
 			return i
 		}
 	}
+	// A name that holds no number, or a number past the cards seen now, is no
+	// card at all: guessing card 0 or the last card would charge memory to a
+	// card that does not hold it.
 	digits := strings.TrimLeft(device, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
-	n := 0
-	fmt.Sscanf(digits, "%d", &n)
-	return min(n, max(len(e.devices)-1, 0))
+	n, err := strconv.Atoi(digits)
+	if err != nil || n < 0 || n >= len(e.devices) {
+		return -1
+	}
+	return n
 }
 
 // oursLocked is what loaded models take on a card.
@@ -1150,8 +1168,8 @@ func (e *Engine) shares(ctx context.Context, build string) ([]llama.Share, error
 	var out []llama.Share
 	for _, d := range realCards(devs, e.computer) {
 		reserve := 0
-		if len(e.devices) > 0 {
-			reserve = e.owedLocked(e.placeLocked(d.ID))
+		if place := e.placeLocked(d.ID); len(e.devices) > 0 && place >= 0 {
+			reserve = e.owedLocked(place)
 		}
 		out = append(out, llama.Share{Device: d.ID, Reserve: reserve})
 	}
@@ -1235,27 +1253,39 @@ func (e *Engine) migrateLocked() bool {
 		if old == now {
 			continue
 		}
-		for key, rec := range e.state.Tuned {
-			if strings.Contains(key, "/"+old+"/") {
-				delete(e.state.Tuned, key)
-				e.state.Tuned[strings.Replace(key, "/"+old+"/", "/"+now+"/", 1)] = rec
-				moved = true
+		inside := func(key string) (string, bool) {
+			if !strings.Contains(key, "/"+old+"/") {
+				return "", false
 			}
+			return strings.Replace(key, "/"+old+"/", "/"+now+"/", 1), true
 		}
-		for key, list := range e.state.Unfit {
-			if rest, ok := strings.CutPrefix(key, old+"/"); ok {
-				delete(e.state.Unfit, key)
-				e.state.Unfit[now+"/"+rest] = list
-				moved = true
-			}
+		prefix := func(key string) (string, bool) {
+			rest, ok := strings.CutPrefix(key, old+"/")
+			return now + "/" + rest, ok
 		}
-		for key, why := range e.state.PackFault {
-			if rest, ok := strings.CutPrefix(key, old+"/"); ok {
-				delete(e.state.PackFault, key)
-				e.state.PackFault[now+"/"+rest] = why
-				moved = true
-			}
+		moved = rekey(e.state.Tuned, inside) || moved
+		moved = rekey(e.state.Unfit, prefix) || moved
+		moved = rekey(e.state.PackFault, prefix) || moved
+	}
+	return moved
+}
+
+// rekey moves the entries that rename gives a new key. The keys are listed
+// first and moved after, because keys added to a map while ranging over it
+// may or may not be visited. An entry already kept under the new key is the
+// newer one, so it stays and the old entry is only dropped.
+func rekey[V any](m map[string]V, rename func(string) (string, bool)) bool {
+	moved := false
+	for _, key := range slices.Collect(maps.Keys(m)) {
+		to, ok := rename(key)
+		if !ok || to == key {
+			continue
 		}
+		if _, had := m[to]; !had {
+			m[to] = m[key]
+		}
+		delete(m, key)
+		moved = true
 	}
 	return moved
 }
@@ -1406,7 +1436,10 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 			e.leases = append(e.leases, l)
 			e.noteLocked("ok", "%s now has %s.", e.whoLocked(module), describe(vram, ram))
 			e.mu.Unlock()
-			return l, nil
+			// A copy goes back: the kept lease is changed under e.mu by renewals,
+			// and callers read the returned one without the lock.
+			cp := *l
+			return &cp, nil
 		}
 		e.mu.Unlock()
 		before, freed := e.freeOn(waitOn, victim)
@@ -1615,7 +1648,7 @@ func (e *Engine) roomToGrowLocked(r *running) bool {
 	mine := 0
 	for name, mib := range r.cards {
 		card := e.placeLocked(name)
-		if mib > 0 && slices.ContainsFunc(e.leases, func(l *lease) bool { return l.Card == card }) {
+		if mib > 0 && card >= 0 && slices.ContainsFunc(e.leases, func(l *lease) bool { return l.Card == card }) {
 			return false
 		}
 		mine += mib
@@ -1769,7 +1802,11 @@ func (e *Engine) housekeeping() {
 		if id == "" {
 			id, why = sleepy, "because nobody used it for a while"
 		}
-		if id != "" && e.takeRoom(e.ctx) == nil {
+		// The room is only tried, never waited for: a load holds it through its
+		// test questions, which can take many minutes, and this loop also ends
+		// leases and watches memory pressure. A busy room means the next pass
+		// tries again.
+		if id != "" && e.tryRoom() {
 			e.mu.Lock()
 			r, idle := e.running[id], false
 			if r != nil {

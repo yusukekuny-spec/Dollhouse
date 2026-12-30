@@ -170,6 +170,42 @@ func estimateTokens(prompt string) int {
 	return words + words/2 + 16
 }
 
+// comparedPercents is the share of questions each run passed, counted only
+// over the questions both runs answered. A question one side never answered
+// (the engine stopped, the time ran out) says nothing about that side's
+// answers; counted as a failure, a start that ran out of time would lower the
+// bar a worse change has to clear. Results without rows, as some callers
+// build, fall back to the whole suite's percent.
+func comparedPercents(base, win eval.Result) (float64, float64) {
+	if len(base.Tasks) == 0 || len(win.Tasks) == 0 {
+		return base.Percent(), win.Percent()
+	}
+	answered := map[string]bool{} // passed, by ID, on the start's answered rows
+	for _, t := range base.Tasks {
+		if !t.Unasked {
+			answered[t.ID] = t.Passed
+		}
+	}
+	both, basePassed, winPassed := 0, 0, 0
+	for _, t := range win.Tasks {
+		passed, ok := answered[t.ID]
+		if !ok || t.Unasked {
+			continue
+		}
+		both++
+		if passed {
+			basePassed++
+		}
+		if t.Passed {
+			winPassed++
+		}
+	}
+	if both == 0 {
+		return 0, 0 // nothing in common to compare: refuse nothing
+	}
+	return 100 * float64(basePassed) / float64(both), 100 * float64(winPassed) / float64(both)
+}
+
 // unaskedClause names how many questions the suite could not ask, in the one
 // wording the record line and the gate's note share, so the two cannot drift.
 func unaskedClause(n int) string {
@@ -228,8 +264,9 @@ func qualityGate(base eval.Result, baseErr error, win eval.Result, winErr error)
 		return false, ""
 	}
 	miss := base.Unasked + win.Unasked
-	if win.Percent() < base.Percent() {
-		note = fmt.Sprintf("The private suite said the answers got worse — %d%% with the change against %d%% with the start — so nothing was changed", int(win.Percent()), int(base.Percent()))
+	basePct, winPct := comparedPercents(base, win)
+	if winPct < basePct {
+		note = fmt.Sprintf("The private suite said the answers got worse — %d%% with the change against %d%% with the start — so nothing was changed", int(winPct), int(basePct))
 		if miss > 0 {
 			note += "; " + unaskedClause(miss) + " inside the time allowed"
 		}

@@ -35,17 +35,17 @@ func (t *timing) add(d time.Duration) {
 	t.Max = max(t.Max, ms)
 }
 
-// requestMetrics is what the relay has served since Saya opened. Completed
-// counts every request that came in; Failures are those that did not finish
+// requestMetrics is what the relay has served since Saya opened. Total
+// counts every request that came in, finished well or not; Failures are those that did not finish
 // well: turned away, broken, or left mid-answer. A measure a request never
 // reached is not counted in it, so the counts of the phases differ and say
 // how many requests reached each.
 type requestMetrics struct {
-	Completed uint64 `json:"completed"`
-	Failures  uint64 `json:"failures"`
-	Latency   timing `json:"latency"`           // the whole request, beginning to end
-	Wait      timing `json:"wait"`              // held and queued before the engine was reached
-	First     timing `json:"stream_first_body"` // a streamed answer's first byte; nothing when none streamed
+	Total    uint64 `json:"total"` // every request, failures included; it was "completed", which read as only the good ones
+	Failures uint64 `json:"failures"`
+	Latency  timing `json:"latency"`           // the whole request, beginning to end
+	Wait     timing `json:"wait"`              // held and queued before the engine was reached
+	First    timing `json:"stream_first_body"` // a streamed answer's first byte; nothing when none streamed
 }
 
 // recordRequest counts one request that pass took in.
@@ -53,7 +53,7 @@ func (e *Engine) recordRequest(latency, wait, first time.Duration, success bool)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	m := &e.metrics
-	m.Completed++
+	m.Total++
 	if !success {
 		m.Failures++
 	}

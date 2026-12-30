@@ -5,10 +5,12 @@
 package monitor
 
 import (
+	"cmp"
 	"fmt"
 	"io/fs"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -115,7 +117,7 @@ type Card struct {
 	VRAMTotalBytes uint64
 	TempC          float64 // the edge sensor
 	JunctionC      float64 // the hottest spot on the chip, when the kernel names one
-	PowerW         float64 // the board's average draw
+	PowerW         float64 // the board's average draw, or its draw now where the kernel gives only that
 }
 
 var cardNode = regexp.MustCompile(`^card\d+$`)
@@ -127,6 +129,9 @@ func Cards(fsys fs.FS) []Card {
 	if err != nil {
 		return nil
 	}
+	// ReadDir sorts by name, which puts card10 before card2; node order is
+	// by number.
+	slices.SortStableFunc(entries, func(a, b fs.DirEntry) int { return cmp.Compare(nodeNumber(a.Name()), nodeNumber(b.Name())) })
 	var out []Card
 	for _, e := range entries {
 		name := e.Name()
@@ -158,6 +163,15 @@ func Cards(fsys fs.FS) []Card {
 	return out
 }
 
+// nodeNumber is the number in a node name such as "card12", or -1.
+func nodeNumber(name string) int {
+	n, err := strconv.Atoi(strings.TrimPrefix(name, "card"))
+	if err != nil || !cardNode.MatchString(name) {
+		return -1
+	}
+	return n
+}
+
 // cardSensors reads the card's temperature and power, which the kernel keeps
 // under an hwmon folder of its own. Temperatures are in millidegrees and
 // power in microwatts; junk reads as zero.
@@ -181,9 +195,15 @@ func cardSensors(fsys fs.FS, dir string) (tempC, junctionC, powerW float64) {
 			junctionC = labelledTemp(fsys, base, "junction")
 		}
 		if powerW == 0 {
-			if b, err := fs.ReadFile(fsys, base+"power1_average"); err == nil {
-				u, _ := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
-				powerW = u / 1e6
+			// Newer kernels drop power1_average on some cards and keep only
+			// power1_input, the reading of the moment.
+			for _, f := range []string{"power1_average", "power1_input"} {
+				if b, err := fs.ReadFile(fsys, base+f); err == nil {
+					u, _ := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
+					if powerW = u / 1e6; powerW > 0 {
+						break
+					}
+				}
 			}
 		}
 	}

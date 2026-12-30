@@ -75,19 +75,24 @@ func Match(ctx context.Context, model string, builds []string, run Runner) (Matc
 	if len(measured) == 0 {
 		return out, nil // nothing could be measured; the reasons say why
 	}
-	best := measured[0]
-	for _, x := range measured[1:] {
-		if x.Speed > best.Speed {
-			best = x
+	// The fastest and the next fastest, by position so that two races of the
+	// same build are still two races. Ties keep the order they were run in.
+	bi := 0
+	for i, x := range measured {
+		if x.Speed > measured[bi].Speed {
+			bi = i
 		}
 	}
+	best := measured[bi]
 	out.Best = best.Build
 	if len(measured) > 1 {
-		// The next fastest is the best without the winner.
-		next := measured[0]
-		if next.Build == best.Build {
-			next = measured[1]
+		ni := -1
+		for i, x := range measured {
+			if i != bi && (ni < 0 || x.Speed > measured[ni].Speed) {
+				ni = i
+			}
 		}
+		next := measured[ni]
 		if next.Speed > 0 {
 			out.Gap = best.Speed/next.Speed - 1
 			out.Change = Compare(*next.Report, *best.Report).Change

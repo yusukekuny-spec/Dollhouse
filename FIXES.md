@@ -1,0 +1,77 @@
+# Fixes after the code review
+
+Every change made to the project after the review, why it was made, and the test that covers it. Each new test was also run against the original code. The five tests in `internal/saya/fixes_test.go` that still compile against the original code all fail there and pass here. The rest of the tests rely on things this change adds, such as the new `Unasked` field, so they could not be run against the original code.
+
+New tests live in a `fixes_test.go` file in each package they cover. The whole change is the commit that adds this file, on top of the import of the original archive.
+
+## Bugs fixed
+
+### 1. The engine's background loop could freeze during a long load
+- **What was wrong:** `housekeeping` waited for the room (`takeRoom`) with no time limit before unloading an idle model. A load keeps the room through its two test questions, which can take up to 26 minutes. While it waited, leases didn't expire, the stall refusals weren't updated, modules weren't checked, and nothing was loaded ahead.
+- **What changed:** a new `tryRoom` in `internal/saya/engine.go` takes the room only if it is free right now. `housekeeping` uses it, and when the room is busy the next pass tries again 5 seconds later.
+- **Test:** `TestHousekeepingDoesNotWaitForTheRoom` holds the room, then checks that `housekeeping` returns, still ends an expired lease, and leaves the model alone. Once the room is free, the model is unloaded.
+
+### 2. Data race on leases
+- **What was wrong:** `lease` returned the same `*lease` kept in `e.leases`. The HTTP handler encodes it after the lock is released (`http.go`), while `RenewLease` writes `Until` under the lock. The race checker flags this.
+- **What changed:** `lease` in `engine.go` now returns a copy.
+- **Test:** `TestLeaseReturnsACopy` checks that the returned lease is not the kept one, and renews while encoding, under `-race`.
+
+### 3. Wrong gap in build matches
+- **What was wrong:** `Match` in `internal/benchmark/match.go` compared the winner with the first build that ran, not the second fastest. With speeds 10, 30 and 20 it reported 200% faster when the answer is 50%, and the test-by-test change compared the wrong reports.
+- **What changed:** it now finds the fastest and the second fastest by position, so two races of the same build stay separate.
+- **Test:** `TestMatchGapIsAgainstTheRunnerUp`, with three builds.
+
+### 4. The quality check could let a worse change through
+- **What was wrong:** `qualityGate` in `internal/saya/eval.go` compared whole-suite percentages that count unanswered questions as failures. If the starting settings ran out of time on some questions, a change that answered worse could still clear the lower bar.
+- **What changed:** the new `comparedPercents` counts only questions that both runs answered. Rows now carry an `Unasked` flag, set in `eval.Run` (`internal/eval/eval.go`), so the gate can tell which rows were answered. Results without rows fall back to the old percent. The notes about unasked questions are unchanged.
+- **Tests:** `TestQualityGateComparesOnlyAnsweredQuestions` covers a change that looks better overall but is worse on the shared questions, and one that is just as good. `TestRowsTheEngineNeverAnsweredAreMarked` covers the flag.
+
+### 5. System memory promises ignored other programs
+- **What was wrong:** `planLeaseLocked` in `internal/saya/scheduling.go` checked a promise only against total memory minus a spare and Saya's own use. It could promise memory that other programs were already using.
+- **What changed:** a promise of system memory must also fit what is free now (`Memory.Available`), plus what unloading every loaded model could give back. The old budget check still applies as well.
+- **Test:** `TestSystemMemoryPromiseNeedsFreeMemory`: 8 GB with 2 GB free is refused, and 1 GB is granted.
+
+### 6. Unknown card names were charged to card 0
+- **What was wrong:** `placeLocked` in `engine.go` turned any card name without a number (such as "CPU") into card 0, and a number past the known cards into the last card. Memory was then charged to the wrong card without any warning.
+- **What changed:** such names now give -1, meaning no card. The two callers that could get -1 handle it: `roomToGrowLocked` doesn't match it against RAM-only leases, and `shares` reserves nothing on it.
+- **Test:** `TestUnknownCardNamesAreNoCard`.
+
+## Smaller problems fixed
+
+### 7. Fit plan weighed every expert instead of the overflow
+- **What was wrong:** `fitPlan` in `internal/saya/planning.go` required all of a model's experts to fit system memory, when only the part beyond the cards goes there.
+- **What changed:** the condition is now `need-card <= ram`.
+- **Tests:** `TestFitPlanWeighsOnlyTheOverflow`. One case in `TestFitPlan` gave a 20000 MiB model 40000 MiB of experts, which can't happen, so I replaced it with two realistic cases: overflow that doesn't fit (None) and more than the experts spilling over (Slow).
+
+### 8. Moving records to a new computer fingerprint could lose the newer record
+- **What was wrong:** `migrateLocked` in `engine.go` added keys to maps it was looping over, which Go may or may not visit. It also overwrote any record already kept under the new fingerprint.
+- **What changed:** a small generic `rekey` lists the keys first and moves them after. A record already under the new key is newer, so it stays and the old one is dropped.
+- **Test:** `TestMigrationKeepsTheNewerRecord`.
+
+### 9. Card order and power readings
+- **What was wrong:** `monitor.Cards` listed cards in name order (card10 before card2), and read only `power1_average`, which newer kernels leave out on some cards.
+- **What changed:** cards are sorted by node number (`nodeNumber`), and the power reading falls back to `power1_input`.
+- **Test:** `TestCardsInNodeOrderWithEitherPowerFile` in `internal/monitor/fixes_test.go`.
+
+### 10. The metrics count called "completed" included failures
+- **What was wrong:** in `/api/metrics`, `requests.completed` counted every request, including failed ones.
+- **What changed:** the field is now `Total`, `"total"` in JSON, in `internal/saya/metrics.go`. The window doesn't read `/api/metrics`, so nothing else needed to change. Any outside script that reads `completed` needs the new name.
+- **Tests:** the existing metrics tests now use the new name.
+
+## Left as it was, and why
+
+- **A pack's test questions still hold the room (review item 2).** Releasing the room during `sane` would mean deciding how a model that is half loaded counts its memory. Today its card and system memory are only recorded after the check, so leases and other loads would misjudge what is free. Fix 1 removes the worst effect, the frozen background loop. Leases still wait while a check runs, but only for up to `wait_seconds`. A real fix needs that design decision: record the usage before the check, then let go of the room.
+- **A retry the engine couldn't answer still counts as unasked (review item 5).** On a closer look, `TestRunCountsAFailedCorrectingAsk` in `internal/eval/eval_test.go` shows this is intended: a retry the engine couldn't answer is treated like a question it couldn't ask. My review was wrong to call it a bug. I kept the behaviour, corrected the comment on `Result.Unasked` to say so, and marked such rows with the new `Unasked` flag.
+- **The older second program (`cmd/engine` with `cli`, `gateway` and `state`).** I didn't remove it: it is a separate program, and whether to keep it is your call.
+- **Slow tuning tests.** Four tuning tests take about 160 of the saya package's 248 seconds. Speeding them up means making the waits and confirming rounds settable from tests, which touches the tuning code itself, so I left it. To run the race checker anyway, give it a longer limit (`go test -race -timeout 30m ./internal/saya/`), or skip the tuning tests as I did below.
+- **The code questions in the quality check only look for keywords.** That is a design choice about the suite, not a bug.
+
+## Checks run on the fixed code
+
+The results are filled in at the end of this file.
+
+- `go build ./...` and `go vet ./...`: clean.
+- `go test -race` on every package except `internal/saya`: all pass.
+- `go test ./internal/saya/` (no race checker): all pass, 250 seconds.
+- `go test -race -skip TestTuning ./internal/saya/`: all pass, 308 seconds. The tuning tests were skipped only to stay under the race checker's time limit; they pass without it.
+- `scripts/package.sh` was not run, and nothing was tried on a real graphics card.

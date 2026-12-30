@@ -68,6 +68,18 @@ func (e *Engine) planLeaseLocked(vram, ram int) *leasePlan {
 	if ram > budget {
 		return nil
 	}
+	// The budget above counts only Saya's own promises and models, not what
+	// other programs use. So the promise must also fit what the system has
+	// free now, plus what unloading every loaded model could give back.
+	if ram > 0 {
+		reclaim := 0
+		for _, r := range models {
+			reclaim = addMemory(reclaim, r.host)
+		}
+		if ram > addMemory(int(e.computer.Memory.Available>>20), reclaim) {
+			return nil
+		}
+	}
 	slices.SortFunc(models, victimOrder)
 	var best *leasePlan
 	if vram == 0 {

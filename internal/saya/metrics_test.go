@@ -24,7 +24,7 @@ func TestMetricsIsolation(t *testing.T) {
 	if a.metrics.Latency != (timing{Count: 1000, Mean: 500.5, Max: 1000}) {
 		t.Errorf("latency = %+v", a.metrics.Latency)
 	}
-	if a.metrics.First.Count != 0 || b.metrics.Completed != 0 {
+	if a.metrics.First.Count != 0 || b.metrics.Total != 0 {
 		t.Errorf("a phase never reached was counted, or another engine's counting moved: %+v %+v", a.metrics, b.metrics)
 	}
 }
@@ -47,7 +47,7 @@ func TestMetricsPass(t *testing.T) {
 		}
 	}
 	a := e.metrics
-	if a.Completed != 2 || a.Failures != 1 {
+	if a.Total != 2 || a.Failures != 1 {
 		t.Fatalf("%+v", a)
 	}
 	if a.Latency.Count != 2 || a.Wait.Count != 1 || a.First.Count != 1 || a.First.Mean <= 0 || a.First.Max > a.Latency.Max {
@@ -84,7 +84,7 @@ func TestMetricsEndpoint(t *testing.T) {
 	if strings.Contains(body, "private-prompt") {
 		t.Error("the endpoint showed what was asked")
 	}
-	if res.Requests.Completed != 1 || res.Requests.Latency.Count != 1 || res.Requests.First.Count != 1 {
+	if res.Requests.Total != 1 || res.Requests.Latency.Count != 1 || res.Requests.First.Count != 1 {
 		t.Errorf("%+v", res.Requests)
 	}
 	if len(res.Cards) != 1 || res.Cards[0].Name != "card1" || res.Cards[0].VRAMTotalBytes != 24<<30 {
