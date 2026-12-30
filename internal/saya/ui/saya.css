@@ -188,3 +188,10 @@ nav .none { font-size: 13px; color: #958c9f; padding: 2px 12px 4px; }
 #workspace textarea { width:100%; min-height:90px; resize:vertical; }
 #workspace pre { white-space:pre-wrap; }
 #panelStatus { color:var(--saya); }
+
+#workspace .milestone input[type=checkbox] { width:18px; height:18px; }
+#workspace .milestone select { width:auto; max-width:155px; }
+#workspace .milestone input.grow { width:auto; min-width:150px; flex:1; }
+#workspace .milestone:has(:checked[type=checkbox]) .grow { text-decoration:line-through; opacity:.7; }
+#workspace .sheet { margin-block:10px; }
+#workspace .field input, #workspace .field select { width:100%; }

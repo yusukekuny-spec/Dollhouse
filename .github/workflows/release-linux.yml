@@ -19,7 +19,10 @@ jobs:
         with:
           go-version: '1.25.x'
           cache: false
-      - run: bash scripts/release-linux.sh both
+      - run: |
+          node --check --input-type=module < internal/saya/ui/saya.js
+          node --check --input-type=module < internal/saya/ui/manager.js
+          bash scripts/release-linux.sh both
       - uses: actions/upload-artifact@v4
         with:
           name: saya-linux
@@ -41,7 +44,7 @@ jobs:
         run: |
           cd dist
           sha256sum -c SHA256SUMS
-          gh release create v0.4.7-rc.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Saya 0.4.7 RC 1 · Linux x86-64" \
-            --notes 'Startup checks retry missed answers and clear legacy recall failures. Quit the old instance before upgrading. No Chromium. AppImage needs system Python 3, PyGObject, GTK 4 and WebKitGTK 6.0. Choose the AppImage (chmod +x) or the native CachyOS package (sudo pacman -U). Quit any existing instance first. Engines and model weights are installed during setup. Caldera needs Git and a C++ compiler. No runtime or GPU tests were run for this preview.' \
+          gh release create v0.6.0-rc.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Saya 0.6.0 RC 1 · Linux x86-64" \
+            --notes 'Manager game briefs, local project storage, diagnostic reports, compatible engine selection, startup checks and opt-in module messaging. Piya interviews and automated execution are future work. Quit the old instance before upgrading. No Chromium. AppImage needs system Python 3, PyGObject, GTK 4 and WebKitGTK 6.0. Choose the AppImage (chmod +x) or the native CachyOS package (sudo pacman -U). Quit any existing instance first. Engines and model weights are installed during setup. Caldera needs Git and a C++ compiler. No runtime or GPU tests were run for this preview.' \
             *.AppImage *.pkg.tar.zst SHA256SUMS

@@ -2,11 +2,12 @@
 
 <p align="center"><b>Run a model on your PC. Chat in Saya’s GTK desktop window or connect your apps to the same model.</b></p>
 
-<p align="center">0.4.6 preview · Linux x86-64 · CachyOS and AppImage</p>
+<p align="center">0.6.0 preview · Linux x86-64 · CachyOS and AppImage</p>
 
 <p align="center">
   <a href="https://github.com/yusukekuny-spec/Saya/releases">Downloads</a> ·
   <a href="#get-started">Get started</a> ·
+  <a href="#develop-a-game">Manager</a> ·
   <a href="#connect-an-application">Connect an app</a> ·
   <a href="docs/TECHNICAL.md">Technical guide</a>
 </p>
@@ -26,12 +27,12 @@ Quit any running copy of Saya before installing. Choose one format. Both use the
 
 ### CachyOS
 
-[**Download Saya for CachyOS**](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.6-rc.1/saya-cachyos-0.4.6-1-x86_64.pkg.tar.zst) · Recommended
+[**Download Saya for CachyOS**](https://github.com/yusukekuny-spec/Saya/releases/download/v0.6.0-rc.1/saya-cachyos-0.6.0-1-x86_64.pkg.tar.zst) · Recommended
 
 Save it to Downloads, then run this command and open **Saya** from the applications menu.
 
 ```bash
-sudo pacman -U ~/Downloads/saya-cachyos-0.4.6-1-x86_64.pkg.tar.zst
+sudo pacman -U ~/Downloads/saya-cachyos-0.6.0-1-x86_64.pkg.tar.zst
 ```
 
 <details>
@@ -45,9 +46,10 @@ Paste this block into Bash to download the package, verify its checksum, install
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   cd "$work"
-  pkg=saya-cachyos-0.4.6-1-x86_64.pkg.tar.zst
-  curl -fL -o "$pkg" "https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.6-rc.1/saya-cachyos-0.4.6-1-x86_64.pkg.tar.zst"
-  echo "27abec943a2a3cf01f557318248e4be089e1ec0ce082f5612846d422121743c7  $pkg" | sha256sum -c -
+  pkg=saya-cachyos-0.6.0-1-x86_64.pkg.tar.zst
+  curl -fL -o "$pkg" "https://github.com/yusukekuny-spec/Saya/releases/download/v0.6.0-rc.1/saya-cachyos-0.6.0-1-x86_64.pkg.tar.zst"
+  curl -fL -o SHA256SUMS https://github.com/yusukekuny-spec/Saya/releases/download/v0.6.0-rc.1/SHA256SUMS
+  sha256sum --ignore-missing -c SHA256SUMS
   sudo pacman -U "./$pkg"
 ) && /usr/bin/saya
 ```
@@ -65,7 +67,7 @@ To run at login, quit Saya and run `systemctl --user enable --now saya.service`.
 
 ### AppImage
 
-[Download the AppImage](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.6-rc.1/Saya-0.4.6-x86_64.AppImage)
+[Download the AppImage](https://github.com/yusukekuny-spec/Saya/releases/download/v0.6.0-rc.1/Saya-0.6.0-x86_64.AppImage)
 
 In your file manager, open **Properties → Permissions**, allow execution, then double-click Saya.
 
@@ -77,12 +79,12 @@ Requires Python 3, PyGObject, GTK 4 and WebKitGTK 6.0.
 From the download folder, run the following in Bash.
 
 ```bash
-echo "05f532db5e65bc1bf34417d6467ade03bf9ff45d997933b83da6602724300865  Saya-0.4.6-x86_64.AppImage" | sha256sum -c - &&
-chmod +x Saya-0.4.6-x86_64.AppImage &&
-./Saya-0.4.6-x86_64.AppImage
+curl -fL https://github.com/yusukekuny-spec/Saya/releases/download/v0.6.0-rc.1/SHA256SUMS | sha256sum --ignore-missing -c - &&
+chmod +x Saya-0.6.0-x86_64.AppImage &&
+./Saya-0.6.0-x86_64.AppImage
 ```
 
-If FUSE is unavailable, run `./Saya-0.4.6-x86_64.AppImage --appimage-extract-and-run`.
+If FUSE is unavailable, run `./Saya-0.6.0-x86_64.AppImage --appimage-extract-and-run`.
 
 
 
@@ -106,6 +108,16 @@ On CachyOS install them with `sudo pacman -S --needed python-gobject gtk4 webkit
 Without a registered tray, closing a desktop session requests shutdown. A separately started `saya serve` session stays headless until you explicitly quit.
 
 > **Preview status** · These packages have not been runtime-tested. The [Radeon engine recommendations](docs/TECHNICAL.md#models-and-hardware) are defaults awaiting hardware verification.
+
+## Develop a game
+
+Open **Manager → Develop a game**. Start with a title, describe the player’s goal and choose what belongs in the first playable build. Save your work before leaving. Manager can resume the most recently saved active project, archive a project or restore it.
+
+Use **Copy brief** for a Markdown handoff. **Review** sends the draft to a local model you select. Review suggestions remain separate from your decisions. Milestone owners are labels. Automated interviews and game production are planned for later releases.
+
+## Diagnose a problem
+
+**Report a problem → Save report** writes a ZIP on your computer. Inspect it before sharing. **Startup checks** shows recent final replies locally. To change a model’s engine, stop it and open **Models → Engine**. Select Automatic to allow fallback.
 
 ## Connect an application
 

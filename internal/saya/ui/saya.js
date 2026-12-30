@@ -78,7 +78,7 @@ function drawSide() {
   const one = (id, mark, name, role, light, color, cls = "") =>
     `<button class="tab ${cls}" data-act="tab" data-id="${esc(id)}" style="--c:${esc(color)}" ${tab === id ? 'aria-current="page"' : ""}>${mark}<span><b>${esc(name)}</b><small>${esc(role)}</small></span>${light}</button>`;
   const mine = S.jobs.length || S.tuning || loaded().some((m) => m.state === "loading") ? "busy" : loaded().length ? "on" : "";
-  let h = one("saya", '<img src="icon.svg" alt="">', "Saya", "The engine", lamp(mine, mineWords), "var(--saya)", "main") + '<div class="group">Modules</div>';
+  let h = one("saya", '<img src="icon.svg" alt="">', "Saya", "The engine", lamp(mine, mineWords), "var(--saya)", "main") + '<button class="tab" data-act="projects"><span class="mark" style="--c:#8a6fd1">M</span><span><b>Manager</b><small>Projects and game briefs</small></span></button><div class="group">Modules</div>';
   const mark = (m) => `<span class="mark" aria-hidden="true">${esc(m.name[0].toUpperCase())}</span>`;
   const real = S.modules.filter(setUp), examples = S.modules.filter((m) => !setUp(m));
   for (const m of real) {
@@ -86,7 +86,7 @@ function drawSide() {
     h += one(m.id, mark(m), m.name, m.role, lamp(light, theirs), m.color);
   }
   if (!real.length) h += '<div class="none">None set up yet</div>';
-  if (examples.length) h += '<div class="group">Examples, not set up yet</div>' + examples.map((m) => one(m.id, mark(m), m.name, m.role, '<span class="hide">, example, not set up</span>', m.color, "example")).join("");
+  if (examples.length) h += '<div class="group">Examples, not set up yet</div>' + examples.map((m) => one(m.id, mark(m), m.id === "manager" ? "Manager API" : m.name, m.role, '<span class="hide">, example, not set up</span>', m.color, "example")).join("");
   h += one("new", '<span class="mark">+</span>', "Add a module", "", "", "", "add");
   put("side", h + `<div class="group">Support</div>${btn("report", "Report a problem")}`);
 }
