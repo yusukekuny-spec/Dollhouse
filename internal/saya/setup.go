@@ -571,11 +571,9 @@ func (e *Engine) restart() {
 		// Bounded as in Unload: the room is held, and a long reply would
 		// otherwise keep every load and lease waiting. A model still busy
 		// keeps its old settings until it is next loaded.
-		ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
-		if e.evict(ctx, r, "to use the new settings") == nil {
+		if e.evictWithin(e.ctx, r, "to use the new settings") == nil {
 			again = append(again, r.id)
 		}
-		cancel()
 	}
 	e.giveRoom()
 	for _, id := range again {

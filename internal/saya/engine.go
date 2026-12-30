@@ -701,6 +701,26 @@ func (e *Engine) idleLocked(except string, onCard int, waiting bool) *running {
 	return best
 }
 
+// evictWait bounds how long an unload waits for a busy model to finish
+// while the room is held: replies have no deadline of their own, and a long
+// one would otherwise keep every load and lease waiting.
+const evictWait = 30 * time.Second
+
+// evictWithin is evict bounded by evictWait. When the bound runs out the
+// model is put back as it was, and the error says it is still answering.
+// The caller holds the room.
+func (e *Engine) evictWithin(ctx context.Context, r *running, why string) error {
+	wait, cancel := context.WithTimeout(ctx, evictWait)
+	defer cancel()
+	if err := e.evict(wait, r, why); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%s is still answering, so there is no room yet; try again in a moment", r.name)
+	}
+	return nil
+}
+
 // evict unloads a model after the replies it is writing are finished.
 // The caller holds the room.
 func (e *Engine) evict(ctx context.Context, r *running, why string) error {
@@ -1135,14 +1155,8 @@ func (e *Engine) launch(ctx context.Context, m library.Model, recipe llama.Recip
 		e.mu.Unlock()
 		// Bounded: the room is held, and a request that slipped in after
 		// the idle check could keep this model busy for a long time.
-		wait, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err := e.evict(wait, other, "to make room for "+m.Name)
-		cancel()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			return nil, fmt.Errorf("%s is still answering, so there is no room for %s yet; try again in a moment", other.name, m.Name)
+		if err := e.evictWithin(ctx, other, "to make room for "+m.Name); err != nil {
+			return nil, err
 		}
 	}
 	return e.run(ctx, m, recipe, filepath.Join(e.Home.Logs(), m.ID+".log"))
@@ -1494,6 +1508,8 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 		}
 		e.mu.Unlock()
 		before, freed := e.freeOn(waitOn, victim)
+		// Not bounded by evictWait: the lease's own context is the bound,
+		// since whoever asks for the memory chose how long to wait for it.
 		if err := e.evict(ctx, victim, "to make room for "+e.who(module)); err != nil {
 			return nil, fmt.Errorf("%s is still busy; try again when it is done", victim.name)
 		}
@@ -1670,10 +1686,7 @@ func (e *Engine) grow() {
 		// keep the model busy for a long time, so the wait is bounded as in
 		// Unload; when it runs out the squeezed model stays as it is and the
 		// next pressure pass tries again.
-		ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
-		evicted := e.evict(ctx, r, "so it can use the memory that became free") == nil
-		cancel()
-		if evicted {
+		if e.evictWithin(e.ctx, r, "so it can use the memory that became free") == nil {
 			again = r.id
 		}
 	}
@@ -1870,9 +1883,7 @@ func (e *Engine) housekeeping() {
 				// wait is bounded as in Unload. This runs on the engine's
 				// own loop, which must not freeze: when the bound runs out
 				// evict puts the model back and the next pass tries again.
-				ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
-				e.evict(ctx, r, why)
-				cancel()
+				e.evictWithin(e.ctx, r, why)
 			}
 			e.giveRoom()
 		}

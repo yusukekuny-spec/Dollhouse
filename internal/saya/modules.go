@@ -699,11 +699,8 @@ func (e *Engine) startServer(r *running) error {
 			return errors.New("there is not enough free memory for it")
 		}
 		// Bounded, because the room is held while a busy model finishes.
-		ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
-		err := e.evict(ctx, other, "to make room for "+r.name)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("%s is still answering, so there is no room yet; try again in a moment", other.name)
+		if err := e.evictWithin(e.ctx, other, "to make room for "+r.name); err != nil {
+			return err
 		}
 		if s.VRAM > 0 {
 			if err := e.refreshDevices(e.ctx); err != nil {
