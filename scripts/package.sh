@@ -8,6 +8,10 @@
 # in which ./scripts/install.sh --arch "gfx1030;gfx1100" --models
 # "qwen4exp;museglimmer" --skip-doctor has run.
 set -eu
+if [ $# -ne 3 ]; then
+	echo 'usage: scripts/package.sh CALDERA_FOLDER "gfx1030 gfx1100" OUT_FOLDER (see the top of this script)' >&2
+	exit 2
+fi
 cd "$(dirname "$0")/.."
 caldera=$1 chips=$2 out=$3
 commit=$(sed -n 's/.*calderaVersion *= *"\([0-9a-f]\{40\}\)".*/\1/p' internal/basalt/basalt.go)

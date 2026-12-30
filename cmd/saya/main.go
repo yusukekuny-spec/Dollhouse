@@ -36,7 +36,7 @@ const help = `Saya runs AI models as fast as this computer can, and shares it wi
   saya version     show which Saya this is
 
 Options for "saya" and "saya serve":
-  --port N         use another port than 8411
+  --port N         use port N instead of 8411
   --network        also let modules on other computers connect, encrypted, on the
                    next port (8412 by default)
   --from FOLDER    take the engine's files from a folder instead of the internet

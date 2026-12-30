@@ -3,6 +3,8 @@
 Saya is a Linux program that runs AI models as fast as the computer allows, tunes itself, and shares the computer's memory between your modules. It has a window with a tab for each module. The first tab is Saya itself.
 
 > **Not yet proven on a graphics card.** Saya was tested with stand-in engines, and with the real llama.cpp on a processor. It has not yet run Qwen 4 35B or Muse Glimmer on a real card. See [What is tested](#what-is-tested).
+>
+> **This branch also holds fixes that are not fully tested yet.** [FIXES.md](FIXES.md) says which ones, and what was left open.
 
 ## Start
 
@@ -13,17 +15,40 @@ If nothing happens when you double click `Saya`, right click it, open **Properti
 
 The first start puts Saya in the applications menu, so the download can be deleted. If the setup is interrupted, it carries on when Saya is opened again. Opening a newer download updates Saya. Opening an older one only opens the Saya you have.
 
-Saya never changes your drivers. An AMD card needs access to `/dev/kfd` and `/dev/dri`, which usually means that your user is in the `render` and `video` groups.
+Saya never changes your drivers. An AMD card needs access to `/dev/kfd` and `/dev/dri`, which usually means that your user is in the `render` and `video` groups: run `sudo usermod -aG render,video $USER`, then log out and in again.
 
 ### Building it
 
 ```sh
 CGO_ENABLED=0 go build -o saya ./cmd/saya   # needs Go 1.24 or newer, and nothing else
 ./saya serve      # without a window and without adding it to the menu
-./saya check      # shows what Saya sees on this computer
+./saya check      # shows what Saya sees on this computer, and changes nothing
+./saya version    # shows which Saya this is
 ```
 
-`scripts/package.sh` makes `Saya.tar.gz`, the one file for users. It adds a ready Caldera for the chips named when it is run, so nothing is compiled on their computers.
+A plain `./saya` installs Saya: it copies itself to `~/.local/bin/saya` and adds a menu entry and an icon (see [Files Saya keeps](#files-saya-keeps)). To try a build without installing it, run `SAYA_STAY=1 ./saya`. A build that differs from the installed copy but is not newer runs from where it is and says so; it does not replace the installed one.
+
+`scripts/package.sh CALDERA_FOLDER "gfx1030 gfx1100" dist` makes `Saya.tar.gz`, the one file for users. It adds a ready Caldera for the chips named, so nothing is compiled on their computers; the header of the script says what each argument is.
+
+### On a computer without a screen
+
+`saya serve` runs Saya without a window. To make module keys you still need the window once: run `saya` on that computer and it prints a one-time address when no browser opens. From another computer, forward the port first, for example `ssh -L 8411:127.0.0.1:8411 that-computer`, then open the printed address there within 30 seconds.
+
+To keep Saya running as a service of your own user, save this as `~/.config/systemd/user/saya.service` and run `systemctl --user enable --now saya`:
+
+```ini
+[Unit]
+Description=Saya
+
+[Service]
+ExecStart=%h/.local/bin/saya serve
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Add `Environment=SAYA_HOME=/some/folder` under `[Service]` to keep its files elsewhere. Saya's own log is `logs/saya.log` in its folder.
 
 ## Which engine runs what
 
@@ -60,15 +85,19 @@ A module uses the address `http://127.0.0.1:8411/v1`, which works like OpenAI's,
 | `POST /saya/v1/lease` with `{"vram_mib": 12000, "seconds": 600}` | Asks for memory for the module's own work. A module holds one such promise at a time, and no more than the memory set on its tab |
 | `POST /saya/v1/lease/ID/renew`, `DELETE /saya/v1/lease/ID` | Keeps the memory longer, or gives it back. Memory is lent for 15 minutes at most, so renew it to keep it. A module that goes quiet gives it back |
 
+If port 8411 is taken by another program, Saya uses 8421 (then 8431 and so on) and says so when it starts; the address on the module's tab is always the right one. Promises of memory and module links end when Saya stops, so a module asks again after Saya restarts. Each module may have 8 requests in flight; more get `429 Too Many Requests`.
+
 Modules cannot start, stop or call each other through Saya. The open relay for that was removed because it let a module reach Saya's own controls. A message bus with rights that only the window can grant will take its place.
 
 **Balance.** When several modules ask at once, they take turns by how much each has used. When a module asks for memory, Saya loads its model again with less, or unloads it, and restores it afterwards.
 
 ## Good to know
 
-- Only this computer can connect. `saya --network` opens port 8412 with encryption for modules on other computers. They either trust `tls/authority.pem`, which can only vouch for this computer's names and local network addresses, or check the server key's fingerprint that Saya prints, for example with curl's `--pinnedpubkey`. Two computers do not share one model yet.
+- Only this computer can connect. `saya --network` opens the next port (8412 by default) with encryption for modules on other computers. They either trust `tls/authority.pem`, which can only vouch for this computer's names and local network addresses, or check the server key's fingerprint that Saya prints, for example with curl's `--pinnedpubkey`. Two computers do not share one model yet.
 - Closing the window does not stop Saya, so modules can keep using it. A model stops after 20 minutes without use, which **Settings → Advanced** changes. **Quit Saya** stops everything.
 - Everything is in `~/.local/share/saya`. `SAYA_HOME` changes that.
+- `saya --from FOLDER` takes llama.cpp's download files from a folder instead of the internet. Put the files in it as they are named on the download page, side by side; they are checked against the same fingerprints.
+- Programs Saya starts get proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`) and `SSL_CERT_FILE`/`SSL_CERT_DIR` from Saya's own environment.
 - Versions and fingerprints of the engines are fixed in the code. A changed download is refused.
 
 ## What is tested
@@ -81,6 +110,17 @@ Modules cannot start, stop or call each other through Saya. The open relay for t
 | Installing, loading, chatting and tuning with the real llama.cpp, with a tiny model on a processor | Speed on your cards |
 | Installing the real Basalt, and building the real Caldera for the RX 7900 XTX and RX 6900 XT. Both servers start and answer in their practice mode | Basalt or Caldera computing on a card, Strata with a model |
 
+## Files Saya keeps
+
+| Where | What |
+| --- | --- |
+| `~/.local/bin/saya` | The program |
+| `~/.local/share/applications/saya.desktop` | The menu entry |
+| `~/.local/share/icons/hicolor/scalable/apps/saya.svg` | The icon |
+| `~/.local/share/saya` (or `SAYA_HOME`) | Settings (`saya.json` and a backup `saya.json.bak`), models, engines, logs (`logs/saya.log` and one per engine and module) |
+
+To remove Saya, quit it and delete those. `~/.local/bin` may not be on your `PATH`; if `saya` is not found, use the full path.
+
 ## Where things are
 
 | Folder | What is in it |
@@ -90,5 +130,12 @@ Modules cannot start, stop or call each other through Saya. The open relay for t
 | `internal/basalt`, `internal/llama` | Basalt and Caldera, and llama.cpp |
 | `internal/library` | Finding model files, and the list of known models (`catalog.json`) |
 | `internal/gguf`, `internal/pack` | Reading model files |
+| `internal/eval`, `internal/benchmark` | The answer checks and the speed comparisons used while tuning |
+| `internal/machine`, `internal/monitor` | Reading the computer, its cards and their use |
+| `internal/gateway`, `internal/fault`, `internal/adapter`, `internal/choose` | Encryption for `--network`, error kinds, engine adapters (Strata), engine choice |
+| `internal/cli`, `internal/state` | The earlier program's commands and records (`state` is also used by `gateway`) |
+| `tools/saya_lab` | Measurement scripts |
+
+The Go module is named `dollhouse/engine`, an older name of the project.
 
 The earlier program is still in `cmd/engine`, and [its page](docs/old-engine.md) describes it. Saya uses its card check, encryption and Strata part.
