@@ -22,18 +22,26 @@
 
 ## Get started
 
-Choose **one** [release package](https://github.com/yusukekuny-spec/Saya/releases). Quit any running copy of Saya first. From your download folder, verify your package with `sha256sum --ignore-missing -c SHA256SUMS` after downloading [SHA256SUMS](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.4-rc.1/SHA256SUMS).
+Quit any running copy of Saya before installing. Choose one format. Both use the same data folder.
 
 ### CachyOS
 
-[Download the CachyOS package](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.4-rc.1/saya-cachyos-0.4.4-1-x86_64.pkg.tar.zst)
-
-For a desktop menu entry and optional background service, install with pacman.
+**Recommended on CachyOS.** Paste this block into Bash to download the package, verify its checksum, install desktop dependencies and open Saya. Next time, launch **Saya** from the applications menu.
 
 ```bash
-sudo pacman -U ./saya-cachyos-0.4.4-1-x86_64.pkg.tar.zst
-/usr/bin/saya
+(
+  set -e
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  cd "$work"
+  pkg=saya-cachyos-0.4.4-1-x86_64.pkg.tar.zst
+  curl -fL -o "$pkg" "https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.4-rc.1/saya-cachyos-0.4.4-1-x86_64.pkg.tar.zst"
+  echo "6d21880b418761bfa93c49e3557e03c5b4c2bce1535e08f82b88b507b8e6b310  $pkg" | sha256sum -c -
+  sudo pacman -U "./$pkg"
+) && /usr/bin/saya
 ```
+
+Prefer to [download the package yourself](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.4-rc.1/saya-cachyos-0.4.4-1-x86_64.pkg.tar.zst)? From your download folder run `sudo pacman -U ./saya-cachyos-0.4.4-1-x86_64.pkg.tar.zst`.
 
 To run at login, quit Saya and run `systemctl --user enable --now saya.service`. To remove the package, stop and disable the service if enabled, then run `sudo pacman -R saya-cachyos`.
 
@@ -44,7 +52,8 @@ Saya uses GTK 4 and an embedded WebKitGTK view. It never launches Chromium. The 
 [Download the AppImage](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.4-rc.1/Saya-0.4.4-x86_64.AppImage)
 
 ```bash
-chmod +x Saya-0.4.4-x86_64.AppImage
+echo "dca1b38a576eaf9b4950849ad08bfebfa21d2eb6cf77d376829e32fc677df28a  Saya-0.4.4-x86_64.AppImage" | sha256sum -c - &&
+chmod +x Saya-0.4.4-x86_64.AppImage &&
 ./Saya-0.4.4-x86_64.AppImage
 ```
 
