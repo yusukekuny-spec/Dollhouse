@@ -120,7 +120,7 @@ func run(args []string) error {
 		}
 		return err
 	case "serve":
-		return serve(home, *port, *network, *bind, *from, false)
+		return serveBound(home, *port, *network, *bind, *from, false)
 	case "check":
 		return check(home, machine.Live())
 	case "install":
