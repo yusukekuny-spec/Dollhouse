@@ -48,8 +48,7 @@ Paste this block into Bash to download the package, verify its checksum, install
   cd "$work"
   pkg=saya-cachyos-0.6.0-1-x86_64.pkg.tar.zst
   curl -fL -o "$pkg" "https://github.com/yusukekuny-spec/Saya/releases/download/v0.6.0-rc.1/saya-cachyos-0.6.0-1-x86_64.pkg.tar.zst"
-  curl -fL -o SHA256SUMS https://github.com/yusukekuny-spec/Saya/releases/download/v0.6.0-rc.1/SHA256SUMS
-  sha256sum --ignore-missing -c SHA256SUMS
+  echo "4f5389e9636bf0afe5333fa84036d4972d929b38295391416f6fb5b97c01e376  $pkg" | sha256sum -c -
   sudo pacman -U "./$pkg"
 ) && /usr/bin/saya
 ```
@@ -79,7 +78,7 @@ Requires Python 3, PyGObject, GTK 4 and WebKitGTK 6.0.
 From the download folder, run the following in Bash.
 
 ```bash
-curl -fL https://github.com/yusukekuny-spec/Saya/releases/download/v0.6.0-rc.1/SHA256SUMS | sha256sum --ignore-missing -c - &&
+echo "02418f840ccec03e9ce4152d5115c10fa7284bfdc062c80f7c75e036849cd543  Saya-0.6.0-x86_64.AppImage" | sha256sum -c - &&
 chmod +x Saya-0.6.0-x86_64.AppImage &&
 ./Saya-0.6.0-x86_64.AppImage
 ```

@@ -100,6 +100,37 @@ Each module can hold one lease within its configured memory limits. Renew leases
 
 </details>
 
+## Manager projects
+
+The built-in Manager is available before engine setup. The Manager API example under Modules is a separate integration slot. Projects are JSON files under `projects/` in the Saya data directory. Back up that folder before moving to another machine. Archive keeps the project and its decision history. Save explicitly before closing the window. Concurrent edits are rejected if the saved revision has changed.
+
+A review uses the chosen local chat model. It includes unsaved brief fields, the decision history and milestone descriptions. Suggestions remain in the window until you leave the project or save it. Copy useful comments into Resume notes before saving. Assigning a milestone records intent only.
+
+## Module messaging
+
+In the receiver’s module tab, open **Capabilities and permissions**. Enter capability names and check the senders allowed to use them. A sender gets access to all capabilities listed for that receiver. No delivery is enabled by default. Both sides need their own module keys. The registry records owner declarations and does not verify the implementation.
+
+| Authenticated route | Behavior |
+| --- | --- |
+| `GET /saya/v1/capabilities` | Lists the caller’s own entry and approved destinations by module ID |
+| `POST /saya/v1/messages` | Queues text and returns HTTP 202 with the assigned ID, authenticated sender and expiry |
+| `GET /saya/v1/messages` | Lists the caller’s pending messages without consuming them |
+| `DELETE /saya/v1/messages/{id}` | Acknowledges a message in the recipient’s own inbox |
+
+For a sender allowed to contact a receiver with ID `fyia` and capability `godot.scene`, the POST body could be
+
+```json
+{"to":"fyia","capability":"godot.scene","text":"Request a scene plan for a small harbor."}
+```
+
+The receiver must poll, deduplicate by ID, validate the content and acknowledge it. Treat all messages as untrusted text. A queued message does not confirm execution. Replies require a separate route in the other direction. Messages expire in 15 minutes and disappear on restart or permission removal. Limits are 16 KiB of text, 32 pending messages per sender and 256 overall.
+
+## Diagnostic reports and startup checks
+
+**Save report** creates a private ZIP under `reports/`. The log entries summarize recent event categories and current resource use. They omit raw log lines, model responses, user labels, module commands, API keys, project text and chats. Review the hardware identifiers and timestamps before sharing. **Open logs** opens the original local logs, which may contain private information.
+
+The local startup viewer keeps the last 32 recall attempts in memory. It shows up to 1,000 characters of each final answer. Successful checks may be cached. Engine choices are stored by file ID. Stop the model to change its selection. A pin blocks substitution on startup failure and does not bypass validation or convert model formats.
+
 ## Build from source
 
 To build both Linux packages from the repository root, run `bash scripts/release-linux.sh both` with Bash, Git, curl and Go 1.24+. Choose `appimage` or `cachyos` instead of `both` for a single format. The native package requires makepkg as a regular user or Docker with Arch base-devel. Find packages and SHA256SUMS in `dist/`.
