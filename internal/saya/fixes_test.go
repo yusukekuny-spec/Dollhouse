@@ -84,9 +84,10 @@ func TestLeaseReturnsACopy(t *testing.T) {
 	wg.Wait()
 }
 
-// A card name that holds no number is no card. A number past the cards seen
-// goes to the last card, which is right beside built-in graphics.
-func TestUnknownCardNamesAreNoCard(t *testing.T) {
+// A card name that holds no number, such as "CPU", is no card. A number past
+// the cards seen goes to the last card, as llama.cpp names a real card
+// "Vulkan1" when built-in graphics sit beside it.
+func TestCardNamesWithoutANumberAreNoCard(t *testing.T) {
 	e := newEngine(t, rx7900xtx)
 	e.mu.Lock()
 	defer e.mu.Unlock()
