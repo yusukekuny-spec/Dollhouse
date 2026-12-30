@@ -66,3 +66,17 @@ func TestMeasureRefusesARateThatIsNotReal(t *testing.T) {
 		t.Errorf("speed = %+v, want the measured rates", s)
 	}
 }
+
+func TestKeepEachBaselineAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		got, required int
+		want          bool
+	}{
+		{0, -1, true}, {0, 0, true}, {3, 3, true}, {7, 3, true},
+		{5, 3, false}, {1, 3, false}, {0, 4, false},
+	} {
+		if keepsAnswers(tc.got, tc.required) != tc.want {
+			t.Errorf("got %b, required %b, want %t", tc.got, tc.required, tc.want)
+		}
+	}
+}

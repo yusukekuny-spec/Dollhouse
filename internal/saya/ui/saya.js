@@ -460,12 +460,14 @@ async function say(text) {
     let rest = "";
     for (;;) {
       const { value, done } = await read.read();
-      if (done) break;
-      const lines = (rest + value).split("\n");
+      if (done && !rest) break;
+      const lines = (rest + (done ? "\n" : value)).split("\n");
       rest = lines.pop();
       for (const l of lines) {
-        if (!l.startsWith("data: ") || l === "data: [DONE]") continue;
-        const d = JSON.parse(l.slice(6)), x = d.choices?.[0]?.delta || {};
+        if (!l.startsWith("data:")) continue;
+        const payload = l.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+        const d = JSON.parse(payload), x = d.choices?.[0]?.delta || {};
         a.text += x.content || "";
         a.thought += x.reasoning_content || x.reasoning || "";
         if (d.timings?.predicted_per_second) a.note = words(d.timings.predicted_per_second);

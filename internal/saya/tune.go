@@ -481,7 +481,7 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause f
 			return llama.Speed{}, err
 		}
 		say(c.Label, planned)
-		got, err := e.try(ctx, m, c.Uses, goal, &size, rounds, base.passed, last)
+		got, err := e.try(ctx, m, c.Uses, goal, &size, rounds, base.mask, last)
 		return got.speed, err
 	}
 	plan := halvePlan(len(cands), halveBudgets)
@@ -515,7 +515,7 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause f
 				if err := pause(); err != nil {
 					return rec, err
 				}
-				got, err := e.try(ctx, m, x.uses, goal, &size, 1, base.passed, false)
+				got, err := e.try(ctx, m, x.uses, goal, &size, 1, base.mask, false)
 				if ctx.Err() != nil {
 					return rec, context.Canceled
 				}
@@ -688,7 +688,13 @@ type work struct{ read, write int }
 type result struct {
 	speed  llama.Speed
 	passed int
+	mask   int
 	cards  map[string]int
+}
+
+// A negative requirement records the baseline. Candidates must retain each success.
+func keepsAnswers(got, required int) bool {
+	return required < 0 || got&required == required
 }
 
 var errWrong = errors.New("the answers got worse")
@@ -747,7 +753,7 @@ func (e *Engine) try(ctx context.Context, m library.Model, rec llama.Recipe, goa
 		out.speed = median(goal, got)
 	}
 	if check {
-		for _, c := range checks {
+		for i, c := range checks {
 			a, err := p.Ask(ctx, c.ask, 256, false)
 			if err != nil {
 				return out, err
@@ -755,9 +761,10 @@ func (e *Engine) try(ctx context.Context, m library.Model, rec llama.Recipe, goa
 			e.noteWrote(a.Wrote)
 			if says(a.Text, c.want) {
 				out.passed++
+				out.mask |= 1 << i
 			}
 		}
-		if out.passed < mustPass {
+		if !keepsAnswers(out.mask, mustPass) {
 			return out, errWrong
 		}
 	}
