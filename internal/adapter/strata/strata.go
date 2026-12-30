@@ -24,6 +24,7 @@ import (
 
 	"dollhouse/engine/internal/adapter"
 	"dollhouse/engine/internal/fault"
+	"dollhouse/engine/internal/llama"
 	"dollhouse/engine/internal/machine"
 )
 
@@ -328,13 +329,16 @@ func (e *Engine) Install(ctx context.Context, p adapter.Paths, from string, log 
 	}
 	defer os.RemoveAll(work)
 
-	packed := filepath.Join(work, "archive")
+	// The archive is downloaded beside the version's folder, not into work:
+	// work is removed whenever Install fails, and with it the .part file that
+	// the next try carries on from.
+	packed := filepath.Join(filepath.Dir(dest), ".download-"+version+"-"+a.file)
 	if from != "" {
 		fmt.Fprintf(log, "Copying Strata %s from %s\n", version, from)
 		err = adapter.CopyVerified(filepath.Join(from, a.file), packed, a.sha256)
 	} else {
 		fmt.Fprintf(log, "Downloading Strata %s\n", version)
-		err = adapter.Download(ctx, e.Release+"/"+a.file, packed, a.sha256)
+		err = llama.Fetch(ctx, e.Release+"/"+a.file, packed, 0, a.sha256, func(uint64) {})
 	}
 	if err != nil {
 		return err
@@ -351,7 +355,11 @@ func (e *Engine) Install(ctx context.Context, p adapter.Paths, from string, log 
 		}
 		tree = filepath.Dir(filepath.Dir(inner[0]))
 	}
-	return os.Rename(tree, dest)
+	if err := os.Rename(tree, dest); err != nil {
+		return fault.Sort(err)
+	}
+	os.Remove(packed)
+	return nil
 }
 
 // arguments are the options of "strata launch" for a configuration.

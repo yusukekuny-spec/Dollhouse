@@ -264,7 +264,8 @@ const mostIdle = 6
 // Fetch downloads a file, carries on where an earlier try stopped, and keeps it
 // only if its fingerprint is right. A try that brought more of the file does
 // not count against the limit, so a long download over a line that keeps
-// dropping still finishes.
+// dropping still finishes. A size of 0 means that the size is not known; it is
+// then taken from the server's answer.
 func Fetch(ctx context.Context, url, dest string, size uint64, sha string, progress func(done uint64)) error {
 	part := dest + ".part"
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
@@ -349,11 +350,11 @@ func fetchOnce(ctx context.Context, url, part string, size uint64, progress func
 		return false, fault.Sort(err)
 	}
 	have := uint64(st.Size())
-	if have == size {
+	if size > 0 && have == size {
 		progress(have)
 		return false, nil
 	}
-	if have > size {
+	if size > 0 && have > size {
 		if err := f.Truncate(0); err != nil {
 			return false, err
 		}
@@ -376,12 +377,21 @@ func fetchOnce(ctx context.Context, url, part string, size uint64, progress func
 	}
 	defer resp.Body.Close()
 	switch {
+	case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && size == 0 && have > 0:
+		// Nothing is left to send, so the file is complete. Its fingerprint
+		// is checked next, and a wrong one starts it again from the beginning.
+		progress(have)
+		return false, nil
 	case resp.StatusCode == http.StatusOK && have > 0: // the server starts from the beginning
 		if err := f.Truncate(0); err != nil {
 			return false, err
 		}
 		have = 0
+		fallthrough
 	case resp.StatusCode == http.StatusOK, resp.StatusCode == http.StatusPartialContent:
+		if size == 0 && resp.ContentLength > 0 {
+			size = have + uint64(resp.ContentLength)
+		}
 	default:
 		return resp.StatusCode >= 500 || resp.StatusCode == 429, fault.Newf(fault.Network, "the download failed: %s answered %s", req.URL.Host, resp.Status)
 	}
@@ -397,7 +407,7 @@ func fetchOnce(ctx context.Context, url, part string, size uint64, progress func
 			progress(have)
 		}
 		if err == io.EOF {
-			if have != size {
+			if size > 0 && have != size {
 				return true, fault.Newf(fault.Network, "the download ended too early")
 			}
 			return false, nil

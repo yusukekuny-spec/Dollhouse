@@ -80,3 +80,20 @@ func TestFetchRefusesAnotherFile(t *testing.T) {
 		t.Errorf("%v (%q)", err, fault.Of(err))
 	}
 }
+
+// Without a known size, the size comes from the server's answer, and a
+// dropped line is still carried on from where it stopped.
+func TestFetchWithoutASize(t *testing.T) {
+	quickRetries(t)
+	body := make([]byte, 300<<10)
+	for i := range body {
+		body[i] = byte(i * 13)
+	}
+	sum := sha256.Sum256(body)
+	srv := dropping(body, 100<<10)
+	defer srv.Close()
+	dest := filepath.Join(t.TempDir(), "archive.tar.gz")
+	if err := Fetch(context.Background(), srv.URL+"/archive.tar.gz", dest, 0, hex.EncodeToString(sum[:]), func(uint64) {}); err != nil {
+		t.Fatal(err)
+	}
+}
