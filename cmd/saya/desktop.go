@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -237,8 +238,7 @@ func showProblem(home saya.Home, problem error) {
 	if os.MkdirAll(string(home), 0o700) != nil || os.WriteFile(path, []byte(page), 0o600) != nil {
 		return
 	}
-	start("xdg-open", (&url.URL{Scheme: "file", Path: path}).String())
-	time.Sleep(time.Second) // xdg-open must have read its orders before this program ends
+	_ = exec.Command("notify-send", "Saya could not start", problem.Error()).Run()
 }
 
 // problemPage says in plain words why Saya did not start and what to do, and

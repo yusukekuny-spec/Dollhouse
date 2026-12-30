@@ -41,7 +41,7 @@ jobs:
         run: |
           cd dist
           sha256sum -c SHA256SUMS
-          gh release create v0.4.3-rc.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Saya 0.4.3 RC 1 · Linux x86-64" \
-            --notes 'Unverified preview. Choose the AppImage (chmod +x) or the native CachyOS package (sudo pacman -U). Quit any existing instance first. Engines and model weights are installed during setup. Caldera needs Git and a C++ compiler. No runtime or GPU tests were run for this preview.' \
+          gh release create v0.4.4-rc.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Saya 0.4.4 RC 1 · Linux x86-64" \
+            --notes 'GTK 4 desktop preview. No Chromium. AppImage needs system Python 3, PyGObject, GTK 4 and WebKitGTK 6.0. Choose the AppImage (chmod +x) or the native CachyOS package (sudo pacman -U). Quit any existing instance first. Engines and model weights are installed during setup. Caldera needs Git and a C++ compiler. No runtime or GPU tests were run for this preview.' \
             *.AppImage *.pkg.tar.zst SHA256SUMS

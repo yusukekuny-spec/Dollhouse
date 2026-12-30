@@ -13,7 +13,7 @@ import (
 func TestShowWindowWithoutBrowserPrintsTheAddress(t *testing.T) {
 	var out bytes.Buffer
 	var asked string
-	showWindow(&out, func(link string) error { asked = link; return errNoBrowser }, "http://127.0.0.1:8411/w/abc", "http://127.0.0.1:8411/w/abc&added=1")
+	showWindow(&out, func(link string) error { asked = link; return errors.New("no display") }, "http://127.0.0.1:8411/w/abc", "http://127.0.0.1:8411/w/abc&added=1")
 	if asked != "http://127.0.0.1:8411/w/abc&added=1" {
 		t.Fatalf("opened %q", asked)
 	}

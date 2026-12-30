@@ -1,11 +1,11 @@
 pkgname=saya-cachyos
-pkgver=0.4.3
+pkgver=0.4.4
 pkgrel=1
 pkgdesc='Saya local AI engine with desktop and systemd user integration'
 arch=('x86_64')
 url='https://github.com/yusukekuny-spec/Saya'
 license=('custom')
-depends=('glibc' 'xdg-utils' 'ca-certificates' 'git' 'gcc')
+depends=('python-gobject' 'gtk4' 'webkitgtk-6.0' 'glibc' 'xdg-utils' 'ca-certificates' 'git' 'gcc')
 optdepends=('vulkan-radeon: AMD Vulkan inference' 'vulkan-intel: Intel Vulkan inference' 'libnotify: desktop notifications')
 provides=("saya=$pkgver")
 conflicts=('saya')

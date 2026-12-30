@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"crypto/tls"
 	"errors"
 	"flag"
@@ -323,7 +324,6 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 	if window {
 		at := e.WindowAddress()
 		// The launcher's code works for 30 seconds, and then the file has no use.
-		time.AfterFunc(40*time.Second, func() { home.RemoveLauncher(strings.TrimPrefix(at, address+"/open?c=")) })
 		showWindow(os.Stdout, func(link string) error { return open(home, link) }, at, at+news())
 	} else {
 		fmt.Printf("To open the window, run %q without arguments.\n", os.Args[0])
@@ -376,118 +376,30 @@ func showWindow(w io.Writer, show func(string) error, at, link string) {
 	}
 }
 
-// open shows Saya in a window of its own when a browser can do that, else in a tab.
-// The browser gets a launcher file in Saya's folder, never the address itself.
-func open(home saya.Home, address string) error {
-	h, _ := os.UserHomeDir()
-	return opener{look: exec.LookPath, file: isProgram, start: start, run: try, home: h, launch: home.WriteLauncher}.open(address)
+//go:embed window.py
+var windowSource string
+
+// Send the single-use login link through a private pipe, never through argv.
+func windowCommand() *exec.Cmd {
+	cmd := exec.Command("/usr/bin/python3", "-I", "-c", windowSource)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Stderr = os.Stderr
+	return cmd
 }
 
-// Browsers that can show a page as an app window of its own, by command and as Flatpak.
-var (
-	appBrowsers = []string{"chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "google-chrome-beta", "google-chrome-unstable",
-		"brave", "brave-browser", "brave-browser-stable", "vivaldi-stable", "vivaldi", "microsoft-edge-stable", "microsoft-edge"}
-	flatpakBrowsers = []string{"org.chromium.Chromium", "com.google.Chrome", "com.brave.Browser", "com.vivaldi.Vivaldi", "com.microsoft.Edge",
-		"io.github.ungoogled_software.ungoogled_chromium"}
-)
-
-var errNoBrowser = errors.New("no web browser could be opened")
-
-// opener finds a way to show the window. Its parts are replaced in tests.
-type opener struct {
-	look   func(string) (string, error)            // finds a command
-	file   func(string) bool                       // is there a program at this path
-	start  func(name string, args ...string) error // starts a program and leaves it running
-	run    func(name string, args ...string) error // runs a program and waits a moment for its answer
-	home   string
-	launch func(address string) (string, error) // writes a page that leads to the address, and gives the page's address
-}
-
-func (o opener) open(address string) error {
-	// Other accounts can read a program's command line, so the browser is
-	// given a file that only the user can read, which leads to the address.
-	page, err := o.launch(address)
+func open(_ saya.Home, address string) error {
+	cmd := windowCommand()
+	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err
 	}
-	address = page
-	// --class groups the window under Saya's icon, with StartupWMClass in the menu entry.
-	app := []string{"--app=" + address, "--class=saya"}
-	for _, b := range appBrowsers {
-		if p, err := o.look(b); err == nil {
-			return o.start(p, app...)
-		}
-	}
-	for _, id := range flatpakBrowsers {
-		for _, dir := range []string{filepath.Join(o.home, ".local", "share", "flatpak", "exports", "bin"), "/var/lib/flatpak/exports/bin"} {
-			if p := filepath.Join(dir, id); o.file(p) {
-				return o.start(p, app...)
-			}
-		}
-	}
-	// The user's own browser, in a tab.
-	if o.run("xdg-open", address) == nil || o.run("gio", "open", address) == nil {
-		return nil
-	}
-	if b := defaultBrowser(); b != "" && o.run("gtk-launch", b, address) == nil {
-		return nil
-	}
-	// No browser opens: a double click has no terminal, so say where Saya is in a message.
-	title, text := "Saya is running", "Open "+address+" in your web browser to see Saya."
-	for _, m := range [][]string{
-		{"notify-send", "--app-name=Saya", "--icon=saya", title, text},
-		{"kdialog", "--title", title, "--msgbox", text},
-		{"zenity", "--info", "--title=" + title, "--text=" + text},
-	} {
-		if p, err := o.look(m[0]); err == nil && o.start(p, m[1:]...) == nil {
-			break
-		}
-	}
-	return errNoBrowser
-}
-
-// defaultBrowser is the menu entry of the user's web browser, such as "firefox".
-func defaultBrowser() string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	b, err := exec.CommandContext(ctx, "xdg-settings", "get", "default-web-browser").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSuffix(strings.TrimSpace(string(b)), ".desktop")
-}
-
-func isProgram(path string) bool {
-	st, err := os.Stat(path)
-	return err == nil && !st.IsDir() && st.Mode()&0o111 != 0
-}
-
-// try runs a program that hands the address on to a browser. One that fails
-// says so at once; one that is still running after a moment has opened it.
-func try(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	ended := make(chan error, 1)
-	go func() { ended <- cmd.Wait() }()
-	select {
-	case err := <-ended:
-		return err
-	case <-time.After(3 * time.Second):
-		return nil
-	}
-}
-
-func start(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	defer in.Close()
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	go cmd.Wait()
-	return nil
+	_, err = io.WriteString(in, address)
+	return err
 }
 
 // lockTaken says whether a Saya runs with this folder. It holds the lock for
