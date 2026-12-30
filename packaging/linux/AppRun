@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+export SAYA_STAY=1
+exec "${APPDIR:-$(dirname "$0")}/usr/bin/saya" "$@"

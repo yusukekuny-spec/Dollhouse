@@ -13,6 +13,15 @@ Saya checks your hardware, recommends a model and inference engine, and opens a 
 
 **Starting from this repository?** [Build from source](#build-from-source). The historical ZIP under `docs/archive/` contains source only. It is not an installer.
 
+### Linux x86-64 packages
+
+See [Releases](https://github.com/yusukekuny-spec/Saya/releases) for available assets and SHA256SUMS. If the release is unavailable, build the packages from the checkout with `bash scripts/release-linux.sh both`. Select `cachyos` or `appimage` to build one. Use Go 1.24+, Bash, Git and curl. The CachyOS build uses makepkg as a regular user, or Docker with Arch base-devel on non-Arch hosts.
+
+- **AppImage** · Mark the file executable with `chmod +x Saya-0.4.3-x86_64.AppImage`, then double-click it. If FUSE is unavailable, use `./Saya-0.4.3-x86_64.AppImage --appimage-extract-and-run`.
+- **CachyOS** · Run `sudo pacman -U ./saya-cachyos-0.4.3-1-x86_64.pkg.tar.zst`. Launch Saya from the menu or run `/usr/bin/saya`. The optional service starts with `systemctl --user enable --now saya.service` after you quit the desktop instance. On a previous source install check for a user unit or a copy in `~/.local/bin` overriding the system package. Use pacman for removal.
+
+Choose one format. Both launchers skip self-installation and share the default user data directory. Quit any running Saya before switching. These packages download engines and weights during setup. Caldera builds locally where required, so AMD users need Git and a C++ compiler.
+
 ### If you already have a packaged build
 
 1. Extract **`Saya.tar.gz`** into a folder and double-click **`Saya`**. If you have the GitHub source archive instead, [build from source](#build-from-source).

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Saya
+Comment=Run AI models locally and share them with applications
+Exec=saya
+Icon=saya
+Terminal=false
+Categories=Utility;
+StartupWMClass=saya
+Keywords=AI;chat;model;inference;
