@@ -136,7 +136,7 @@ func (e *Engine) SaveModule(m Module) (string, error) {
 	if m.Env, err = checkEnvNames(m.Env); err != nil {
 		return "", err
 	}
-	return m.ID, e.change(func(s *State) error {
+	err = e.change(func(s *State) error {
 		if m.ID == "" {
 			if m.ID = makeID(m.Name); m.ID == "" {
 				m.ID = "module-" + newID()
@@ -163,6 +163,7 @@ func (e *Engine) SaveModule(m Module) (string, error) {
 		}
 		return errors.New("there is no such module")
 	})
+	return m.ID, err
 }
 
 // RemoveModule forgets a module. The program itself is not touched. What the

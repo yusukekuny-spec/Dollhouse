@@ -4,9 +4,10 @@ const Developer = (() => {
   const line = x=>esc(x.task.slice(0,85));
   const profiles = [
     ["fyia","godot.scene","Build a playable Godot scene","Share the scene path and a playtest result."],
+    ["fyia","godot.inspect","Inspect the active Godot scene","Record relevant nodes and any missing setup."],
     ["misa","character.create","Create a character","Share a character mesh and deformation checks."],
     ["caro","prop.create","Create a prop","Share the asset, dimensions and import checks."],
-    ["sadi","cinematic.plan","Plan a cutscene","Share a shot list, timing and review notes."]
+    ["sadi","cinematic.create","Create a cutscene from a clip","Share a Godot scene and playback results."]
   ];
   async function refresh() {
     const [board,registry]=await Promise.all([post({action:"list"}),send("registry",undefined,"GET")]);
@@ -30,7 +31,7 @@ const Developer = (() => {
         ${["cancelled","accepted"].includes(x.state)?"":action("cancel","Cancel task")}</div></details>`;
     };
     render("Developer · "+project.title,`<div class="acts">${btn("openProject","Back to project",project.id)}${btn("refreshTasks","Refresh")}</div>
-      <p>Draft work first. Only approved tasks are shared. A module must claim a task and submit evidence before you can accept it.</p>
+      <p>Draft work first. Only approved tasks are shared. Caro and scene authoring use a manual handoff. A module must claim a task and submit evidence before you can accept it.</p>
       ${items.map(card).join("")||"<p>No tasks yet.</p>"}
       <h3>New task</h3>
       <div class="field"><label for="route">Target or template</label><select id="route">${choices.map(([id,c,name],n)=>`<option value="${n}">${esc(name)} · ${esc(c)}</option>`).join("")}</select></div>
