@@ -180,6 +180,7 @@ func (r Runtime) Install(ctx context.Context, b Build, from string, progress fun
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return fault.Sort(err)
 	}
+	r.tidy(b)
 	work, err := os.MkdirTemp(filepath.Dir(dest), ".incoming-")
 	if err != nil {
 		return fault.Sort(err)
@@ -212,6 +213,7 @@ func (r Runtime) Install(ctx context.Context, b Build, from string, progress fun
 			return fmt.Errorf("%s could not be unpacked: %w", p.file(), fault.Sort(err))
 		}
 		os.Remove(file)
+		os.Remove(file + ".part")
 		before += p.Size
 		progress(before)
 	}
@@ -219,6 +221,61 @@ func (r Runtime) Install(ctx context.Context, b Build, from string, progress fun
 		return errors.New("the download has no llama-server in it")
 	}
 	return fault.Sort(os.Rename(tree, dest))
+}
+
+// Abandoned is how long a piece of another build may lie untouched before it
+// counts as given up. A setup installs its builds one after the other, so the
+// piece of a build that failed must outlive the install of the next one, or
+// the next setup would start that build again from zero. It is a variable for
+// tests.
+var Abandoned = 7 * 24 * time.Hour
+
+// tidy removes pieces that no install will carry on from: those of another
+// version of llama.cpp or of a file no build has now, at once, and those of
+// another build once they are Abandoned.
+func (r Runtime) tidy(b Build) {
+	mine, known := map[string]bool{}, map[string]bool{}
+	for _, p := range b.Pieces {
+		mine[".download-"+b.ID+"-"+p.file()] = true
+	}
+	for _, o := range Builds {
+		for _, p := range o.Pieces {
+			known[".download-"+o.ID+"-"+p.file()] = true
+		}
+	}
+	versions, _ := os.ReadDir(r.Dir)
+	for _, v := range versions {
+		here := v.Name() == Version
+		if !v.IsDir() {
+			continue
+		}
+		Tidy(filepath.Join(r.Dir, v.Name()), func(name string, age time.Duration) bool {
+			return here && (mine[name] || known[name] && age < Abandoned)
+		})
+	}
+}
+
+// Tidy removes the leftovers of installs in dir: each piece (.download-*, with
+// its .part) that keep does not want, and .incoming-* folders that an install
+// which never finished left more than an hour ago. keep gets the piece's name
+// without .part and how long it has been untouched.
+func Tidy(dir string, keep func(name string, age time.Duration) bool) {
+	list, _ := os.ReadDir(dir)
+	for _, f := range list {
+		info, err := f.Info()
+		if err != nil {
+			continue
+		}
+		age := time.Since(info.ModTime())
+		switch name := f.Name(); {
+		case strings.HasPrefix(name, ".download-") && !f.IsDir():
+			if !keep(strings.TrimSuffix(name, ".part"), age) {
+				os.Remove(filepath.Join(dir, name))
+			}
+		case strings.HasPrefix(name, ".incoming-") && f.IsDir() && age > time.Hour:
+			os.RemoveAll(filepath.Join(dir, name))
+		}
+	}
 }
 
 // libraries takes the shared libraries out of a Python package.

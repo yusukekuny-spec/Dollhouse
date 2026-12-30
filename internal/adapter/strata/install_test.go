@@ -77,12 +77,18 @@ func TestInstallCarriesOnAfterAFailure(t *testing.T) {
 	e := NewFor(srv.URL, "strata.tar.gz", hex.EncodeToString(sum[:]), 1)
 	p := adapter.Paths{Engines: t.TempDir()}
 	piece := filepath.Join(p.Engines, "strata", ".download-"+version+"-strata.tar.gz")
+	older := filepath.Join(p.Engines, "strata", ".download-0.2.1-strata.tar.gz.part") // a version replaced since
+	os.MkdirAll(filepath.Dir(older), 0o755)
+	os.WriteFile(older, []byte("x"), 0o644)
 
 	if err := e.Install(context.Background(), p, "", io.Discard); err == nil {
 		t.Fatal("the install worked although the server failed")
 	}
 	if st, err := os.Stat(piece + ".part"); err != nil || st.Size() != int64(half) {
 		t.Fatalf("the part already downloaded was not kept: %v", err)
+	}
+	if _, err := os.Stat(older); err == nil {
+		t.Error("the piece of an older version was not removed")
 	}
 
 	mu.Lock()

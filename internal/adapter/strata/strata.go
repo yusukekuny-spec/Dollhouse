@@ -323,6 +323,9 @@ func (e *Engine) Install(ctx context.Context, p adapter.Paths, from string, log 
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return fault.Sort(err)
 	}
+	// Pieces of other versions are of no more use.
+	piece := ".download-" + version + "-" + a.file
+	llama.Tidy(filepath.Dir(dest), func(name string, _ time.Duration) bool { return name == piece })
 	work, err := os.MkdirTemp(filepath.Dir(dest), ".incoming-")
 	if err != nil {
 		return fault.Sort(err)
@@ -332,7 +335,7 @@ func (e *Engine) Install(ctx context.Context, p adapter.Paths, from string, log 
 	// The archive is downloaded beside the version's folder, not into work:
 	// work is removed whenever Install fails, and with it the .part file that
 	// the next try carries on from.
-	packed := filepath.Join(filepath.Dir(dest), ".download-"+version+"-"+a.file)
+	packed := filepath.Join(filepath.Dir(dest), piece)
 	if from != "" {
 		fmt.Fprintf(log, "Copying Strata %s from %s\n", version, from)
 		err = adapter.CopyVerified(filepath.Join(from, a.file), packed, a.sha256)
@@ -359,6 +362,7 @@ func (e *Engine) Install(ctx context.Context, p adapter.Paths, from string, log 
 		return fault.Sort(err)
 	}
 	os.Remove(packed)
+	os.Remove(packed + ".part")
 	return nil
 }
 
