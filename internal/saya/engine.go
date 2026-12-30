@@ -69,6 +69,7 @@ type Event struct {
 // take scanning or saveMu before mu. Release mu before waiting for a model,
 // persisting state or waiting for tunes. Window sessions use door.mu.
 type Engine struct {
+	recall []recallCheck
 	Home    Home
 	Runtime llama.Runtime  // llama.cpp, the last resort
 	Packs   basalt.Runtime // Basalt and Caldera, used first
@@ -979,6 +980,9 @@ func (e *Engine) startModel(r *running, m library.Model) error {
 		case kind == "engine":
 			e.markUnfit(m, err)
 		}
+		if e.pin(m.ID) != "" {
+			return fmt.Errorf("pinned engine failed: %w. Select Automatic in Models to allow fallback", err)
+		}
 		other, ok := e.standIn(m, failed)
 		if !ok {
 			return fmt.Errorf("%w. llama.cpp can take over if you also get this model as a GGUF file", err)
@@ -1067,6 +1071,7 @@ func (e *Engine) sane(m library.Model, p *llama.Process) error {
 	e.mu.Lock()
 	key := e.provenKeyLocked(m)
 	proven := e.state.Proven[key]
+	engine := e.engineOfLocked(m)
 	e.mu.Unlock()
 	if proven {
 		return nil
@@ -1090,6 +1095,7 @@ func (e *Engine) sane(m library.Model, p *llama.Process) error {
 			if errors.Is(err, context.DeadlineExceeded) && e.ctx.Err() == nil {
 				a, err = ask(prompt, tokens, answerLonger)
 			}
+			e.recordCheck(m.ID, engine, code, strings.TrimSpace(a.Text), words, attempt, err)
 			if errors.Is(err, context.DeadlineExceeded) && e.ctx.Err() == nil {
 				return errTooSlow
 			}
@@ -1127,6 +1133,9 @@ func (e *Engine) startFile(r *running, m library.Model) (llama.Recipe, *llama.Pr
 		}
 	}
 	recipe, tuned := e.recipe(m)
+	if pin := e.pin(m.ID); pin != "" && (recipe.Build != pin || !e.installed(pin)) {
+		return recipe, nil, errors.New("the pinned build is unavailable. Select Automatic in Models")
+	}
 	if recipe.Build == "" {
 		if m.Pack {
 			return recipe, nil, fmt.Errorf("%s is not set up yet", engineName(e.choice().Engine))
@@ -1314,6 +1323,8 @@ func (e *Engine) plainWith(m library.Model, s Settings) llama.Recipe {
 		build = e.packEngine()
 	} else if m.Runner != "" {
 		build = m.Runner
+	} else if pin := e.pin(m.ID); pin != "" && slices.Contains(e.suitable(), pin) && e.Runtime.Installed(pin) {
+		build = pin
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -1433,7 +1444,7 @@ func (e *Engine) recipe(m library.Model) (r llama.Recipe, tuned bool) {
 	e.mu.Lock()
 	rec, ok := e.state.Tuned[e.tuneKeyLocked(m)]
 	e.mu.Unlock()
-	if ok && e.installed(rec.Best.Build) {
+	if pin := e.pin(m.ID); ok && (pin == "" || rec.Best.Build == pin) && e.installed(rec.Best.Build) {
 		best := rec.Best
 		best.Context, best.Slots, best.Images = r.Context, r.Slots, r.Images
 		return best, true

@@ -358,6 +358,7 @@ function modelRow(m, all) {
   if (m.error) bits.push(esc(m.error));
   else if (m.kind === "program") bits.push("Another AI program that Saya starts");
   else bits.push(size(m.info.size), m.images ? "sees pictures" : "", m.tuned && m.tuned.after.write ? "writes " + words(m.tuned.after.write) : m.speed.write ? "writes " + words(m.speed.write) : "");
+  if (m.pin) bits.push("Pinned to " + esc(m.pin));
   if (m.squeezed) bits.push("slower for now, because a module needs memory");
   let acts = "";
   if (!m.error) {
@@ -365,6 +366,7 @@ function modelRow(m, all) {
   }
   let more = "";
   if (all && !m.error) {
+    if (m.kind !== "program") acts += btn("engineChoice", "Engine", m.id);
     const r = m.tuned, tunes = m.kind !== "program" && m.kind !== "strata" && !m.info.embedding;
     const facts = [m.engine ? `Runs on ${esc(m.engine)}.` : "", m.state === "ready" ? `Uses ${gb(m.on_cards)} on the card and ${gb(m.host)} of system memory.` : "", m.kind === "strata" ? "Strata picks its own settings." : tunes && r?.failures >= 3 ? "Tuning did not work three times in a row, so Saya no longer tunes it by itself. Tune now tries again." : tunes && r?.failures ? `Tuning did not work ${r.failures === 1 ? "once" : r.failures + " times"}. Saya tries again in a day.` : tunes && !r ? "Saya finds its fastest settings when nothing else is running. Modules wait while it does." : ""].filter(Boolean).join(" ");
     more = `<div style="flex-basis:100%">${fold("more-" + m.id, "More", `<p class="soft" style="margin:8px 0 12px">${facts}</p><div class="acts">${tunes ? btn("tune", r ? "Tune again" : "Tune now", m.id, "", S.tuning ? "disabled" : "") : ""}${m.id !== S.settings.default ? btn("default", "Use this one first", m.id) : ""}</div>${r?.trials?.length ? `<p class="soft" style="margin-top:14px">Tuned for “${esc(goals[r.goal]?.[0])}” on ${new Date(r.at).toLocaleString()}. Before: ${words(r.before.write)}. After: ${words(r.after.write)}. ${r.confidence ? esc(r.confidence) + ". " : ""}${esc(r.checks)}.</p>` + trials(r.trials) : ""}`)}</div>`;
@@ -589,12 +591,27 @@ function panel(title, html) {
   d.scrollTop = 0;
 }
 const acts = {
+  async engineChoice(id) {
+    const m = S.models.find(x => x.id === id);
+    const builds = m.kind === "strata" ? [{id:"strata", name:"Strata"}] : S.builds.filter(b => b.installed && b.id && (m.kind === "pack" ? b.main : !b.main));
+    panel("Choose engine", `<h3>${esc(m.name)}</h3><p>Automatic can try a different file when startup fails. Pinning keeps this file on the selected engine. GGUF uses llama.cpp. Basalt packs require a compatible pack engine.</p>
+    <div class="field"><select id="engineSelect" aria-label="Engine"><option value="">Automatic</option>${builds.map(b => `<option value="${esc(b.id)}" ${m.pin === b.id ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select></div>
+    <p>${m.state ? "Stop the model before changing engines." : ""}</p>${btn("pinEngine","Save",id,"go",m.state ? "disabled":"")} ${btn("checks","View startup checks")}`);
+  },
+  async pinEngine(id) {
+    await send("engine",{model:id,build:$("engineSelect").value});
+    $("workspace").close(); toast("Engine selection saved.");
+  },
+  async checks() {
+    const rows = (await send("checks",undefined,"GET")) || [];
+    panel("Startup checks", "<p>Recent pack and Strata checks from this session. Previously verified files may skip the check. Only the first 1,000 characters of the final answer are shown here.</p>" + (rows.reverse().map(a => `<section class="sheet pad"><b>${esc(a.Engine)} · ${esc(a.Model)} · ${esc(a.Result)}</b><p>${a.Words} words · attempt ${a.Attempt} · expected ${esc(a.Expected)}</p><pre>${esc(a.Answer || "No final answer")}</pre></section>`).join("") || "<p>No checks recorded yet.</p>"));
+  },
   dismissPanel() { $("workspace").close(); },
   async report() {
     const a = await send("report");
     panel("Report a problem", `<pre class="detail" id="safeSummary">${esc(a.summary)}</pre>
       <p>Save a local ZIP with hardware, engine versions, model sizes, startup checks and event categories. No chats, project notes, keys or raw logs are attached. Review the ZIP before sharing it.</p>
-      <div class="acts">${btn("copySummary","Copy summary")}${btn("saveReport","Save report","","go")}${btn("showLogs","Open logs")}</div><p id="savedPath"></p>`);
+      <div class="acts">${btn("copySummary","Copy summary")}${btn("saveReport","Save report","","go")}${btn("showLogs","Open logs")}${btn("checks","Startup checks")}</div><p id="savedPath"></p>`);
   },
   async copySummary() { await navigator.clipboard.writeText($("safeSummary").textContent); $("panelStatus").textContent = "Summary copied."; },
   async saveReport() {

@@ -45,6 +45,10 @@ func (e *Engine) report(w http.ResponseWriter, r *http.Request) {
 		events = append(events, reportFields{"time": x.At, "kind": x.Kind, "cause": x.Cause})
 	}
 	checks := []reportFields{}
+	for _, a := range e.checks() {
+		checks = append(checks, reportFields{"time": a.At, "engine": a.Engine, "words": a.Words, "attempt": a.Attempt, "result": a.Result, "expected": a.Expected})
+		summary += fmt.Sprintf("%s · %d words · attempt %d · %s\n", a.Engine, a.Words, a.Attempt, a.Result)
+	}
 	for _, u := range s.Unfit {
 		checks = append(checks, reportFields{"time": u.At, "persistent": u.Lasting, "engine": u.Engine})
 	}

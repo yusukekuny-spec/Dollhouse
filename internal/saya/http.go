@@ -99,6 +99,7 @@ type computerView struct {
 }
 
 type modelView struct {
+	Pin string `json:"pin,omitempty"`
 	library.Model
 	Kind     string        `json:"kind"`   // "gguf", "pack" or "program"
 	Engine   string        `json:"engine"` // what runs it now, or would
@@ -164,7 +165,7 @@ type tuningView struct {
 }
 
 // Version of Saya.
-const Version = "0.4.8"
+const Version = "0.4.9"
 
 var catalog = library.Catalog()
 
@@ -221,7 +222,7 @@ func (e *Engine) Snapshot() Snapshot {
 		}
 	}
 	add := func(m library.Model, server *Server) {
-		v := modelView{Model: m, Kind: "gguf", Engine: "llama.cpp", Server: server}
+		v := modelView{Pin: e.state.Pins[m.ID], Model: m, Kind: "gguf", Engine: "llama.cpp", Server: server}
 		if m.Pack {
 			v.Kind, v.Engine = "pack", basalt.Name(choice.Engine)
 		}
@@ -746,6 +747,8 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 	mux.HandleFunc("POST /control/quit", e.control(func(w http.ResponseWriter, r *http.Request) { done(w, nil); go quit() }))
 	api := func(pattern string, f http.HandlerFunc) { mux.HandleFunc(pattern, e.guard(f)) }
 
+	api("POST /api/engine", e.pinEngine)
+	api("GET /api/checks", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, e.checks()) })
 	api("POST /api/report", e.report)
 	api("POST /api/report/folder", e.reportFolder)
 	api("GET /api/state", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, e.Snapshot()) })
