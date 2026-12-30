@@ -356,6 +356,10 @@ func seconds(goal string, s llama.Speed) float64 {
 
 const worthwhile = 1.03 // smaller gains are noise
 
+func confirmedGain(complete bool, gain, spread float64) bool {
+	return complete && gain >= worthwhile-1 && gain > 2*spread && spread >= 0 && !math.IsInf(gain, 0)
+}
+
 // confirmRounds is how often the start and the best change are each measured
 // in turns before a change is kept.
 const confirmRounds = 3
@@ -543,7 +547,7 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause f
 		if whole {
 			gain = seconds(goal, rec.Before)/seconds(goal, median(goal, after)) - 1
 		}
-		keep := whole && gain >= worthwhile-1 && gain > 2*spread
+		keep := confirmedGain(whole, gain, spread)
 		// A change that is faster but answers worse is refused: the private
 		// suite asks the best change the questions it asked the start.
 		qualityNote := ""

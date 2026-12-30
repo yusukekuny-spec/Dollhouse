@@ -114,3 +114,21 @@ func TestOverflowingOffsetIsRefused(t *testing.T) {
 		t.Error("an offset past the end was accepted")
 	}
 }
+
+func TestBadTensorRangesAndAlignment(t *testing.T) {
+	for _, tc := range []struct {
+		alignment uint32
+		offset    uint64
+	}{
+		{32, 64}, // no data after the final offset
+		{32, 0},  // duplicate offset
+		{3, 32},  // invalid alignment
+	} {
+		path := build(t, map[string]string{"general.architecture": "llama"},
+			map[string]uint32{"general.alignment": tc.alignment},
+			[]tensorSpec{{"a", 0}, {"b", tc.offset}}, 64)
+		if _, err := Read(path); err == nil {
+			t.Errorf("accepted invalid layout %+v", tc)
+		}
+	}
+}

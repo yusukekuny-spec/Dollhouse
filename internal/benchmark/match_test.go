@@ -112,3 +112,15 @@ func TestMatchRefusals(t *testing.T) {
 		t.Error("a match without a way to measure did not refuse")
 	}
 }
+
+func TestMatchSameBuildTwiceUsesDistinctResults(t *testing.T) {
+	calls := 0
+	run := func(_ context.Context, _, model string) (Report, error) {
+		calls++
+		return report(model, float64(50*calls), 400), nil
+	}
+	got, err := Match(context.Background(), "m", []string{"cpu", "cpu"}, run)
+	if err != nil || len(got.Races) != 2 || got.Best != "cpu" || got.Gap != 1 {
+		t.Fatalf("same-build comparison: %+v, %v", got, err)
+	}
+}

@@ -34,7 +34,7 @@ func TestOptionsBeforeTheCommand(t *testing.T) {
 		want string
 	}{
 		{[]string{"--port", "8499", "serve"}, `there is no command "serve" here; put the command first: saya serve --port 8499`},
-		{[]string{"--network", "check", "--from", "x"}, `there is no command "check" here; put the command first: saya check --network --from x`},
+		{[]string{"--network", "check", "--from", "x"}, `check does not accept server options; try: saya check`},
 		{[]string{"--port", "8499", "hello"}, `unexpected argument "hello"; try: saya help`},
 		{[]string{"serve", "--port", "8499", "extra"}, `unexpected argument "extra"; try: saya help`},
 		{[]string{"serve", "check"}, `unexpected argument "check"; try: saya help`},

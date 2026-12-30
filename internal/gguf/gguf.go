@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // Info is what Saya needs to know about a model file.
@@ -199,7 +200,8 @@ type part struct {
 
 func readPart(path string) (part, error) {
 	p := part{values: map[string]any{}}
-	f, err := os.Open(path)
+	// A FIFO in a model directory must never block scanning or tuning.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return p, err
 	}
@@ -207,6 +209,9 @@ func readPart(path string) (part, error) {
 	st, err := f.Stat()
 	if err != nil {
 		return p, err
+	}
+	if !st.Mode().IsRegular() {
+		return p, errors.New("expected a regular GGUF file")
 	}
 	p.size = uint64(st.Size())
 	r := &reader{r: bufio.NewReaderSize(f, 1<<20)}
@@ -241,10 +246,18 @@ func readPart(path string) (part, error) {
 	for i := uint64(0); i < tensors && r.err == nil; i++ {
 		t := tensor{kind: kindOf(r.strUpTo(maxName))}
 		dims := r.u32()
-		if dims > 8 {
-			return p, errors.New("the file is damaged (a tensor has too many sides)")
+		if dims == 0 || dims > 8 {
+			return p, errors.New("the file is damaged (invalid tensor dimension count)")
 		}
-		r.skip(uint64(dims)*8 + 4)
+		elements := uint64(1)
+		for range dims {
+			d := r.u64()
+			if d == 0 || d > math.MaxInt64/elements {
+				return p, errors.New("the file is damaged (invalid tensor dimensions)")
+			}
+			elements *= d
+		}
+		r.skip(4) // storage type
 		t.offset = r.u64()
 		p.tensors = append(p.tensors, t)
 		if kept += tensorBytes; kept > maxKept {
@@ -259,14 +272,17 @@ func readPart(path string) (part, error) {
 	if align == 0 {
 		align = 32
 	}
-	if align > 1<<30 {
+	if align > 1<<30 || align&(align-1) != 0 {
 		return p, errors.New("the file is damaged (its alignment makes no sense)")
 	}
 	p.data = (r.n + align - 1) / align * align
 	// An offset past the end of the file would also wrap around when added
 	// to where the weights begin.
-	for _, t := range p.tensors {
-		if p.data > p.size || t.offset > p.size-p.data {
+	for i, t := range p.tensors {
+		if i > 0 && t.offset == p.tensors[i-1].offset {
+			return p, errors.New("the file is damaged (duplicate tensor offsets)")
+		}
+		if p.data > p.size || t.offset >= p.size-p.data {
 			return p, errors.New("the model file is incomplete")
 		}
 	}
@@ -320,6 +336,9 @@ func Read(path string) (Info, error) {
 				return info, fmt.Errorf("part %d of the model is missing", i+1)
 			}
 			return info, err
+		}
+		if p.size > math.MaxInt64-info.Size {
+			return info, errors.New("combined GGUF size exceeds supported file offsets")
 		}
 		info.Parts++
 		info.Size += p.size

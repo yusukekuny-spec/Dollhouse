@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"dollhouse/engine/internal/fault"
+	"dollhouse/engine/internal/gguf"
 	"dollhouse/engine/internal/library"
 )
 
@@ -171,6 +172,9 @@ func FreePort() (int, error) {
 func (r Runtime) Start(ctx context.Context, m library.Model, rec Recipe, cards []Share, logFile string) (*Process, error) {
 	if !r.Installed(rec.Build) {
 		return nil, fmt.Errorf("llama.cpp (%s) is not installed", rec.Build)
+	}
+	if err := ValidateLaunchFiles(m, rec); err != nil {
+		return nil, err
 	}
 	port, key, err := Address()
 	if err != nil {
@@ -524,7 +528,16 @@ func (p *Process) Stop() {
 	}
 }
 
-var client = &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
+var client = &http.Client{
+	Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// Health probes carry no secrets. Use a separate connection pool for model requests.
+var inferenceClient = &http.Client{
+	Transport: &http.Transport{DialContext: DialEngine, MaxIdleConnsPerHost: 8, IdleConnTimeout: time.Minute},
+	CheckRedirect: client.CheckRedirect,
+}
 
 // Speed is in tokens per second.
 type Speed struct {
@@ -563,7 +576,7 @@ func (p *Process) Ask(ctx context.Context, prompt string, tokens int, exact bool
 	req.Header.Set("Authorization", "Bearer "+p.Key)
 	req.Header.Set("Content-Type", "application/json")
 	begin := time.Now()
-	resp, err := client.Do(req)
+	resp, err := inferenceClient.Do(req)
 	if err != nil {
 		return Reply{}, err
 	}
@@ -606,4 +619,30 @@ func (p *Process) Ask(ctx context.Context, prompt string, tokens int, exact bool
 	// model's private working, and an answer is what was said, not how it was
 	// reached.
 	return Reply{a.Choices[0].Message.Content, Speed{a.Timings.Read, a.Timings.Write}, int64(a.Usage.Write)}, nil
+}
+
+// ValidateLaunchFiles re-reads the bounded GGUF descriptions, including split files, immediately
+// before starting llama.cpp. This does not authenticate third-party weights.
+func ValidateLaunchFiles(m library.Model, rec Recipe) error {
+	info, err := gguf.Read(m.Path)
+	if err != nil {
+		return fmt.Errorf("cannot load %s: %w", filepath.Base(m.Path), err)
+	}
+	if m.Info.Size != 0 && info != m.Info {
+		return errors.New("model changed after discovery; choose Look again in Models before loading")
+	}
+	for _, helper := range []struct {
+		path string
+		used bool
+	}{
+		{m.Images, rec.Images},
+		{m.Draft, rec.Draft == "dflash2"},
+	} {
+		if helper.used && helper.path != "" {
+			if _, err := gguf.Read(helper.path); err != nil {
+				return fmt.Errorf("cannot load helper %s: %w", filepath.Base(helper.path), err)
+			}
+		}
+	}
+	return nil
 }

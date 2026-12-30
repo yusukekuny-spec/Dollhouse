@@ -48,6 +48,9 @@ func (e *Engine) Match(ctx context.Context, builds []string, modelID string) (be
 		return benchmark.MatchResult{}, errors.New("none of those builds is installed")
 	}
 	run := func(ctx context.Context, build, model string) (benchmark.Report, error) {
+		if err := llama.ValidateLaunchFiles(m, llama.Recipe{}); err != nil {
+			return benchmark.Report{}, err
+		}
 		l := benchmark.Llama{Bin: benchmark.FindLlamaBench(e.Runtime.Folder(build)), Model: model}
 		return l.RunBench(ctx)
 	}

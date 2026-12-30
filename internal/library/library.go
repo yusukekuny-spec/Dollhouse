@@ -79,11 +79,11 @@ func (l *Library) Scan(dirs []string) []Model {
 			}
 			paths[path] = true
 			st, err := os.Stat(path)
-			if err != nil {
+			if err != nil || !st.Mode().IsRegular() {
 				return nil
 			}
 			c, ok := l.seen[path]
-			if !ok || c.size != st.Size() || c.mtime != st.ModTime().UnixNano() || c.model.Error != "" {
+			if !ok || laterPart.MatchString(name) || laterPack.MatchString(name) || c.size != st.Size() || c.mtime != st.ModTime().UnixNano() || c.model.Error != "" {
 				title := laterPart.ReplaceAllString(name, "")
 				title = strings.TrimSuffix(title, filepath.Ext(name))
 				m := Model{Name: strings.ReplaceAll(title, "-", " "), Path: path, ID: strings.Trim(notID.ReplaceAllString(strings.ToLower(title), "-"), "-")}
@@ -130,7 +130,7 @@ func helpers(path, top string) (images, draft string) {
 		family := familyWords(filepath.Base(path))
 		for _, e := range entries {
 			n := strings.ToLower(e.Name())
-			if filepath.Ext(n) != ".gguf" {
+			if e.IsDir() || filepath.Ext(n) != ".gguf" {
 				continue
 			}
 			generic := strings.HasPrefix(n, "mmproj-f16") || strings.HasPrefix(n, "mmproj-bf16") || strings.HasPrefix(n, "mmproj-f32")

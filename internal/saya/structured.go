@@ -241,7 +241,7 @@ func (e *Engine) askAgain(ctx context.Context, r *http.Request, run *running, fi
 	if run.key != "" {
 		req.Header.Set("Authorization", "Bearer "+run.key)
 	}
-	resp, err := straight.RoundTrip(req)
+	resp, err := engineTransport(run).RoundTrip(req)
 	if err != nil {
 		return nil, false
 	}

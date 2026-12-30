@@ -208,3 +208,16 @@ func TestTiesGoToTheHotCache(t *testing.T) {
 		t.Fatalf("priority did not win over the hot cache: %v", g.held)
 	}
 }
+
+func TestNextPrefersEarlierTurnBeforePriorityOrCache(t *testing.T) {
+	g := newGate(&fair{}, 1)
+	g.now = 10
+	g.tag["recent"], g.tag["waiting"] = 15, 11
+	g.w["recent"], g.w["waiting"] = weight(3), weight(1)
+	g.noteHot("recent", time.Now())
+	g.waiting = []*waiter{{"recent", make(chan struct{})}, {"waiting", make(chan struct{})}}
+	g.next()
+	if g.held["waiting"] != 1 || g.now != 11 || len(g.waiting) != 1 || g.waiting[0].who != "recent" {
+		t.Fatalf("logical turn order lost: %+v", g.held)
+	}
+}

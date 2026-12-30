@@ -25,6 +25,8 @@ The first normal launch installs Saya for your user account and adds an applicat
 
 In **Models → Use your own files**, choose **Open the folder**, copy your `.gguf` or `.basalt` files there, then choose **Look again**. To leave large files where they are, add their directories under **Settings → More folders with models**, one per line.
 
+Saya re-reads GGUF metadata before launching llama.cpp or comparing builds. If a model's recorded description has changed, choose **Look again** before retrying. Selected draft and vision helpers must also contain readable GGUF metadata. These checks do not verify the origin or the contents of the weights. Use model files from sources you trust.
+
 ## Models and hardware
 
 Saya considers the GPU, driver, available graphics memory and system RAM when recommending a download. The table shows which engine Saya tries first on common configurations when the model fits. An available fallback may be used if setup, loading or answer checks fail.
@@ -189,6 +191,10 @@ By default `--network` listens on all interfaces. To restrict the TLS listener t
 | A download or model load fails | Open **Home → What happened**, check disk space and review the engine log. |
 | A client gets HTTP 401 | Verify the module key and the address on its tab. |
 | A client gets HTTP 429 | Reduce concurrent requests and retry after the indicated delay. |
+
+### Local engine connection checks
+
+Before sending model requests over a new connection to a managed engine, Saya checks the Linux account that owns the connected loopback socket. The check needs access to the TCP socket information under `/proc/self/net`. If that information is unavailable, Saya declines the request. This check cannot distinguish processes running under the same account. Configured external servers use a separate connection pool.
 
 ### Files and removal
 

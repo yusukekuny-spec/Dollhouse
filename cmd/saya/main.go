@@ -145,6 +145,9 @@ func run(args []string) error {
 // after the options, as in "saya --port 8499 serve", would otherwise be lost.
 func leftover(command string, args, rest []string) error {
 	if command == "open" && slices.Contains(commands, rest[0]) {
+		if rest[0] != "serve" && rest[0] != "open" {
+			return fmt.Errorf("%s does not accept server options; try: saya %s", rest[0], rest[0])
+		}
 		line := append([]string{"saya", rest[0]}, args[:len(args)-len(rest)]...)
 		line = append(line, rest[1:]...)
 		return fmt.Errorf("there is no command %q here; put the command first: %s", rest[0], strings.Join(line, " "))

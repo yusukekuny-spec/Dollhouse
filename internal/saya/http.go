@@ -494,6 +494,17 @@ func (e *Engine) forModules(network bool) http.Handler {
 	return mux
 }
 
+var managedEngine = &http.Transport{DialContext: llama.DialEngine, MaxIdleConnsPerHost: 16, IdleConnTimeout: time.Minute}
+
+// Never share an idle connection between a configured external server and a
+// managed process, even when their URLs happen to match.
+func engineTransport(run *running) *http.Transport {
+	if run.server == nil {
+		return managedEngine
+	}
+	return straight
+}
+
 var straight = &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 16, IdleConnTimeout: time.Minute}
 
 // pass sends a request to a model, loading it first if needed, in fair turns.
@@ -590,7 +601,7 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 	if run.key != "" {
 		req.Header.Set("Authorization", "Bearer "+run.key)
 	}
-	resp, err := straight.RoundTrip(req)
+	resp, err := engineTransport(run).RoundTrip(req)
 	if err != nil {
 		select {
 		case <-run.done: // its program has ended: the next request loads it again

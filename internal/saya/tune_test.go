@@ -94,3 +94,23 @@ func TestCancelBeforePublishingTuning(t *testing.T) {
 		t.Fatal("cancelled search published or remained active")
 	}
 }
+
+func TestConfirmedGainBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		complete     bool
+		gain, spread float64
+		want         bool
+	}{
+		{true, 0.02999, 0, false},
+		{true, 0.03, 0, true},
+		{true, 0.04, 0.02, false},
+		{true, 0.04, 0.019, true},
+		{false, 0.25, 0, false},
+		{true, math.Inf(1), 0, false},
+		{true, math.NaN(), 0, false},
+	} {
+		if confirmedGain(tc.complete, tc.gain, tc.spread) != tc.want {
+			t.Errorf("unexpected tuning decision: %+v", tc)
+		}
+	}
+}
