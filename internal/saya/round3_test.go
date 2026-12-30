@@ -1,8 +1,10 @@
 package saya
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Memory promised to a module counts against a load ahead, card by card: the
@@ -21,5 +23,40 @@ func TestWarmLeavesRoomPromisedToModules(t *testing.T) {
 	why := e.warmFitsLocked(packID)
 	if why == "" || !strings.Contains(why, "free") {
 		t.Fatalf("memory promised to a module was not left for it: %q", why)
+	}
+}
+
+// A model whose program ends while an unload waits for its reply has freed
+// its memory: the unload is a success, not "still answering".
+func TestEvictCountsAModelThatEndedAsGone(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	for _, forget := range []bool{false, true} {
+		done := make(chan struct{})
+		r := &running{id: "m", name: "M", state: "ready", busy: 1, done: done,
+			gone: make(chan struct{}), unloaded: make(chan struct{}), stop: func() {}}
+		e.mu.Lock()
+		e.running["m"] = r
+		e.mu.Unlock()
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			close(done)
+			if forget { // something else noticed first and forgot it
+				e.mu.Lock()
+				e.forgetLocked(r)
+				e.mu.Unlock()
+			}
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		err := e.evict(ctx, r, "")
+		cancel()
+		if err != nil {
+			t.Fatalf("forgotten elsewhere %v: the unload failed though the model is gone: %v", forget, err)
+		}
+		e.mu.Lock()
+		left, state := e.running["m"], r.state
+		e.mu.Unlock()
+		if left != nil || state != "gone" {
+			t.Fatalf("forgotten elsewhere %v: the model is still listed (%q)", forget, state)
+		}
 	}
 }

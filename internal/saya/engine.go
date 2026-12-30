@@ -742,10 +742,14 @@ func (e *Engine) evict(ctx context.Context, r *running, why string) error {
 		case <-ctx.Done():
 			e.mu.Lock()
 			defer e.mu.Unlock()
+			if r.state == "gone" {
+				return nil // forgotten meanwhile: its memory is free, which is what was asked
+			}
 			select {
-			case <-r.done: // its program ended while it waited
+			case <-r.done: // its program ended while it waited, so the room is free all the same
 				e.forgetLocked(r)
 				e.noteLocked("problem", "%s stopped unexpectedly. It is loaded again when it is next needed.", r.name)
+				return nil
 			default:
 				r.state = "ready"
 				close(r.gone)
