@@ -4,6 +4,8 @@ Every change made to the project after the review, why it was made, and the test
 
 New tests live in a `fixes_test.go` file in each package they cover. The whole change is the commit that adds this file, on top of the import of the original archive.
 
+> **Correction, found after this was written:** a later check found that fix 5 (system memory promises) is incomplete. A promise can pass because unloading models *could* free enough memory, but nothing then makes the search unload them, so it can be granted with no model unloaded. It also found that fix 6 broke memory counting on computers with built-in graphics beside a real card. Neither is changed yet; both are listed with the other findings from the five checks in ADVERSARIAL-FINDINGS.md.
+
 ## Bugs fixed
 
 ### 1. The engine's background loop could freeze during a long load
