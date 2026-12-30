@@ -38,12 +38,8 @@ jobs:
       - run: go vet ./...
       - name: Run complete Go suite
         run: |
-          go test -timeout 12m ./internal/saya -run '^TestTuningDoesNotKeepNoise
-      - run: node --test tools/chat-stream.test.mjs
- &
+          go test -timeout 12m ./internal/saya -run '^TestTuningDoesNotKeepNoise$' &
           slow=$!
-          go test -timeout 12m ./... -skip '^TestTuningDoesNotKeepNoise
-      - run: node --test tools/chat-stream.test.mjs
-
+          go test -timeout 12m ./... -skip '^TestTuningDoesNotKeepNoise$'
           wait "$slow"
       - run: node --test tools/chat-stream.test.mjs
