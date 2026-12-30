@@ -41,7 +41,8 @@ func Main(m *testing.M) {
 // New serves an archive that holds the stand-in and returns an adapter for it.
 // Files named in the returned folder change how it behaves:
 // "fail" makes it refuse to start, "mute" makes its answers wrong, "hang"
-// makes it wait without a word.
+// makes it wait without a word, "loading" makes its server answer but never
+// finish loading the model.
 func New(t testing.TB) (engine *strata.Engine, control string) {
 	t.Helper()
 	control = t.TempDir()
@@ -192,7 +193,7 @@ func serve(dir string, args []string) int {
 	context, _ := strconv.Atoi(args[3])
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"status": "ok", "service": "strata", "model": model, "max_context": context, "images": true, "loaded": true})
+		json.NewEncoder(w).Encode(map[string]any{"status": "ok", "service": "strata", "model": model, "max_context": context, "images": true, "loaded": !exists(dir, "loading")})
 	})
 	mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+key {

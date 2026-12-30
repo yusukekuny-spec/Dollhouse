@@ -129,6 +129,13 @@ func (e *Engine) strataHere() bool {
 	return e.state.Strata
 }
 
+// strataLoadLimit is how long Strata's server may answer without having loaded
+// the model, once its launch command has ended. By then the model file is on
+// the drive (the download is part of the launch), so only reading it onto the
+// card is left. llama.QuietFor allows a large file 20 minutes without a word;
+// this allows three times that for the whole load. It is a variable for tests.
+var strataLoadLimit = time.Hour
+
 // runStrata starts Strata's server. The first time this includes a long download.
 func (e *Engine) runStrata(ctx context.Context, recipe llama.Recipe, log string) (*llama.Process, error) {
 	look := func() (machine.Machine, machine.Card, error) {
@@ -198,6 +205,14 @@ func (e *Engine) runStrata(ctx context.Context, recipe llama.Recipe, log string)
 		e.mu.Unlock()
 	}}))
 	halt := func() { e.stopStrata(s) }
+	// Its server answers while it loads, and those answers keep the stuck
+	// timer from firing, so a load that never ends is stopped here.
+	if err == nil {
+		loading := time.AfterFunc(strataLoadLimit, func() {
+			stuck(fmt.Errorf("%w: Strata's server answered but had not loaded the model after %.0f minutes", llama.ErrStuck, strataLoadLimit.Minutes()))
+		})
+		defer loading.Stop()
+	}
 	for err == nil {
 		st := s.Status(jobCtx, end)
 		if st.Loaded {
@@ -216,8 +231,10 @@ func (e *Engine) runStrata(ctx context.Context, recipe llama.Recipe, log string)
 				err = fault.Newf(fault.Engine, "Strata stopped while loading the model")
 			} else {
 				// Its server answered: once the launch command has ended,
-				// the server writes nothing, so its answers are what show
-				// that it is not stuck.
+				// the server writes nothing, and its answer has no measure
+				// of how far the load has come, so the answer itself is what
+				// shows that it is not stuck. strataLoadLimit ends a load
+				// that answers but never finishes.
 				timer.Reset(limit)
 			}
 		}
