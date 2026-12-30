@@ -1,8 +1,12 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"dollhouse/engine/internal/saya"
 )
 
 func TestWaitForLock(t *testing.T) {
@@ -41,5 +45,31 @@ func TestAfterUpdateIsReadOnce(t *testing.T) {
 	}
 	if afterUpdate() {
 		t.Fatal("the marker stays for the programs Saya starts")
+	}
+}
+
+// A folder that is there already, open to others, is closed to them.
+func TestMakeHomeTightensAnOpenFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "saya")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(dir, 0o755) // whatever the umask
+	if err := makeHome(saya.Home(dir)); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o700 {
+		t.Fatalf("the folder is %v, want 0700", st.Mode().Perm())
+	}
+	fresh := filepath.Join(t.TempDir(), "a", "b")
+	if err := makeHome(saya.Home(fresh)); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(fresh); err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("a new folder is %v, %v", st, err)
 	}
 }

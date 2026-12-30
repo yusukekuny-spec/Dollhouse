@@ -171,8 +171,17 @@ func (p noFreePort) Unwrap() error { return p.err }
 
 var errNoAnswer = errors.New("Saya is already running, but it does not answer")
 
-func serve(home saya.Home, port int, network bool, from string, window bool) error {
+// makeHome makes Saya's folder, and keeps others out of one that is there
+// already, such as a SAYA_HOME made by hand.
+func makeHome(home saya.Home) error {
 	if err := os.MkdirAll(string(home), 0o700); err != nil {
+		return err
+	}
+	return os.Chmod(string(home), 0o700)
+}
+
+func serve(home saya.Home, port int, network bool, from string, window bool) error {
+	if err := makeHome(home); err != nil {
 		return err
 	}
 	lock, err := os.OpenFile(home.Lock(), os.O_RDWR|os.O_CREATE, 0o600)
