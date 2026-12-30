@@ -121,9 +121,10 @@ type Engine struct {
 	// saveMu serializes writes of the state file. It is taken before mu so a
 	// slow disk never holds mu, and so writes land in the order states changed.
 	saveMu   sync.Mutex
-	readOnly bool     // made by Look: the state is never written
-	journal  *journal // logs/saya.log, nil when read-only
-	door     *door    // the window's and the control file's secrets
+	readOnly bool           // made by Look: the state is never written
+	journal  *journal       // logs/saya.log, nil when read-only
+	inflight map[string]int // requests to models under way, by module; see inflight.go
+	door     *door          // the window's and the control file's secrets
 }
 
 // New opens Saya's folder and looks at the computer.

@@ -387,7 +387,16 @@ func (e *Engine) forModules(network bool) http.Handler {
 		}
 	}
 	for _, p := range passed {
-		mux.HandleFunc("POST "+p, with(func(w http.ResponseWriter, r *http.Request, m Module) { e.pass(w, r, m) }))
+		mux.HandleFunc("POST "+p, with(func(w http.ResponseWriter, r *http.Request, m Module) {
+			// Before the body is read, so that the limit also bounds the memory bodies take.
+			if !e.takeSlot(m.ID) {
+				w.Header().Set("Retry-After", "1")
+				fail(w, http.StatusTooManyRequests, "This module has too many requests under way. Wait for one to finish, then try again.")
+				return
+			}
+			defer e.giveSlot(m.ID)
+			e.pass(w, r, m)
+		}))
 	}
 	mux.HandleFunc("GET /v1/models", with(func(w http.ResponseWriter, r *http.Request, m Module) {
 		list := []map[string]any{}
