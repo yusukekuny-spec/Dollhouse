@@ -13,7 +13,12 @@ import (
 // as HF_TOKEN, GITHUB_TOKEN or SSH_AUTH_SOCK, do not reach them. The user can
 // name more on the module's or program's tab.
 var passedEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TZ", "TMPDIR",
-	"DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"}
+	"DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
+	// How to reach the internet and which certificates to trust, so that a
+	// module behind a company proxy can still download what it needs.
+	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+	"http_proxy", "https_proxy", "no_proxy", "all_proxy",
+	"SSL_CERT_FILE", "SSL_CERT_DIR"}
 
 // OPENAI_ is not passed: it would hand the user's own OpenAI keys to every
 // program Saya starts. Modules get the two OpenAI names they need from bring.
