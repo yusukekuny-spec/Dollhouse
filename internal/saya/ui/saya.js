@@ -88,7 +88,7 @@ function drawSide() {
   if (!real.length) h += '<div class="none">None set up yet</div>';
   if (examples.length) h += '<div class="group">Examples, not set up yet</div>' + examples.map((m) => one(m.id, mark(m), m.name, m.role, '<span class="hide">, example, not set up</span>', m.color, "example")).join("");
   h += one("new", '<span class="mark">+</span>', "Add a module", "", "", "", "add");
-  put("side", h);
+  put("side", h + `<div class="group">Support</div>${btn("report", "Report a problem")}`);
 }
 // A module from the examples that nobody has set up or used yet.
 const setUp = (m) => Boolean(m.command || m.url || m.has_key || m.link.state || m.link.requests || active(m));
@@ -577,7 +577,31 @@ function go(to) {
   scrollTo(0, 0);
 }
 const path = (kind, id, act) => `${kind}/${encodeURIComponent(id)}${act ? "/" + act : ""}`;
+function panel(title, html) {
+  let d = $("workspace");
+  if (!d) {
+    d = document.createElement("dialog");
+    d.id = "workspace";
+    document.body.append(d);
+  }
+  d.innerHTML = `<div class="row"><h2 class="grow">${esc(title)}</h2>${btn("dismissPanel","Close")}</div>${html}<p id="panelStatus" role="status"></p>`;
+  if (!d.open) d.showModal();
+  d.scrollTop = 0;
+}
 const acts = {
+  dismissPanel() { $("workspace").close(); },
+  async report() {
+    const a = await send("report");
+    panel("Report a problem", `<pre class="detail" id="safeSummary">${esc(a.summary)}</pre>
+      <p>Save a local ZIP with hardware, engine versions, model sizes, startup checks and event categories. No chats, project notes, keys or raw logs are attached. Review the ZIP before sharing it.</p>
+      <div class="acts">${btn("copySummary","Copy summary")}${btn("saveReport","Save report","","go")}${btn("showLogs","Open logs")}</div><p id="savedPath"></p>`);
+  },
+  async copySummary() { await navigator.clipboard.writeText($("safeSummary").textContent); $("panelStatus").textContent = "Summary copied."; },
+  async saveReport() {
+    const a = await send("report?save=1");
+    $("savedPath").innerHTML = `Saved to ${esc(a.file)} ${btn("showLogs","Open reports","reports")}`;
+  },
+  async showLogs(id) { await send("report/folder" + (id === "reports" ? "?reports=1" : "")); },
   tab: go,
   async unfitclear(id) { await send("unfit/clear", { model: id }); toast("Saya tries it again next time."); },
   async copydetails() { await navigator.clipboard.writeText(supportText()); toast("The details are copied."); },
@@ -643,7 +667,7 @@ document.addEventListener("click", async (e) => {
   if (!b || b.disabled || (document.body.classList.contains("gone") && b.dataset.act !== "skip")) return;
   if (b.tagName === "BUTTON") e.preventDefault();
   fail(null);
-  try { await acts[b.dataset.act](b.dataset.id); } catch (x) { fail({ act: b.dataset.act, id: b.dataset.id, text: x.message }); }
+  try { await acts[b.dataset.act](b.dataset.id); } catch (x) { if ($("workspace")?.open) { $("panelStatus").textContent = x.message; return; } fail({ act: b.dataset.act, id: b.dataset.id, text: x.message }); }
 });
 document.addEventListener("change", (e) => { if (e.target.form?.dataset.form === "settings") e.target.form.requestSubmit(); });
 document.addEventListener("change", (e) => { if (e.target.name === "first") { picked = e.target.value; draw(); } });

@@ -164,7 +164,7 @@ type tuningView struct {
 }
 
 // Version of Saya.
-const Version = "0.4.7"
+const Version = "0.4.8"
 
 var catalog = library.Catalog()
 
@@ -746,6 +746,8 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 	mux.HandleFunc("POST /control/quit", e.control(func(w http.ResponseWriter, r *http.Request) { done(w, nil); go quit() }))
 	api := func(pattern string, f http.HandlerFunc) { mux.HandleFunc(pattern, e.guard(f)) }
 
+	api("POST /api/report", e.report)
+	api("POST /api/report/folder", e.reportFolder)
 	api("GET /api/state", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, e.Snapshot()) })
 	api("GET /api/metrics", e.serveMetrics)
 	api("GET /api/live", e.live)

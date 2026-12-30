@@ -181,3 +181,10 @@ nav .none { font-size: 13px; color: #958c9f; padding: 2px 12px 4px; }
 .tab.example { opacity: .62; }
 .tab.example:hover, .tab.example[aria-current] { opacity: 1; }
 @media (max-width: 760px) { nav .none { display: none; } }
+
+#workspace { width:min(760px,92vw); max-height:88vh; overflow:auto; overflow-wrap:anywhere; }
+#workspace .acts, #workspace .row { flex-wrap:wrap; margin-block:12px; }
+#workspace .field { margin-block:14px; }
+#workspace textarea { width:100%; min-height:90px; resize:vertical; }
+#workspace pre { white-space:pre-wrap; }
+#panelStatus { color:var(--saya); }
