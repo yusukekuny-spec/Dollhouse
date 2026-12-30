@@ -119,3 +119,54 @@ func TestStartSweepsTempFiles(t *testing.T) {
 		}
 	}
 }
+
+// Look sees the state but never writes it: not to migrate an old file, not on
+// a change, and not to set a damaged one aside.
+func TestLookLeavesTheFileAlone(t *testing.T) {
+	c := rx7900xtx
+	c.RAMGiB = 63 // the old fingerprint rule says 63, the new one 64, so New would migrate
+	e := newEngine(t, c)
+	e.mu.Lock()
+	now, old := e.computer.Fingerprint(), e.computer.OldFingerprints()[0]
+	e.mu.Unlock()
+	if now == old {
+		t.Fatal("the fingerprints are the same")
+	}
+	key := "model/" + old + "/balanced"
+	e.change(func(s *State) error { s.Tuned[key] = Record{Goal: "balanced"}; return nil })
+	e.Close()
+	before, _ := os.ReadFile(e.Home.file())
+	files, _ := os.ReadDir(string(e.Home))
+	l, err := Look(e.Home, c.Source(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := l.state.Tuned[strings.Replace(key, old, now, 1)]; !ok {
+		t.Error("Look did not see the migrated tuning")
+	}
+	if err := l.change(func(s *State) error { s.Settings.Goal = "fast"; return nil }); err != nil {
+		t.Error(err)
+	}
+	l.Close()
+	after, _ := os.ReadFile(e.Home.file())
+	if string(before) != string(after) {
+		t.Error("Look changed saya.json")
+	}
+	if again, _ := os.ReadDir(string(e.Home)); len(again) != len(files) {
+		t.Errorf("Look made or removed files: %d then %d", len(files), len(again))
+	}
+
+	// A damaged file stays where it is.
+	os.WriteFile(e.Home.file(), []byte(`{"settings":`), 0o600)
+	l, err = Look(e.Home, c.Source(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	if b, _ := os.ReadFile(e.Home.file()); string(b) != `{"settings":` {
+		t.Error("Look moved the damaged file")
+	}
+	if kept, _ := filepath.Glob(e.Home.file() + ".damaged-*"); len(kept) != 0 {
+		t.Error("Look set the damaged file aside")
+	}
+}

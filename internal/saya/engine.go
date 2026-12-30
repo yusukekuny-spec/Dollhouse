@@ -120,23 +120,34 @@ type Engine struct {
 	scanning     sync.Mutex
 	// saveMu serializes writes of the state file. It is taken before mu so a
 	// slow disk never holds mu, and so writes land in the order states changed.
-	saveMu sync.Mutex
-	door   *door // the window's and the control file's secrets
+	saveMu   sync.Mutex
+	readOnly bool  // made by Look: the state is never written
+	door     *door // the window's and the control file's secrets
 }
 
 // New opens Saya's folder and looks at the computer.
-func New(home Home, source machine.Source) (*Engine, error) {
-	for _, d := range []string{string(home), home.Models(), home.Engines(), home.Logs()} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			return nil, err
+func New(home Home, source machine.Source) (*Engine, error) { return openEngine(home, source, false) }
+
+// Look is New for a program that only wants to see what Saya sees, such as
+// "saya check", while another Saya may be running: it makes no folders and
+// never writes saya.json, not even to bring an old one up to date. A damaged
+// file is read past, the same as New would, but left where it is.
+func Look(home Home, source machine.Source) (*Engine, error) { return openEngine(home, source, true) }
+
+func openEngine(home Home, source machine.Source, readOnly bool) (*Engine, error) {
+	if !readOnly {
+		for _, d := range []string{string(home), home.Models(), home.Engines(), home.Logs()} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				return nil, err
+			}
 		}
+		home.sweep()
 	}
-	home.sweep()
-	st, note, why, err := home.open(true)
+	st, note, why, err := home.open(!readOnly)
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{Home: home, Runtime: llama.Runtime{Dir: home.Engines()}, source: source, state: st, room: make(chan struct{}, 1),
+	e := &Engine{Home: home, readOnly: readOnly, Runtime: llama.Runtime{Dir: home.Engines()}, source: source, state: st, room: make(chan struct{}, 1),
 		running: map[string]*running{}, unfit: map[string][]Unfit{}, bases: map[int]int{}, links: map[string]*link{}, jobs: map[string]*Job{},
 		prefixes:   map[string]*prefixTrack{},
 		strataBase: strata.New(), fair: &fair{}, last: time.Now(), door: newDoor()}
@@ -147,7 +158,7 @@ func New(home Home, source machine.Source) (*Engine, error) {
 	}
 	e.look()
 	e.mu.Lock()
-	if e.migrateLocked() {
+	if e.migrateLocked() && !e.readOnly {
 		e.Home.save(e.state)
 	}
 	e.mu.Unlock()
@@ -311,7 +322,7 @@ func (e *Engine) change(f func(s *State) error) error {
 	}
 	b, err := json.MarshalIndent(e.state, "", "  ")
 	e.mu.Unlock()
-	if err != nil {
+	if err != nil || e.readOnly {
 		return err
 	}
 	return e.Home.write(b)
@@ -325,7 +336,7 @@ func (e *Engine) persist() error {
 	e.mu.Lock()
 	b, err := json.MarshalIndent(e.state, "", "  ")
 	e.mu.Unlock()
-	if err != nil {
+	if err != nil || e.readOnly {
 		return err
 	}
 	return e.Home.write(b)
