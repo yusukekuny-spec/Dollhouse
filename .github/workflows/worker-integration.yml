@@ -1,0 +1,25 @@
+name: Worker integration
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['tools/workspace_smoke.py', '.github/workflows/worker-integration.yml', 'internal/saya/tasks.go', 'internal/saya/sdk/**', 'internal/saya/workshop.go']
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - run: |
+          cmp tools/saya_worker.py internal/saya/sdk/saya_worker.py
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/saya" ./cmd/saya
+          python3 tools/workspace_smoke.py "$RUNNER_TEMP/saya"
+      - run: go test -race -timeout 90s ./internal/saya -run 'TestBoardWorkflow|TestWorkspaceOwnerBoundaries'
