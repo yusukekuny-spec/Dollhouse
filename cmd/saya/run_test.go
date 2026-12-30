@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"io"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -55,5 +57,42 @@ func TestVersionCommand(t *testing.T) {
 	}
 	if !strings.Contains(help, "saya version") {
 		t.Error("help does not list saya version")
+	}
+}
+
+// When Saya's first port is taken, it says which port it uses instead.
+func TestListenSaysWhenItTakesAnotherPort(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	first := busy.Addr().(*net.TCPAddr).Port
+	if first+100 > 65535 {
+		t.Skip("the free port is too near the end")
+	}
+	port := 0
+	l, note, err := listen(&port, first)
+	if err != nil {
+		t.Skipf("no free port near %d: %v", first, err)
+	}
+	defer l.Close()
+	want := fmt.Sprintf("Port %d is used by another program, so Saya uses %d. Point your modules at http://127.0.0.1:%d/v1.", first, port, port)
+	if port == first || note != want {
+		t.Fatalf("port %d, note %q; want another port and %q", port, note, want)
+	}
+	// On its own port, or one that was asked for, there is nothing to say.
+	l.Close()
+	again := port
+	l, note, err = listen(&again, first)
+	if err != nil {
+		t.Skip(err)
+	}
+	l.Close()
+	if note != "" {
+		t.Fatalf("a port that was asked for gave the note %q", note)
+	}
+	if !strings.Contains(help, "next port (8412 by default)") {
+		t.Fatal("help does not say that the network port follows the main one")
 	}
 }

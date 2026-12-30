@@ -36,7 +36,8 @@ const help = `Saya runs AI models as fast as this computer can, and shares it wi
 
 Options for "saya" and "saya serve":
   --port N         use another port than 8411
-  --network        also let modules on other computers connect, encrypted, on port 8412
+  --network        also let modules on other computers connect, encrypted, on the
+                   next port (8412 by default)
   --from FOLDER    take the engine's files from a folder instead of the internet
 `
 
@@ -127,25 +128,29 @@ func leftover(command string, args, rest []string) error {
 	return fmt.Errorf("unexpected argument %q; try: saya help", rest[0])
 }
 
-// listen takes the port that was asked for, or the first free one of Saya's own.
-func listen(port *int) (net.Listener, error) {
+// listen takes the port that was asked for, or the first free one of Saya's
+// own from first on. When it had to take another one, note says so.
+func listen(port *int, first int) (l net.Listener, note string, err error) {
 	if *port != 0 {
 		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
 		if err != nil {
-			return nil, portTaken{*port, err}
+			return nil, "", portTaken{*port, err}
 		}
-		return l, nil
+		return l, "", nil
 	}
 	var last error
-	for p := firstPort; p < firstPort+100; p += 10 {
+	for p := first; p < first+100; p += 10 {
 		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
 		if err == nil {
 			*port = p
-			return l, nil
+			if p != first {
+				note = fmt.Sprintf("Port %d is used by another program, so Saya uses %d. Point your modules at http://127.0.0.1:%d/v1.", first, p, p)
+			}
+			return l, note, nil
 		}
 		last = err
 	}
-	return nil, noFreePort{last}
+	return nil, "", noFreePort{last}
 }
 
 // The ways in which Saya can fail to start, for the page that says so.
@@ -191,9 +196,12 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 		}
 		return errors.New("Saya is already running")
 	}
-	listener, err := listen(&port)
+	listener, note, err := listen(&port, firstPort)
 	if err != nil {
 		return err
+	}
+	if note != "" {
+		fmt.Println(note)
 	}
 	address := fmt.Sprintf("http://127.0.0.1:%d", port)
 	lock.Truncate(0)

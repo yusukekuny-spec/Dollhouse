@@ -17,7 +17,7 @@ func TestProblemPageSaysWhatToDo(t *testing.T) {
 	}
 	defer busy.Close()
 	port := busy.Addr().(*net.TCPAddr).Port
-	_, taken := listen(&port)
+	_, _, taken := listen(&port, firstPort)
 	cases := []struct {
 		name string
 		err  error
