@@ -1,4 +1,5 @@
 #!/bin/sh
 set -eu
 export SAYA_STAY=1
+export XDG_DATA_DIRS="${APPDIR:-$(dirname "$0")}/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 exec "${APPDIR:-$(dirname "$0")}/usr/bin/saya" "$@"

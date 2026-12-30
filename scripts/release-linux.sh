@@ -24,8 +24,11 @@ if [[ $target != cachyos ]]; then
     app=$work/Saya.AppDir
     install -Dm755 "$work/saya-bin" "$app/usr/bin/saya"
     install -m755 packaging/linux/AppRun "$app/AppRun"
-    install -m644 packaging/linux/saya.desktop "$app/saya.desktop"
-    install -m644 internal/saya/ui/icon.svg "$app/saya.svg"
+    id=io.github.yusukekuny_spec.Saya
+    sed 's|^Exec=/usr/bin/saya$|Exec=saya|' packaging/linux/saya.desktop > "$app/$id.desktop"
+    install -m644 internal/saya/ui/icon.svg "$app/$id.svg"
+    install -Dm644 "$app/$id.svg" "$app/usr/share/icons/hicolor/scalable/apps/$id.svg"
+    install -Dm644 "$app/$id.desktop" "$app/usr/share/applications/$id.desktop"
     name="Saya-$version-x86_64.AppImage"
     (cd "$work"; ./tool --appimage-extract >/dev/null
      ARCH=x86_64 VERSION="$version" ./squashfs-root/AppRun --runtime-file "$work/runtime" "$app" "$out/$name")

@@ -7,7 +7,7 @@ try:
     import gi
     gi.require_version("Gtk", "4.0")
     gi.require_version("WebKit", "6.0")
-    from gi.repository import GLib, Gtk, WebKit
+    from gi.repository import Gio, GLib, Gtk, WebKit
 except (ImportError, ValueError):
     message = "Install GTK 4, Python GObject and WebKitGTK 6.0 to open Saya."
     print(message, file=sys.stderr)
@@ -17,7 +17,8 @@ except (ImportError, ValueError):
         pass
     sys.exit(1)
 
-GLib.set_prgname("saya")
+APP_ID = "io.github.yusukekuny_spec.Saya"
+GLib.set_prgname(APP_ID)
 GLib.set_application_name("Saya")
 address = sys.stdin.read()
 origin = urlsplit(address)
@@ -40,7 +41,7 @@ def policy(view, decision, kind):
 def activate(app):
     win = Gtk.ApplicationWindow(application=app, title="Saya")
     win.set_default_size(1160, 780)
-    win.set_icon_name("saya")
+    win.set_icon_name(APP_ID)
     view = WebKit.WebView(network_session=WebKit.NetworkSession.new_ephemeral())
     view.connect("decide-policy", policy)
     view.connect("close", lambda *_: win.close())
@@ -49,6 +50,7 @@ def activate(app):
     view.load_uri(address)
 
 
-app = Gtk.Application()
+app = Gtk.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
+Gtk.Window.set_default_icon_name(APP_ID)
 app.connect("activate", activate)
-sys.exit(app.run(["saya"]))
+sys.exit(app.run([APP_ID]))

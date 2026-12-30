@@ -2,9 +2,9 @@
 Type=Application
 Name=Saya
 Comment=Run AI models locally and share them with applications
-Exec=saya
-Icon=saya
+Exec=/usr/bin/saya
+Icon=io.github.yusukekuny_spec.Saya
 Terminal=false
 Categories=Utility;
-StartupWMClass=saya
+StartupWMClass=io.github.yusukekuny_spec.Saya
 Keywords=AI;chat;model;inference;
