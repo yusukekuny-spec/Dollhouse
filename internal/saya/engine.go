@@ -131,6 +131,7 @@ func New(home Home, source machine.Source) (*Engine, error) {
 			return nil, err
 		}
 	}
+	home.sweep()
 	st, note, why, err := home.open(true)
 	if err != nil {
 		return nil, err

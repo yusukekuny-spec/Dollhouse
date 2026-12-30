@@ -244,8 +244,33 @@ func (h Home) write(b []byte) error {
 	}
 	if err != nil {
 		os.Remove(f.Name())
+		return err
 	}
-	return err
+	syncDir(string(h)) // so that the new name survives a power cut too
+	return nil
+}
+
+// syncDir writes a folder's list of names to the drive. Some drives cannot,
+// and the file itself is written either way, so a failure is not an error.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		d.Sync()
+		d.Close()
+	}
+}
+
+// sweep removes the half-written files that a crash left in Saya's folder:
+// state and control files that never got their real name. A minute's age
+// leaves alone any that another start of Saya is writing right now.
+func (h Home) sweep() {
+	for _, pattern := range []string{".saya-*", ".control-*"} {
+		names, _ := filepath.Glob(filepath.Join(string(h), pattern))
+		for _, n := range names {
+			if fi, err := os.Lstat(n); err == nil && fi.Mode().IsRegular() && time.Since(fi.ModTime()) > time.Minute {
+				os.Remove(n)
+			}
+		}
+	}
 }
 
 // keepBackup makes the file about to be replaced the backup. That file parsed:

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // told says whether the activity list has a problem that contains text.
@@ -88,5 +89,33 @@ func TestBackupIsTheLastGoodFile(t *testing.T) {
 	s, err := parseState(b)
 	if err != nil || s.Settings.Goal != "long" {
 		t.Errorf("the backup holds %q (%v), want %q", s.Settings.Goal, err, "long")
+	}
+}
+
+// Half-written files a crash left behind are removed at the start, new ones are not.
+func TestStartSweepsTempFiles(t *testing.T) {
+	h := Home(t.TempDir())
+	old := time.Now().Add(-time.Hour)
+	stale := []string{".saya-123", ".control-456", ".saya-backup"}
+	for _, n := range stale {
+		p := filepath.Join(string(h), n)
+		os.WriteFile(p, []byte("x"), 0o600)
+		os.Chtimes(p, old, old)
+	}
+	fresh := filepath.Join(string(h), ".saya-789")
+	os.WriteFile(fresh, []byte("x"), 0o600)
+	keep := filepath.Join(string(h), "saya.control")
+	os.WriteFile(keep, []byte("x"), 0o600)
+	os.Chtimes(keep, old, old)
+	h.sweep()
+	for _, n := range stale {
+		if _, err := os.Stat(filepath.Join(string(h), n)); err == nil {
+			t.Errorf("%s was left behind", n)
+		}
+	}
+	for _, p := range []string{fresh, keep} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s was removed", filepath.Base(p))
+		}
 	}
 }
