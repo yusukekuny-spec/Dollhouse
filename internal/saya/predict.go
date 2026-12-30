@@ -158,22 +158,22 @@ func (e *Engine) warmFitsLocked(id string) string {
 	if server != nil {
 		return fmt.Sprintf("%s is a server program, and Saya only loads its own models ahead", m.Name)
 	}
-	// The same test launch makes, so that a load ahead never ends up
+	// Nearly the test launch makes, so that a load ahead never ends up
 	// unloading models to make its own room: the weights and a tenth more,
-	// the engine's own room, the spare on each card, and memory promised to
-	// modules.
+	// and the engine's own room. Free memory is read per card from the
+	// computer's last look, which housekeeping makes every few seconds,
+	// because the list llama.cpp gave is only refreshed when a model loads.
+	// Each card keeps its spare and the memory promised to modules on it,
+	// and a card with less than that adds nothing rather than taking from
+	// the others.
 	need := int(m.Info.Weights()>>20)*11/10 + warmSlack
-	free := -cardSpare
-	if len(e.devices) > 0 {
-		for i, d := range e.devices {
-			free += d.Free - e.owedLocked(i)
+	free := 0
+	for i, k := range e.computer.Cards {
+		place := e.cardPlaceLocked(i)
+		if place < 0 {
+			continue
 		}
-	} else {
-		for _, k := range e.computer.Cards {
-			if k.Problem == "" && !k.Integrated {
-				free += int(k.Free >> 20)
-			}
-		}
+		free += max(0, int(k.Free>>20)-e.owedLocked(place)-cardSpare)
 	}
 	if need <= free {
 		return ""
