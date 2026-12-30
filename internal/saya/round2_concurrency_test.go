@@ -41,7 +41,7 @@ func TestAdvSuitePauseLetsTheRoomGoWithItsProcessUp(t *testing.T) {
 	t.Cleanup(func() { pauseQuiet = was })
 	e := newEngine(t, rx7900xtx)
 	t.Cleanup(func() { e.CancelTuning(); waitTuned(e) }) // before pauseQuiet is put back
-	useKnobs(t, knobs{ReplyMS: 150}) // the suite's 22 questions take a few seconds
+	useKnobs(t, knobs{ReplyMS: 150})                     // the suite's 22 questions take a few seconds
 	give(t, e, qwenGGUF)
 	if err := e.Tune(ggufID, false); err != nil {
 		t.Fatal(err)

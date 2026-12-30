@@ -79,12 +79,12 @@ func TestAdvEachWindowGetsItsOwnSession(t *testing.T) {
 	s := httptest.NewServer(e.ForUser(func() {}))
 	defer s.Close()
 	e.Address = s.URL
-	stolen := window(t, e, s.URL) // another account read the code from /proc and used it first
-	mine := window(t, e, s.URL)   // the user opens Saya again
+	stolen, token := windowToken(t, e, s.URL) // another account read the code from /proc and used it first
+	mine, _ := windowToken(t, e, s.URL)       // the user opens Saya again
 	if stolen == mine {
 		t.Errorf("two windows got the same session cookie; the stolen one keeps working: %.20s...", stolen)
 	}
-	if got, _ := ask(t, "GET", s.URL+"/api/state", "", "Cookie", stolen); got == 200 {
+	if got, _ := ask(t, "GET", s.URL+"/api/state", "", "Cookie", stolen, "X-Saya", token); got == 200 {
 		t.Error("the first window's session still works after a new window was opened")
 	}
 }

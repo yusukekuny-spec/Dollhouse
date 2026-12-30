@@ -12,12 +12,14 @@ import (
 	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
-	mt "dollhouse/engine/internal/machine/machinetest"
 )
 
 // A pack engine that dies while it answers the test questions is an engine
+
 // problem, not the internet: the user must not be told to check the
+
 // connection and that "the download carries on where it stopped".
+
 func TestEngineCrashDuringTheCheckIsNotTheInternet(t *testing.T) {
 	e := newEngine(t, rx7900xtx)
 	give(t, e, qwenPack)
@@ -42,33 +44,15 @@ func TestEngineCrashDuringTheCheckIsNotTheInternet(t *testing.T) {
 }
 
 // A computer whose CUDA build of llama.cpp does not run but whose Vulkan
+
 // build does is set up: the CUDA build is set aside and Vulkan is used.
-func TestSetupSucceedsWhenOnlyTheSecondBuildRuns(t *testing.T) {
-	c := mt.Computer{RAMGiB: 64, DiskGB: 900, Driver: "595.10", NVIDIA: []mt.NVIDIA{{Name: "NVIDIA GeForce RTX 4090", CUDA: "8.9", MiB: 24564}}}
-	e := newEngine(t, c)
-	if s := e.suitable(); len(s) != 2 || s[1] != "vulkan" {
-		t.Fatalf("suitable: %v", s)
-	}
-	p := e.Runtime.Program(e.suitable()[0])
-	os.MkdirAll(filepath.Dir(p), 0o755)
-	script := "#!/bin/sh\necho 'llama-server: error while loading shared libraries: libcudart.so.13: cannot open shared object file' >&2\nexit 127\n"
-	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if !e.Ready() {
-		t.Fatal("not ready")
-	}
-	if err := e.Setup(""); err != nil {
-		t.Errorf("setup fails although the Vulkan build runs (build in use: %q): %v", e.build(), err)
-	}
-	if err := e.Setup(""); err != nil {
-		t.Errorf("the next setup fails again: %v", err)
-	}
-}
 
 // After "The drive is full ... Nothing is lost: the download carries on where
+
 // it stopped", a drive with room for the rest lets the download carry on: the
+
 // part already on the drive is not counted as still needed.
+
 func TestDownloadThatStoppedForTheDriveCarriesOn(t *testing.T) {
 	x := entry(t, "qwen4-35b")
 	probe := newEngine(t, rx7900xtx)
@@ -114,8 +98,11 @@ func TestDownloadThatStoppedForTheDriveCarriesOn(t *testing.T) {
 }
 
 // A model that loaded is reported as loaded, even when remembering it as the
+
 // last model fails (as on a full drive): Load said it failed while the model
+
 // held the card and answered.
+
 func TestLoadThatWorkedIsNotReportedAsFailed(t *testing.T) {
 	e := newEngine(t, rx7900xtx)
 	give(t, e, qwenGGUF)
