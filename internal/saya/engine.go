@@ -131,7 +131,7 @@ func New(home Home, source machine.Source) (*Engine, error) {
 			return nil, err
 		}
 	}
-	st, err := home.load()
+	st, note, why, err := home.open(true)
 	if err != nil {
 		return nil, err
 	}
@@ -141,6 +141,9 @@ func New(home Home, source machine.Source) (*Engine, error) {
 		strataBase: strata.New(), fair: &fair{}, last: time.Now(), door: newDoor()}
 	e.Packs = basalt.Runtime{Dir: home.Engines(), Libraries: e.Runtime.Folder("cuda13")}
 	e.ctx, e.quit = context.WithCancel(context.Background())
+	if note != "" {
+		e.addLocked(Event{At: time.Now(), Kind: "problem", Text: note, Detail: why.Error()})
+	}
 	e.look()
 	e.mu.Lock()
 	if e.migrateLocked() {

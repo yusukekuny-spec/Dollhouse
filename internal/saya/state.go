@@ -160,23 +160,56 @@ func (h Home) Benchmarks() string { return filepath.Join(string(h), "benchmarks"
 func (h Home) TLS() string        { return filepath.Join(string(h), "tls") }
 func (h Home) file() string       { return filepath.Join(string(h), "saya.json") }
 func (h Home) Lock() string       { return filepath.Join(string(h), "saya.lock") }
+func (h Home) backup() string     { return filepath.Join(string(h), "saya.json.bak") }
 
 func (h Home) load() (State, error) {
-	s := firstState()
+	s, _, _, err := h.open(true)
+	return s, err
+}
+
+// open reads the state. A damaged file is set aside under a dated name and the
+// copy that the last good write kept is used in its place; only when that copy
+// fails too does Saya start afresh. note says in a sentence what happened, and
+// why the error itself, for the activity list; both are empty when the file was
+// fine. With keep false nothing on the disk changes.
+func (h Home) open(keep bool) (s State, note string, why error, err error) {
 	b, err := os.ReadFile(h.file())
 	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
+		return firstState(), "", nil, nil
 	}
 	if err != nil {
-		return s, err
+		return firstState(), "", nil, err
 	}
+	s, why = parseState(b)
+	if why == nil {
+		return s, "", nil, nil
+	}
+	note = "Saya's settings file was damaged"
+	if keep {
+		// Kept for whoever wants to repair it, under a name that an earlier one does not share.
+		damaged := h.file() + ".damaged-" + time.Now().Format("20060102-150405")
+		if err := os.Rename(h.file(), damaged); err != nil {
+			return firstState(), "", nil, err
+		}
+		note += " and was kept as " + filepath.Base(damaged)
+	}
+	if b, err := os.ReadFile(h.backup()); err == nil {
+		if s, err := parseState(b); err == nil {
+			if keep {
+				h.write(b) // so that the next start finds it too
+			}
+			return s, note + ". Saya went back to the copy from the last good save, so the latest changes may be missing.", why, nil
+		}
+	}
+	return firstState(), note + ", and no good copy was found, so Saya started afresh with its first settings.", why, nil
+}
+
+// parseState reads a state file over the first settings.
+func parseState(b []byte) (State, error) {
+	s := firstState()
 	s.Modules = nil
 	if err := json.Unmarshal(b, &s); err != nil {
-		// Start afresh rather than not at all. The damaged file is kept for whoever wants to repair it.
-		if err := os.Rename(h.file(), h.file()+".damaged"); err != nil {
-			return s, err
-		}
-		return firstState(), nil
+		return firstState(), err
 	}
 	if s.Tuned == nil {
 		s.Tuned = map[string]Record{}
@@ -206,12 +239,27 @@ func (h Home) write(b []byte) error {
 	_, err = f.Write(b)
 	err = errors.Join(err, f.Sync(), f.Close())
 	if err == nil {
+		h.keepBackup()
 		err = os.Rename(f.Name(), h.file())
 	}
 	if err != nil {
 		os.Remove(f.Name())
 	}
 	return err
+}
+
+// keepBackup makes the file about to be replaced the backup. That file parsed:
+// Saya wrote it, or read it at the start. It is linked rather than copied, and
+// the new file gets a new name over it, so damage to the new file cannot reach
+// the backup. Where the drive has no links, the backup stays as it was.
+func (h Home) keepBackup() {
+	link := filepath.Join(string(h), ".saya-backup")
+	os.Remove(link)
+	if os.Link(h.file(), link) == nil {
+		if os.Rename(link, h.backup()) != nil {
+			os.Remove(link)
+		}
+	}
 }
 
 func newKey() (key, hash string) {

@@ -550,7 +550,7 @@ func TestDamagedSettingsDoNotStopSaya(t *testing.T) {
 	if len(again.Snapshot().Modules) == 0 {
 		t.Error("the usual modules are missing")
 	}
-	if _, err := os.Stat(e.Home.file() + ".damaged"); err != nil {
+	if kept, _ := filepath.Glob(e.Home.file() + ".damaged-*"); len(kept) != 1 {
 		t.Error("the damaged file was thrown away")
 	}
 }
