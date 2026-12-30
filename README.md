@@ -6,12 +6,12 @@ Saya is a Linux program that runs AI models as fast as the computer allows, tune
 
 ## Start
 
-1. Download `Saya` and double click it. KDE asks twice whether you trust it: press **Launch**, then **Continue**.
+1. Download `Saya.tar.gz`. Double click it, then double click `Saya` inside.
 2. Press **Set everything up**.
 
-The first double click puts Saya in the applications menu, so the download can be deleted. If the setup is interrupted, it carries on when Saya is opened again. A newer download replaces the older one in the same way.
+If nothing happens when you double click `Saya`, right click it, open **Properties** and turn on **Allow executing file as program** (the words differ a little between desktops). Then double click it again. If your desktop asks whether you trust it, say yes.
 
-GNOME, Cinnamon and Xfce refuse to start a program that a browser downloaded. There, download `Saya.tar.gz` instead, unpack it by double clicking it or with **Extract here**, and double click `Saya`.
+The first start puts Saya in the applications menu, so the download can be deleted. If the setup is interrupted, it carries on when Saya is opened again. Opening a newer download updates Saya. Opening an older one only opens the Saya you have.
 
 Saya never changes your drivers. An AMD card needs access to `/dev/kfd` and `/dev/dri`, which usually means that your user is in the `render` and `video` groups.
 
@@ -23,7 +23,7 @@ CGO_ENABLED=0 go build -o saya ./cmd/saya   # needs Go 1.24 or newer, and nothin
 ./saya check      # shows what Saya sees on this computer
 ```
 
-`scripts/package.sh` makes the file for users. It adds a ready Caldera for the chips named when it is run, so nothing is compiled on their computers.
+`scripts/package.sh` makes `Saya.tar.gz`, the one file for users. It adds a ready Caldera for the chips named when it is run, so nothing is compiled on their computers.
 
 ## Which engine runs what
 
@@ -56,19 +56,18 @@ A module uses the address `http://127.0.0.1:8411/v1`, which works like OpenAI's,
 | `POST /v1/chat/completions` | Chat, also streamed |
 | `GET /v1/models` | Lists the models |
 | `GET /saya/v1/status` | Models, modules and memory |
-| `POST /saya/v1/hello` with `{"url": "…"}` | Says that the module is there, and where it listens |
-| `POST /saya/v1/lease` with `{"vram_mib": 12000, "seconds": 600}` | Asks for memory for the module's own work |
-| `POST /saya/v1/lease/ID/renew`, `DELETE /saya/v1/lease/ID` | Keeps the memory longer, or gives it back |
-| `POST /saya/v1/modules/ID/connect`, `…/disconnect` | Starts or stops another module |
-| `…/saya/v1/modules/ID/call/PATH` | Sends a request to another module |
+| `POST /saya/v1/hello` with `{"url": "…"}` | Says that the module is there, and where it listens. A module on this computer gives an address such as `http://127.0.0.1:8188`; one on another computer can only give its own address. The address set on the module's tab comes first |
+| `POST /saya/v1/lease` with `{"vram_mib": 12000, "seconds": 600}` | Asks for memory for the module's own work. A module holds one such promise at a time, and no more than the memory set on its tab |
+| `POST /saya/v1/lease/ID/renew`, `DELETE /saya/v1/lease/ID` | Keeps the memory longer, or gives it back. Memory is lent for 15 minutes at most, so renew it to keep it. A module that goes quiet gives it back |
 
-Only a module that is allowed to direct others, such as the Manager, can use the last two.
+Modules cannot start, stop or call each other through Saya. The open relay for that was removed because it let a module reach Saya's own controls. A message bus with rights that only the window can grant will take its place.
 
 **Balance.** When several modules ask at once, they take turns by how much each has used. When a module asks for memory, Saya loads its model again with less, or unloads it, and restores it afterwards.
 
 ## Good to know
 
-- Only this computer can connect. `saya --network` opens port 8412 with encryption for modules on other computers. Two computers do not share one model yet.
+- Only this computer can connect. `saya --network` opens port 8412 with encryption for modules on other computers. They either trust `tls/authority.pem`, which can only vouch for this computer's names and local network addresses, or check the server key's fingerprint that Saya prints, for example with curl's `--pinnedpubkey`. Two computers do not share one model yet.
+- Closing the window does not stop Saya, so modules can keep using it. A model stops after 20 minutes without use, which **Settings → Advanced** changes. **Quit Saya** stops everything.
 - Everything is in `~/.local/share/saya`. `SAYA_HOME` changes that.
 - Versions and fingerprints of the engines are fixed in the code. A changed download is refused.
 

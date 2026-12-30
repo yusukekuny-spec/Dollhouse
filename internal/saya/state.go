@@ -24,13 +24,14 @@ var Goals = []string{"balanced", "fast", "long", "many"}
 // Settings are the user's choices. Zero values mean "Saya decides".
 type Settings struct {
 	Goal        string   `json:"goal"`
-	Context     int      `json:"context"`      // tokens, 0 for automatic
-	AutoTune    bool     `json:"auto_tune"`    // tune new models by itself when idle
-	KeepRunning bool     `json:"keep_running"` // reload a model smaller when a module takes memory
-	SleepAfter  int      `json:"sleep_after"`  // minutes without use before a model is unloaded, 0 for never
-	Default     string   `json:"default"`      // the model for requests that name none
-	Folders     []string `json:"folders"`      // more places to look for models
-	NoImages    []string `json:"no_images"`    // models that should not load their picture part
+	Mode        string   `json:"mode,omitempty"` // what to care about most: see Modes; "" is auto
+	Context     int      `json:"context"`        // tokens, 0 for automatic
+	AutoTune    bool     `json:"auto_tune"`      // tune new models by itself when idle
+	KeepRunning bool     `json:"keep_running"`   // reload a model smaller when a module takes memory
+	SleepAfter  int      `json:"sleep_after"`    // minutes without use before a model is unloaded, 0 for never
+	Default     string   `json:"default"`        // the model for requests that name none
+	Folders     []string `json:"folders"`        // more places to look for models
+	NoImages    []string `json:"no_images"`      // models that should not load their picture part
 }
 
 // Server is an AI program other than llama.cpp that Saya starts and stops.
@@ -42,6 +43,8 @@ type Server struct {
 	Model   string `json:"model"`   // the name it expects in requests, may be empty
 	VRAM    int    `json:"vram"`    // MiB
 	RAM     int    `json:"ram"`     // MiB
+	// Env names settings from Saya's environment that it gets, beyond the usual ones.
+	Env []string `json:"env,omitempty"`
 }
 
 // Module is a program that uses Saya.
@@ -58,19 +61,31 @@ type Module struct {
 	RAM      int    `json:"ram"`      // MiB
 	Priority int    `json:"priority"` // 1 low, 2 normal, 3 high
 	Model    string `json:"model"`    // preferred model
-	Directs  bool   `json:"directs"`  // may connect, disconnect and call other modules
-	KeyHash  string `json:"key_hash,omitempty"`
+	// Directs is kept so that older saya.json files load. It does nothing now:
+	// the raw relay between modules is gone, and the message bus will give
+	// modules rights of their own.
+	Directs bool   `json:"directs"`
+	KeyHash string `json:"key_hash,omitempty"`
+	// Env names settings from Saya's environment that its program gets,
+	// beyond the usual ones, such as HF_TOKEN.
+	Env []string `json:"env,omitempty"`
 }
 
 // Record is what tuning found for one model on this computer.
 type Record struct {
-	At     time.Time    `json:"at"`
-	Goal   string       `json:"goal"`
-	Before llama.Speed  `json:"before"`
-	After  llama.Speed  `json:"after"`
-	Best   llama.Recipe `json:"best"`
-	Trials []Trial      `json:"trials"`
-	Checks string       `json:"checks"` // what the answers check said
+	At      time.Time    `json:"at"`
+	Goal    string       `json:"goal"`
+	Before  llama.Speed  `json:"before"`
+	After   llama.Speed  `json:"after"`
+	Best    llama.Recipe `json:"best"`
+	Trials  []Trial      `json:"trials"`
+	Checks  string       `json:"checks"`            // what the answers check said
+	Quality string       `json:"quality,omitempty"` // what the private suite said; see eval.go
+	// Confidence says in words how sure the result is, and Spread how much
+	// the rounds of the last measurement differed: 0.02 is 2%.
+	Confidence string  `json:"confidence,omitempty"`
+	Spread     float64 `json:"spread,omitempty"`
+	Failures   int     `json:"failures,omitempty"` // tunings in a row that found nothing that works
 }
 
 // State is everything that survives a restart.
@@ -82,15 +97,31 @@ type State struct {
 	Tuned    map[string]Record `json:"tuned"`
 	Proven   map[string]bool   `json:"proven"` // packs that answered properly here
 	Strata   bool              `json:"strata"` // Strata holds Qwen 4 on this computer
+	// Unfit lists the model files that failed here, and PackFault says why Basalt
+	// or Caldera does not work here. Both are kept by computer and engine version,
+	// so that a new card, driver or engine gets a fresh try.
+	Unfit     map[string][]Unfit `json:"unfit,omitempty"`
+	PackFault map[string]string  `json:"pack_fault,omitempty"`
+	// Verified holds the model files whose fingerprint was checked, by path, with
+	// their size and time, so that each is read once.
+	Verified map[string]string `json:"verified,omitempty"`
 	// Unfinished is the known model whose first setup was interrupted.
 	Unfinished string `json:"unfinished,omitempty"`
-	Last       string `json:"last"` // model to load again at start
+	// Spec is what was learned about guessing ahead, by model and kind of
+	// request: see spec.go. Empty until an engine says how its guesses did.
+	Spec map[string]SpecChoice `json:"spec,omitempty"`
+	Last string                `json:"last"` // model to load again at start
 }
+
+// firstSleep is how many idle minutes a new install waits before it unloads a
+// model. Saya keeps running when its window closes, so without a limit a model
+// would hold the graphics memory until the user quits Saya.
+const firstSleep = 20
 
 func firstState() State {
 	return State{
 		Schema:   1,
-		Settings: Settings{Goal: "balanced", AutoTune: true, KeepRunning: true, Folders: []string{}, NoImages: []string{}},
+		Settings: Settings{Goal: "balanced", AutoTune: true, KeepRunning: true, SleepAfter: firstSleep, Folders: []string{}, NoImages: []string{}},
 		Servers:  []Server{},
 		Tuned:    map[string]Record{},
 		Proven:   map[string]bool{},
@@ -122,12 +153,13 @@ func DefaultHome() (Home, error) {
 	return Home(filepath.Join(h, ".local", "share", "saya")), err
 }
 
-func (h Home) Models() string  { return filepath.Join(string(h), "models") }
-func (h Home) Engines() string { return filepath.Join(string(h), "engines") }
-func (h Home) Logs() string    { return filepath.Join(string(h), "logs") }
-func (h Home) TLS() string     { return filepath.Join(string(h), "tls") }
-func (h Home) file() string    { return filepath.Join(string(h), "saya.json") }
-func (h Home) Lock() string    { return filepath.Join(string(h), "saya.lock") }
+func (h Home) Models() string     { return filepath.Join(string(h), "models") }
+func (h Home) Engines() string    { return filepath.Join(string(h), "engines") }
+func (h Home) Logs() string       { return filepath.Join(string(h), "logs") }
+func (h Home) Benchmarks() string { return filepath.Join(string(h), "benchmarks") }
+func (h Home) TLS() string        { return filepath.Join(string(h), "tls") }
+func (h Home) file() string       { return filepath.Join(string(h), "saya.json") }
+func (h Home) Lock() string       { return filepath.Join(string(h), "saya.lock") }
 
 func (h Home) load() (State, error) {
 	s := firstState()
@@ -161,6 +193,12 @@ func (h Home) save(s State) error {
 	if err != nil {
 		return err
 	}
+	return h.write(b)
+}
+
+// write puts already-marshaled state down beside the old file first, so a power
+// cut cannot damage it. Callers hold saveMu so two writes never interleave.
+func (h Home) write(b []byte) error {
 	f, err := os.CreateTemp(string(h), ".saya-*")
 	if err != nil {
 		return err

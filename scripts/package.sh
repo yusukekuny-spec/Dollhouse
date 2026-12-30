@@ -1,6 +1,8 @@
 #!/bin/sh
-# Makes the file that users download: Saya with a ready Caldera behind it, so
-# that no user has to compile anything.
+# Makes Saya.tar.gz, the one file that users download: Saya with a ready
+# Caldera behind it, so that no user has to compile anything. The archive keeps
+# the permission to run, which a program downloaded on its own loses, so the
+# same double click works on every desktop.
 #   scripts/package.sh CALDERA_FOLDER "gfx1030 gfx1100" dist
 # CALDERA_FOLDER is a checkout of the commit named in internal/basalt/basalt.go
 # in which ./scripts/install.sh --arch "gfx1030;gfx1100" --models
@@ -22,8 +24,8 @@ done
 (cd "$work/c" && find . -name __pycache__ -prune -o -type f -print | LC_ALL=C sort | sed 's|^\./||' | zip -q -X -9 "$work/caldera.zip" -@)
 printf 'caldera %s %s\n.\n' "$commit" "$chips" | zip -q -z "$work/caldera.zip" >/dev/null
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$work/saya" ./cmd/saya
-cat "$work/saya" "$work/caldera.zip" > "$out/Saya"
-chmod 755 "$out/Saya"
-# For desktops that refuse to start a downloaded program, an archive keeps it runnable.
-tar -C "$out" --owner=0 --group=0 -czf "$out/Saya.tar.gz" Saya
-ls -l "$out"
+mkdir "$work/out"
+cat "$work/saya" "$work/caldera.zip" > "$work/out/Saya"
+chmod 755 "$work/out/Saya"
+tar -C "$work/out" --owner=0 --group=0 -czf "$out/Saya.tar.gz" Saya
+(cd "$out" && sha256sum Saya.tar.gz | tee Saya.tar.gz.sha256)

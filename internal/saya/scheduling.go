@@ -7,20 +7,30 @@ import (
 	"time"
 )
 
+// addMemory adds two amounts of memory without overflowing.
 func addMemory(a, b int) int {
 	return a + min(max(0, b), math.MaxInt-a)
 }
 
+// leasePlan is one way a promise of memory can be kept: the card it lands
+// on, and the loaded models that must go so the card and system memory both
+// cover it. The models are listed in the order they would be unloaded; only
+// the first is acted on before the measurements are taken again.
 type leasePlan struct {
 	card, busy, extraGPU, extraRAM int
 	reload                         time.Duration
 	victims                        []*running
 }
 
+// victimOrder puts the models that cost least to unload first: not in the
+// middle of a reply, quick to load again, unused for longest, then by name.
 func victimOrder(a, b *running) int {
 	return cmp.Or(cmp.Compare(a.busy, b.busy), cmp.Compare(a.reload, b.reload), a.used.Compare(b.used), cmp.Compare(a.id, b.id))
 }
 
+// better says whether this plan would disturb less than q: fewer replies
+// interrupted, less time lost loading models again, fewer models unloaded,
+// a tighter fit of what is left.
 func (p *leasePlan) better(q *leasePlan) bool {
 	if q == nil {
 		return true
@@ -30,8 +40,10 @@ func (p *leasePlan) better(q *leasePlan) bool {
 		cmp.Compare(p.extraRAM, q.extraRAM), slices.CompareFunc(p.victims, q.victims, victimOrder), cmp.Compare(p.card, q.card)) < 0
 }
 
-// planLeaseLocked compares whole sets so one eviction can cover both deficits.
-// Only the first eviction is acted on before refreshing the measurements.
+// planLeaseLocked compares whole sets of evictions, so that one eviction can
+// cover a shortage of graphics memory and of system memory together, and a
+// card other than the one with the most free memory can be chosen. It is the
+// plan the lease loop in engine.go acts on, one model at a time.
 func (e *Engine) planLeaseLocked(vram, ram int) *leasePlan {
 	total := int(e.computer.Memory.Usable() >> 20)
 	budget := total - min(systemSpare, total/4)
@@ -43,6 +55,8 @@ func (e *Engine) planLeaseLocked(vram, ram int) *leasePlan {
 			return nil
 		}
 	}
+	// Models that are loading cannot be unloaded, and what they hold in
+	// system memory is not free while they load.
 	var models []*running
 	for _, r := range e.running {
 		if r.state == "ready" {
@@ -75,7 +89,9 @@ func (e *Engine) planLeaseLocked(vram, ram int) *leasePlan {
 	return best
 }
 
-// gpu is the remaining deficit. host is how much RAM retained models may use.
+// searchLeaseLocked tries the sets of models that could be unloaded until
+// the deficits are covered: gpu is the graphics memory still needed on the
+// card, host is how much system memory the models that are kept may use.
 func (e *Engine) searchLeaseLocked(card, gpu, host int, checkRAM bool, models []*running, best **leasePlan) {
 	type candidate struct {
 		r         *running

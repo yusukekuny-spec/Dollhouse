@@ -2,39 +2,53 @@ package saya
 
 import (
 	"net/http"
-	"os"
-	"path/filepath"
-	"runtime"
-	"strconv"
-	"strings"
 	"time"
+
+	"dollhouse/engine/internal/monitor"
 )
 
-// Running means keep storage constant even for long-lived engines.
+// What the relay has served, counted while it runs and gone when it closes.
+// The counts say how many requests came in, how long each took, how long each
+// waited for its turn, and when a streamed answer first had a byte to show.
+// Nothing of the requests themselves is kept — not their words, not their
+// prompts. What is counted of the beginnings is counted apart, in prefix.go.
+
+// timing is the running count of one measure: how many were taken, the mean
+// and the most, in milliseconds. The mean is kept as the measures come, so
+// no history is held to work it out later.
 type timing struct {
 	Count uint64  `json:"count"`
 	Mean  float64 `json:"mean_ms"`
 	Max   float64 `json:"max_ms"`
 }
 
+// add takes one measure. A negative duration says the phase was never
+// reached — a request that never waited, an answer that was never streamed —
+// and is not counted at all, rather than counted as though it took no time.
 func (t *timing) add(d time.Duration) {
 	if d < 0 {
 		return
-	} // phase never reached
+	}
 	ms := float64(d) / float64(time.Millisecond)
 	t.Count++
 	t.Mean += (ms - t.Mean) / float64(t.Count)
 	t.Max = max(t.Max, ms)
 }
 
+// requestMetrics is what the relay has served since Saya opened. Completed
+// counts every request that came in; Failures are those that did not finish
+// well: turned away, broken, or left mid-answer. A measure a request never
+// reached is not counted in it, so the counts of the phases differ and say
+// how many requests reached each.
 type requestMetrics struct {
 	Completed uint64 `json:"completed"`
 	Failures  uint64 `json:"failures"`
-	Latency   timing `json:"latency"`
-	Wait      timing `json:"wait"`
-	First     timing `json:"stream_first_body"`
+	Latency   timing `json:"latency"`           // the whole request, beginning to end
+	Wait      timing `json:"wait"`              // held and queued before the engine was reached
+	First     timing `json:"stream_first_body"` // a streamed answer's first byte; nothing when none streamed
 }
 
+// recordRequest counts one request that pass took in.
 func (e *Engine) recordRequest(latency, wait, first time.Duration, success bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -48,69 +62,20 @@ func (e *Engine) recordRequest(latency, wait, first time.Duration, success bool)
 	m.First.add(first)
 }
 
-type gpuSample struct {
-	Card        string `json:"card"`
-	Used        *int64 `json:"vram_used_bytes,omitempty"`
-	Total       *int64 `json:"vram_total_bytes,omitempty"`
-	Busy        *int64 `json:"busy_percent,omitempty"`
-	Temperature *int64 `json:"temperature_millicelsius,omitempty"`
-	Power       *int64 `json:"power_microwatts,omitempty"`
-}
-
-func sensor(dir, name string, limit int64) *int64 {
-	b, err := os.ReadFile(filepath.Join(dir, name))
-	if err != nil {
-		return nil
-	}
-	v, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
-	if err != nil || v < 0 || (limit > 0 && v > limit) {
-		return nil
-	}
-	return &v
-}
-
-func sampleGPUs(root string) []gpuSample {
-	samples := []gpuSample{}
-	cards, _ := filepath.Glob(filepath.Join(root, "card[0-9]*"))
-	for _, card := range cards {
-		name := filepath.Base(card)
-		if _, err := strconv.ParseUint(name[4:], 10, 32); err != nil {
-			continue
-		}
-		dev := filepath.Join(card, "device")
-		g := gpuSample{Card: name, Used: sensor(dev, "mem_info_vram_used", 0), Total: sensor(dev, "mem_info_vram_total", 0), Busy: sensor(dev, "gpu_busy_percent", 100)}
-		if g.Total != nil && *g.Total == 0 {
-			g.Total = nil
-		}
-		if g.Total != nil && g.Used != nil && *g.Used > *g.Total {
-			g.Used = nil
-		}
-		monitors, _ := filepath.Glob(filepath.Join(dev, "hwmon", "hwmon*"))
-		for _, dir := range monitors {
-			if g.Temperature == nil {
-				g.Temperature = sensor(dir, "temp1_input", 200000)
-			}
-			if g.Power == nil {
-				g.Power = sensor(dir, "power1_average", 0)
-			}
-			if g.Power == nil {
-				g.Power = sensor(dir, "power1_input", 0)
-			}
-		}
-		if g.Used != nil || g.Total != nil || g.Busy != nil || g.Temperature != nil || g.Power != nil {
-			samples = append(samples, g)
-		}
-	}
-	return samples
-}
-
+// serveMetrics answers GET /api/metrics: what the relay has served since
+// Saya opened, and what the cards say right now. The card numbers are the
+// kernel's own, read through the same seam the energy view reads them
+// (powerReading, which is monitor.Cards on the real computer): a number
+// that is zero is a number the kernel did not report, not a zero reading.
+// Nothing is changed on a card, and no request's words are shown — only
+// the counts and the times.
 func (e *Engine) serveMetrics(w http.ResponseWriter, _ *http.Request) {
-	gpus := []gpuSample{}
-	if runtime.GOOS == "linux" {
-		gpus = sampleGPUs("/sys/class/drm")
-	}
 	e.mu.Lock()
 	requests := e.metrics
 	e.mu.Unlock()
-	reply(w, http.StatusOK, map[string]any{"gpus": gpus, "requests": requests})
+	cards := powerReading()
+	if cards == nil {
+		cards = []monitor.Card{}
+	}
+	reply(w, http.StatusOK, map[string]any{"requests": requests, "cards": cards})
 }

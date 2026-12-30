@@ -14,6 +14,7 @@ import (
 	"dollhouse/engine/internal/adapter"
 	"dollhouse/engine/internal/adapter/strata"
 	"dollhouse/engine/internal/basalt"
+	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/gguf"
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
@@ -56,23 +57,21 @@ func (e *Engine) strataFits() (adapter.Config, error) {
 	if err != nil {
 		return adapter.Config{}, err
 	}
-	return e.strata().Configure(e.computer, []machine.Card{card}, adapter.Settings{Goal: e.state.Settings.Goal, Context: e.contextLocked()})
+	// As many users as the start will have, because each has a conversation memory of their own.
+	_, users := goalSize(e.state.Settings.Goal, card.Memory>>20 >= 7000)
+	return e.strata().Configure(e.computer, []machine.Card{card}, adapter.Settings{Goal: e.state.Settings.Goal, Context: e.contextLocked(), Users: users})
 }
 
-// strataOfferLocked judges Strata by its own rule: when the system memory is
-// too small, it reads part of the model from the drive for every word.
+// strataOfferLocked judges Strata by its own numbers. When the memory is too
+// small, Strata would read part of the model from the drive for every word, so
+// it is not offered and llama.cpp gets its own version of the model instead.
 func (e *Engine) strataOfferLocked() (Offer, bool) {
 	cfg, err := e.strataFits()
-	if err != nil {
+	if err != nil || cfg.Drive {
 		return Offer{}, false
 	}
 	a := library.Advice{Variant: "Strata " + cfg.Model, Fit: library.Good, Download: cfg.Download, Why: "Caldera cannot run this model on your card, and Strata can."}
-	have := machine.GiB(e.computer.Memory.Usable())
-	switch {
-	case cfg.RAM > have:
-		a.Fit = library.Slow
-		a.Why = fmt.Sprintf("It needs about %.0f GB of system memory and this computer has %.0f GB. The drive has to help out, so replies come slowly.", cfg.RAM, have)
-	case cfg.RAM+2 > have: // Strata's own margin
+	if have := machine.GiB(e.computer.Memory.Usable()); cfg.RAM+2 > have { // Strata's own margin
 		a.Why += fmt.Sprintf(" It needs about %.0f of the %.0f GB of system memory, so close other large programs while you use it.", cfg.RAM, have)
 	}
 	return Offer{"strata", a}, true
@@ -87,7 +86,7 @@ func (e *Engine) strataModel() (library.Model, bool) {
 		return library.Model{}, false
 	}
 	return library.Model{ID: strataID, Name: "Qwen4 35B A3B " + cfg.Model, Path: e.strataPaths().Models, Runner: "strata", Family: strataFamily,
-		Info: gguf.Info{Arch: "qwen4exp", Size: cfg.Download, ContextMax: 262144, Experts: 1}}, true
+		Info: gguf.Info{Arch: "qwen4exp", Size: cfg.Download, ContextMax: 524288, Experts: 1}}, true
 }
 
 // getStrata installs Strata and lets it get the model by starting it once.
@@ -100,7 +99,9 @@ func (e *Engine) getStrata() (string, error) {
 		return "", err
 	}
 	if !e.strataHere() && free > 0 && free < cfg.Disk {
-		return "", fmt.Errorf("the drive has %.0f GB free and this needs %.0f GB", float64(free)/1e9, float64(cfg.Disk)/1e9)
+		err := noRoom(free, cfg.Disk)
+		e.problem("", err)
+		return "", err
 	}
 	ctx, j, err := e.startJob("get-"+strataFamily, "Getting Strata", 0)
 	if err != nil {
@@ -176,21 +177,27 @@ func (e *Engine) runStrata(ctx context.Context, recipe llama.Recipe, log string)
 	defer stop()
 	out, err := os.Create(log)
 	if err != nil {
+		e.quietJob(j)
 		return nil, err
 	}
 	defer out.Close()
+	// A start that neither answers nor writes for a long while is stuck. While
+	// Strata downloads the model it keeps writing, so that does not count.
+	jobCtx, stuck := context.WithCancelCause(jobCtx)
+	defer stuck(nil)
+	limit := llama.QuietFor(cfg.Download)
+	timer := time.AfterFunc(limit, func() {
+		stuck(fmt.Errorf("%w: Strata neither answered nor wrote anything for %.0f minutes", llama.ErrStuck, limit.Minutes()))
+	})
+	defer timer.Stop()
+	e.stopStrata(s) // a server left from an earlier start would keep the card's memory
 	end, err := s.Start(jobCtx, e.strataPaths(), cfg, "", key, io.MultiWriter(out, stepWriter{func(line string) {
+		timer.Reset(limit)
 		e.mu.Lock()
 		j.Step = line
 		e.mu.Unlock()
 	}}))
-	halt := func() {
-		quit, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-		defer cancel()
-		if err := s.Stop(quit, e.strataPaths()); err != nil {
-			e.note("problem", "%v.", err)
-		}
-	}
+	halt := func() { e.stopStrata(s) }
 	for err == nil {
 		st := s.Status(jobCtx, end)
 		if st.Loaded {
@@ -206,13 +213,27 @@ func (e *Engine) runStrata(ctx context.Context, recipe llama.Recipe, log string)
 			err = jobCtx.Err()
 		case <-time.After(time.Second):
 			if !st.Running {
-				err = errors.New("Strata stopped while loading the model")
+				err = fault.Newf(fault.Engine, "Strata stopped while loading the model")
 			}
 		}
+	}
+	if cause := context.Cause(jobCtx); errors.Is(cause, llama.ErrStuck) {
+		err = cause
 	}
 	halt()
 	e.quietJob(j)
 	return nil, err
+}
+
+// stopStrata stops every Strata server, also one that an earlier Saya started
+// and did not stop. A clean stop can take Strata about a minute for each, and
+// it allows itself 180 seconds.
+func (e *Engine) stopStrata(s *strata.Engine) {
+	quit, cancel := context.WithTimeout(context.Background(), 200*time.Second)
+	defer cancel()
+	if err := s.Stop(quit, e.strataPaths()); err != nil {
+		e.note("problem", "%v.", err)
+	}
 }
 
 // quietJob ends a job without a line in the activity list.

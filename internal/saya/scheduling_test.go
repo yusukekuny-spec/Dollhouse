@@ -9,6 +9,8 @@ import (
 	"dollhouse/engine/internal/llama"
 )
 
+// A plan that fits the memory exactly is preferred over one that leaves
+// more of the card over: the promise takes what it needs, not more.
 func TestLeasePlanBestFit(t *testing.T) {
 	e := Engine{devices: []llama.Device{
 		{ID: "gpu0", Total: 8192, Free: 6000},
@@ -19,6 +21,27 @@ func TestLeasePlanBestFit(t *testing.T) {
 	}
 }
 
+// A promise is kept where it costs least, not on the card with the most
+// free memory: unloading a model that is answering a reply costs more than
+// unloading an idle one on a tighter card.
+func TestLeasePlanChoosesTheCheapestCard(t *testing.T) {
+	e := Engine{
+		devices: []llama.Device{
+			{ID: "gpu0", Total: 8192, Free: 6000},
+			{ID: "gpu1", Total: 8192, Free: 5000},
+		},
+		running: map[string]*running{
+			"busy-model": {id: "busy-model", state: "ready", cards: map[string]int{"gpu0": 2000}, busy: 1},
+			"idle-model": {id: "idle-model", state: "ready", cards: map[string]int{"gpu1": 1600}},
+		},
+	}
+	p := e.planLeaseLocked(6000, 0)
+	if p == nil || p.card != 1 || len(p.victims) != 1 || p.victims[0].id != "idle-model" {
+		t.Fatalf("expected the idle model on the second card, got %+v", p)
+	}
+}
+
+// A request that ends before it begins is refused without reserving memory.
 func TestLeaseCancellation(t *testing.T) {
 	e := newEngine(t, rx7900xtx)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -33,6 +56,9 @@ func TestLeaseCancellation(t *testing.T) {
 	}
 }
 
+// A promise that memory already given to modules cannot cover is refused,
+// and one that stops just at the edge of what unloading the models gives
+// back is kept. The edge is where the accounting is exact.
 func TestLeasePlanImpossiblePromises(t *testing.T) {
 	e := Engine{
 		devices: []llama.Device{{ID: "gpu0", Total: 8192, Free: 4096}},
@@ -56,6 +82,9 @@ func TestLeasePlanImpossiblePromises(t *testing.T) {
 	}
 }
 
+// Models that are not answering and load quickly are unloaded first, even
+// when a bigger model would cover the shortage on its own; and a model that
+// is answering is left alone when an idle one can cover it.
 func TestLeasePlanReloadCostAndCancellation(t *testing.T) {
 	e := Engine{devices: []llama.Device{{ID: "gpu0", Total: 8192, Free: cardSpare}}, running: make(map[string]*running)}
 	add := func(id string, size int, cost time.Duration) *running {

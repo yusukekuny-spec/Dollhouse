@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"html"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,30 +26,88 @@ func moveIn(home saya.Home, args []string) {
 	if os.Getenv("SAYA_STAY") != "" {
 		return
 	}
-	bin, changed, err := install()
+	bin, how, err := install()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Saya could not be added to the applications menu:", err)
 		return
 	}
-	if changed { // an older Saya may still run
+	if how == updated { // an older Saya may still run
 		quitRunning(home)
 	}
 	if self, err := os.Executable(); err == nil && self != bin {
-		err = syscall.Exec(bin, append([]string{bin, "open"}, args...), append(os.Environ(), "SAYA_STAY=1"))
+		env := append(os.Environ(), "SAYA_STAY=1")
+		if how == added || how == updated {
+			env = append(env, "SAYA_NEWS="+string(how)) // the new window says what happened
+		}
+		err = syscall.Exec(bin, append([]string{bin, "open"}, args...), env)
 		fmt.Fprintln(os.Stderr, "Saya could not start from", bin+":", err)
 	}
 }
 
+// What install did with the program file.
+type installed string
+
+const (
+	added   installed = "added"   // there was no Saya in the user's programs
+	updated installed = "updated" // an older version was replaced
+	kept    installed = "kept"    // the installed copy is the same or newer, so it stays
+	inPlace installed = ""        // this is the installed copy
+)
+
+// stamp marks the program file with its version, so that a later download can
+// tell whether it is newer than the installed copy without running it.
+var stamp = []byte("\x00saya-version=" + saya.Version + ";\x00")
+
+// versionIn finds the version stamp in a program file. A Saya from before the
+// stamp gives "", which counts as older than any version.
+func versionIn(program []byte) string {
+	const mark = "saya-version="
+	for i := 0; ; {
+		j := bytes.Index(program[i:], []byte(mark))
+		if j < 0 {
+			return ""
+		}
+		start := i + j + len(mark)
+		end := start
+		for end < len(program) && (program[end] == '.' || program[end] >= '0' && program[end] <= '9') {
+			end++
+		}
+		if i+j > 0 && program[i+j-1] == 0 && end > start && end+1 < len(program) && program[end] == ';' && program[end+1] == 0 {
+			return string(program[start:end])
+		}
+		i = start
+	}
+}
+
+// newer says whether version a comes after version b, comparing each number.
+func newer(a, b string) bool {
+	x, y := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < max(len(x), len(y)); i++ {
+		var m, n int
+		if i < len(x) {
+			fmt.Sscan(x[i], &m)
+		}
+		if i < len(y) {
+			fmt.Sscan(y[i], &n)
+		}
+		if m != n {
+			return m > n
+		}
+	}
+	return false
+}
+
 // install copies the program to the user's own programs and adds a menu entry.
-// changed is true when it replaced another version.
-func install() (bin string, changed bool, err error) {
+// It replaces an installed copy only with a newer version, so that opening an
+// old download never goes back to an older Saya.
+func install() (bin string, how installed, err error) {
 	h, err := os.UserHomeDir()
 	if err != nil {
-		return "", false, err
+		return "", inPlace, err
 	}
 	self, err := os.Executable()
 	if err != nil {
-		return "", false, err
+		return "", inPlace, err
 	}
 	data := os.Getenv("XDG_DATA_HOME")
 	if !filepath.IsAbs(data) {
@@ -57,23 +117,30 @@ func install() (bin string, changed bool, err error) {
 	if self != bin {
 		b, err := os.ReadFile(self)
 		if err != nil {
-			return "", false, err
+			return "", inPlace, err
 		}
 		old, rerr := os.ReadFile(bin)
-		if rerr != nil || !bytes.Equal(old, b) {
-			changed = rerr == nil
-			if err := replace(bin, b, 0o755); err != nil {
-				return "", false, err
-			}
+		switch {
+		case rerr != nil:
+			how = added
+		case !bytes.Equal(old, b) && newer(versionIn(stamp), versionIn(old)):
+			how = updated
+		default:
+			// The same or a newer Saya is installed already: open that one, and
+			// leave its menu entry and icon as they are.
+			return bin, kept, nil
+		}
+		if err := replace(bin, b, 0o755); err != nil {
+			return "", inPlace, err
 		}
 	}
 	icon := filepath.Join(data, "icons", "hicolor", "scalable", "apps", "saya.svg")
 	if err := replace(icon, saya.Icon(), 0o644); err != nil {
-		return "", false, err
+		return "", inPlace, err
 	}
 	quoted := strings.NewReplacer(`\`, `\\\\`, `"`, `\\"`, "`", "\\\\`", "$", `\\$`, "%", "%%").Replace(bin)
-	text := "[Desktop Entry]\nType=Application\nName=Saya\nComment=Run AI models and share them with your modules\nExec=\"" + quoted + "\"\nIcon=" + icon + "\nCategories=Utility;\nKeywords=AI;chat;model;\nTerminal=false\n"
-	return bin, changed, replace(filepath.Join(data, "applications", "saya.desktop"), []byte(text), 0o644)
+	text := "[Desktop Entry]\nType=Application\nName=Saya\nComment=Run AI models and share them with your modules\nExec=\"" + quoted + "\"\nIcon=" + icon + "\nCategories=Utility;\nKeywords=AI;chat;model;\nTerminal=false\nStartupWMClass=saya\n"
+	return bin, how, replace(filepath.Join(data, "applications", "saya.desktop"), []byte(text), 0o644)
 }
 
 // replace also works while the old file is a running program.
@@ -87,20 +154,16 @@ func replace(path string, data []byte, mode os.FileMode) error {
 	return os.Rename(path+".new", path)
 }
 
-// answering is the address of the Saya that runs, once it answers.
-func answering(home saya.Home, wait time.Duration) string {
+// windowOfRunning asks the Saya that runs for an address that opens its
+// window, and waits until it answers.
+func windowOfRunning(home saya.Home, wait time.Duration) string {
 	for end := time.Now().Add(wait); ; time.Sleep(200 * time.Millisecond) {
-		b, _ := os.ReadFile(home.Lock())
-		if at := strings.TrimSpace(string(b)); at != "" {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			r, _ := http.NewRequestWithContext(ctx, "GET", at+"/api/state", nil)
-			a, err := http.DefaultClient.Do(r)
+		if r, err := saya.FindRunning(home); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			at, err := r.WindowAddress(ctx)
 			cancel()
 			if err == nil {
-				a.Body.Close()
-				if a.StatusCode == http.StatusOK {
-					return at
-				}
+				return at
 			}
 		}
 		if time.Now().After(end) {
@@ -120,14 +183,17 @@ func quitRunning(home saya.Home) {
 	if free() {
 		return
 	}
-	at := answering(home, 0)
-	if at == "" {
-		return
-	}
-	r, _ := http.NewRequest("POST", at+"/api/quit", nil)
-	r.Header.Set("X-Saya", "1")
-	if a, err := http.DefaultClient.Do(r); err == nil {
-		a.Body.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if r, err := saya.FindRunning(home); err == nil {
+		r.Quit(ctx)
+	} else if b, _ := os.ReadFile(home.Lock()); strings.HasPrefix(string(b), "http://127.0.0.1:") {
+		// Saya 0.4.0 and older have no control file and no window secret.
+		r, _ := http.NewRequestWithContext(ctx, "POST", strings.TrimSpace(string(b))+"/api/quit", nil)
+		r.Header.Set("X-Saya", "1")
+		if a, err := http.DefaultClient.Do(r); err == nil {
+			a.Body.Close()
+		}
 	}
 	for end := time.Now().Add(30 * time.Second); time.Now().Before(end) && !free(); {
 		time.Sleep(200 * time.Millisecond)
@@ -136,12 +202,61 @@ func quitRunning(home saya.Home) {
 
 // showProblem opens a page that says what went wrong.
 func showProblem(home saya.Home, problem error) {
-	page := "<!doctype html><meta charset=utf-8><title>Saya</title><style>body{font:18px/1.5 system-ui,sans-serif;max-width:36em;margin:4em auto;padding:0 1em;color-scheme:light dark}</style><h1>Saya could not start</h1><p>" +
-		html.EscapeString(problem.Error()) + ".</p>"
+	page := problemPage(problem, home.Logs())
 	path := filepath.Join(string(home), "problem.html")
 	if os.MkdirAll(string(home), 0o700) != nil || os.WriteFile(path, []byte(page), 0o600) != nil {
 		return
 	}
 	start("xdg-open", (&url.URL{Scheme: "file", Path: path}).String())
 	time.Sleep(time.Second) // xdg-open must have read its orders before this program ends
+}
+
+// problemPage says in plain words why Saya did not start and what to do, and
+// gives the raw text for whoever helps the user.
+func problemPage(problem error, logs string) string {
+	var what, next string
+	var taken portTaken
+	var none noFreePort
+	switch {
+	case errors.As(problem, &taken):
+		what = fmt.Sprintf("Another program is using port %d, which Saya was told to use.", taken.port)
+		next = "Close that program, or open Saya from your applications menu, which finds a free port by itself."
+	case errors.As(problem, &none):
+		what = fmt.Sprintf("Other programs are using every port that Saya can choose from (%d to %d).", firstPort, firstPort+90)
+		next = "Close programs you do not need, or restart the computer, then open Saya again."
+	case errors.Is(problem, errNoAnswer):
+		what = "Saya is already running, but it does not answer."
+		next = "Wait a minute, then open Saya again. If it still does not answer, stop the old Saya: open a terminal, run the command below, then open Saya again."
+	case errors.Is(problem, fs.ErrPermission):
+		what = "Saya was not allowed to write to its folder."
+		next = "Check that your user owns the folder named below, then open Saya again."
+	default:
+		what = "Something went wrong while Saya was starting."
+		next = "Open Saya again. If this keeps happening, copy the text below and send it to whoever helps you with Saya."
+	}
+	raw := problem.Error()
+	if r := []rune(raw); len(r) > 0 {
+		raw = strings.ToUpper(string(r[0])) + string(r[1:])
+	}
+	page := "<!doctype html><meta charset=utf-8><title>Saya could not start</title><style>body{font:18px/1.5 system-ui,sans-serif;max-width:36em;margin:4em auto;padding:0 1em;color-scheme:light dark}" +
+		"code,pre{font:15px/1.45 ui-monospace,monospace;background:#8882;padding:2px 6px;border-radius:6px;user-select:all}pre{padding:10px 14px;white-space:pre-wrap;overflow-wrap:anywhere}h2{font-size:18px;margin-top:2em}</style>" +
+		"<h1>Saya could not start</h1><p>" + html.EscapeString(what) + "</p><p>" + html.EscapeString(next) + "</p>"
+	if errors.Is(problem, errNoAnswer) {
+		page += "<pre>pkill -ix saya</pre>"
+	}
+	return page + "<h2>What happened, for support</h2><pre>" + html.EscapeString(strings.TrimSuffix(raw, ".")+".") + "\nSaya " + saya.Version + "\nLogs: " + html.EscapeString(logs) + "</pre>"
+}
+
+// news is what the new window should say about the first start: that Saya is
+// in the applications menu now, or that it was updated.
+func news() string {
+	how := installed(os.Getenv("SAYA_NEWS"))
+	os.Unsetenv("SAYA_NEWS") // not for the programs Saya starts
+	switch how {
+	case added:
+		return "&added=1"
+	case updated:
+		return "&updated=" + url.QueryEscape(saya.Version)
+	}
+	return ""
 }

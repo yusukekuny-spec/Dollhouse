@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"dollhouse/engine/internal/gguf"
@@ -105,7 +106,7 @@ func (l *Library) Scan(dirs []string) []Model {
 				m.Images, m.Draft = helpers(path, dir)
 			}
 			for base, n := m.ID, 2; used[m.ID]; n++ {
-				m.ID = base + "-" + string(rune('0'+n%10))
+				m.ID = base + "-" + strconv.Itoa(n)
 			}
 			used[m.ID] = true
 			out = append(out, m)

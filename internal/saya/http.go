@@ -6,12 +6,11 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -21,6 +20,7 @@ import (
 	"time"
 
 	"dollhouse/engine/internal/basalt"
+	"dollhouse/engine/internal/benchmark"
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
 	"dollhouse/engine/internal/machine"
@@ -30,6 +30,10 @@ import (
 var uiFiles embed.FS
 
 const largestRequest = 64 << 20
+
+// longestLease is in seconds. A module that needs memory longer renews it, so
+// memory comes back by itself when a module stops without saying so.
+const longestLease = 15 * 60
 
 // Snapshot is everything the GUI shows.
 type Snapshot struct {
@@ -46,10 +50,17 @@ type Snapshot struct {
 	Modules   []moduleView  `json:"modules"`
 	Leases    []lease       `json:"leases"`
 	Settings  Settings      `json:"settings"`
-	Jobs      []Job         `json:"jobs"`
-	Tuning    *tuningView   `json:"tuning"`
-	Events    []Event       `json:"events"`
-	Warnings  []string      `json:"warnings"`
+	Energy    energyView    `json:"energy"`
+	// Warm is the last predictive load try: what was loaded ahead of a
+	// request, and how it went; see predict.go. Nil until one was tried.
+	Warm     *warmNote   `json:"warm,omitempty"`
+	Jobs     []Job       `json:"jobs"`
+	Tuning   *tuningView `json:"tuning"`
+	Events   []Event     `json:"events"`
+	Warnings []string    `json:"warnings"`
+	// Unfit is what failed on this computer and is not tried again until the
+	// user asks with POST /api/unfit/clear.
+	Unfit []unfitView `json:"unfit"`
 }
 
 type buildView struct {
@@ -70,6 +81,10 @@ type cardView struct {
 	Models  int    `json:"models"` // taken by models
 	Leased  int    `json:"leased"` // promised to modules
 	Place   int    `json:"place"`  // the "card" of a lease, -1 when Saya does not use it
+
+	// Fix is what the user can do about the problem: "groups", "amdgpu" or "nvidia".
+	Fix        string `json:"fix,omitempty"`
+	Integrated bool   `json:"integrated,omitempty"` // built into the processor
 }
 
 type computerView struct {
@@ -97,6 +112,20 @@ type modelView struct {
 	Speed    llama.Speed   `json:"speed"`
 	Recipe   *llama.Recipe `json:"recipe,omitempty"`
 	Tuned    *Record       `json:"tuned,omitempty"`
+	MoE      *moeView      `json:"moe,omitempty"` // only for a model with experts
+}
+
+// moeView is what Saya can honestly say about a model with experts. The
+// pinned engines do not report which expert answered which word, so expert
+// frequency is not tracked and not claimed, and no engine is forked for it;
+// what is here is the model's own shape and where its memory sits right now.
+// The tuning step "keeping busy experts on the card" is what CacheFit reports.
+type moeView struct {
+	Experts   int  `json:"experts"`    // how many experts the model has
+	ExpertMiB int  `json:"expert_mib"` // what the experts weigh, in MiB
+	CacheFit  bool `json:"cache_fit"`  // the loaded or tuned settings keep busy experts on the card
+	HostMiB   int  `json:"host_mib"`   // what lives in system memory now, when loaded
+	CardMiB   int  `json:"card_mib"`   // what lives on the cards now, when loaded
 }
 
 type catalogView struct {
@@ -135,7 +164,7 @@ type tuningView struct {
 }
 
 // Version of Saya.
-const Version = "0.4.0"
+const Version = "0.4.1"
 
 var catalog = library.Catalog()
 
@@ -145,13 +174,14 @@ func (e *Engine) Snapshot() Snapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := Snapshot{Version: Version, Address: e.Address, Folder: string(e.Home), Beginning: e.state.Unfinished != "", Settings: e.state.Settings,
+		Energy: e.energyViewLocked(), Warm: e.warm,
 		Models: []modelView{}, Modules: []moduleView{}, Leases: []lease{}, Jobs: []Job{}, Builds: []buildView{}, Catalog: []catalogView{},
-		Events: append([]Event{}, e.events...), Warnings: append([]string{}, e.computer.Warnings...)}
+		Events: append([]Event{}, e.events...), Warnings: append([]string{}, e.computer.Warnings...), Unfit: e.unfitViewsLocked()}
 	choice := basalt.Choose(e.computer)
 	if choice.Engine != "" {
 		in := e.Packs.Installed(choice.Engine)
 		s.Ready = in
-		s.Builds = append(s.Builds, buildView{choice.Engine, basalt.Name(choice.Engine), basalt.Size(choice.Engine, e.computer, choice.Card), in, true, choice.Engine == basalt.Caldera && !e.carries, e.packFault})
+		s.Builds = append(s.Builds, buildView{choice.Engine, basalt.Name(choice.Engine), basalt.Size(choice.Engine, e.computer, choice.Card), in, true, choice.Engine == basalt.Caldera && !e.carries, e.packFaultLocked()})
 	} else {
 		s.Builds = append(s.Builds, buildView{Name: "Basalt or Caldera", Main: true, Why: choice.Why})
 	}
@@ -165,7 +195,7 @@ func (e *Engine) Snapshot() Snapshot {
 	s.Computer = computerView{Processor: c.CPU.Model, Cores: c.CPU.Cores, Memory: int(c.Memory.Usable() >> 20), Available: int(c.Memory.Available >> 20), DiskFree: c.Disk.Free, Cards: []cardView{}}
 	var card uint64
 	for _, k := range c.Cards {
-		v := cardView{Name: k.Name, Total: int(k.Memory >> 20), Free: int(k.Free >> 20), Problem: k.Problem, Place: -1}
+		v := cardView{Name: k.Name, Total: int(k.Memory >> 20), Free: int(k.Free >> 20), Problem: k.Problem, Fix: cardFix(k), Integrated: k.Integrated, Place: -1}
 		if k.Problem == "" && !k.Integrated {
 			card += k.Memory
 		}
@@ -217,6 +247,17 @@ func (e *Engine) Snapshot() Snapshot {
 				v.Recipe, v.Engine = &recipe, engineName(recipe.Build)
 			}
 			s.Computer.Models += r.host
+		}
+		if m.Info.Experts > 0 {
+			v.MoE = &moeView{Experts: m.Info.Experts, ExpertMiB: int(m.Info.ExpertBytes >> 20)}
+			if r := e.running[m.ID]; r != nil {
+				v.MoE.CacheFit, v.MoE.HostMiB = r.recipe.MoECache, r.host
+				for _, n := range r.cards {
+					v.MoE.CardMiB += n
+				}
+			} else if rec, ok := e.state.Tuned[e.tuneKeyLocked(m)]; ok {
+				v.MoE.CacheFit = rec.Best.MoECache
+			}
 		}
 		s.Models = append(s.Models, v)
 	}
@@ -315,8 +356,23 @@ func secret(r *http.Request) string {
 var passed = []string{"/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages", "/v1/messages/count_tokens",
 	"/v1/embeddings", "/v1/rerank", "/v1/images/generations", "/v1/audio/speech"}
 
-// ForModules is the part modules may use. Every request needs a key.
-func (e *Engine) ForModules() http.Handler {
+// ForModules is the part modules on other computers may use, on the network
+// port. Every request needs a key.
+func (e *Engine) ForModules() http.Handler { return e.forModules(true) }
+
+// callerIP is the address a request came from, or nil on this computer's own port.
+func callerIP(r *http.Request, network bool) net.IP {
+	if !network {
+		return nil
+	}
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if ip := net.ParseIP(host); ip != nil {
+		return ip
+	}
+	return net.IP{} // equal to no address a module can give
+}
+
+func (e *Engine) forModules(network bool) http.Handler {
 	mux := http.NewServeMux()
 	with := func(f func(http.ResponseWriter, *http.Request, Module)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -326,7 +382,7 @@ func (e *Engine) ForModules() http.Handler {
 				fail(w, http.StatusUnauthorized, "This key is missing or not valid. Make one in Saya, on the module's tab.")
 				return
 			}
-			e.Hello(m.ID, "")
+			e.hello(m.ID, "", callerIP(r, network))
 			f(w, r, m)
 		}
 	}
@@ -367,7 +423,7 @@ func (e *Engine) ForModules() http.Handler {
 	}))
 	mux.HandleFunc("POST /saya/v1/hello", with(func(w http.ResponseWriter, r *http.Request, m Module) {
 		if b, ok := read[struct{ URL string }](w, r); ok {
-			done(w, e.Hello(m.ID, b.URL))
+			done(w, e.hello(m.ID, b.URL, callerIP(r, network)))
 		}
 	}))
 	mux.HandleFunc("POST /saya/v1/lease", with(func(w http.ResponseWriter, r *http.Request, m Module) {
@@ -388,7 +444,7 @@ func (e *Engine) ForModules() http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(min(b.Wait, 3600))*time.Second)
 		defer cancel()
-		l, err := e.Lease(ctx, m.ID, b.VRAM, b.RAM, time.Duration(min(b.Seconds, 86400))*time.Second)
+		l, err := e.ModuleLease(ctx, m.ID, b.VRAM, b.RAM, time.Duration(min(b.Seconds, longestLease))*time.Second)
 		if err != nil {
 			w.Header().Set("Retry-After", "10")
 			fail(w, http.StatusConflict, err.Error())
@@ -404,11 +460,11 @@ func (e *Engine) ForModules() http.Handler {
 		if b.Seconds <= 0 {
 			b.Seconds = 600
 		}
-		if !e.RenewLease(r.PathValue("id"), m.ID, time.Duration(min(b.Seconds, 86400))*time.Second) {
-			fail(w, http.StatusNotFound, "This promise does not exist any more.")
-			return
+		if err := e.RenewLease(r.PathValue("id"), m.ID, time.Duration(min(b.Seconds, longestLease))*time.Second); errors.Is(err, errNoLease) {
+			fail(w, http.StatusNotFound, err.Error())
+		} else {
+			done(w, err)
 		}
-		done(w, nil)
 	}))
 	mux.HandleFunc("DELETE /saya/v1/lease/{id}", with(func(w http.ResponseWriter, r *http.Request, m Module) {
 		if !e.EndLease(r.PathValue("id"), m.ID) {
@@ -416,44 +472,6 @@ func (e *Engine) ForModules() http.Handler {
 			return
 		}
 		done(w, nil)
-	}))
-	directs := func(f func(http.ResponseWriter, *http.Request, Module)) http.HandlerFunc {
-		return with(func(w http.ResponseWriter, r *http.Request, m Module) {
-			if !m.Directs {
-				fail(w, http.StatusForbidden, m.Name+" may not direct other modules. You can allow it on its tab in Saya.")
-				return
-			}
-			f(w, r, m)
-		})
-	}
-	mux.HandleFunc("POST /saya/v1/modules/{id}/connect", directs(func(w http.ResponseWriter, r *http.Request, m Module) {
-		if err := e.Connect(r.Context(), r.PathValue("id")); err != nil {
-			fail(w, http.StatusConflict, err.Error())
-			return
-		}
-		done(w, nil)
-	}))
-	mux.HandleFunc("POST /saya/v1/modules/{id}/disconnect", directs(func(w http.ResponseWriter, r *http.Request, m Module) {
-		e.Disconnect(r.PathValue("id"))
-		done(w, nil)
-	}))
-	mux.HandleFunc("/saya/v1/modules/{id}/call/{path...}", directs(func(w http.ResponseWriter, r *http.Request, m Module) {
-		base, err := e.moduleURL(r.PathValue("id"))
-		if err != nil {
-			fail(w, http.StatusConflict, err.Error())
-			return
-		}
-		to, _ := url.Parse(base)
-		p := &httputil.ReverseProxy{FlushInterval: -1, Transport: straight, Rewrite: func(q *httputil.ProxyRequest) {
-			q.Out.URL.Scheme, q.Out.URL.Host, q.Out.Host = to.Scheme, to.Host, to.Host
-			q.Out.URL.Path, q.Out.URL.RawPath = strings.TrimSuffix(to.Path, "/")+"/"+r.PathValue("path"), ""
-			q.Out.Header.Del("Authorization")
-			q.Out.Header.Del("X-Api-Key")
-			q.Out.Header.Set("X-Saya-From", m.ID)
-		}, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-			fail(w, http.StatusBadGateway, "The module did not answer.")
-		}}
-		p.ServeHTTP(w, r)
 	}))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "This address does not exist here.")
@@ -465,6 +483,10 @@ var straight = &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 16, IdleConnTime
 
 // pass sends a request to a model, loading it first if needed, in fair turns.
 func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
+	// What the request metrics count: how long the whole request took, how
+	// long it waited for its turn, and when a streamed answer first had a
+	// byte to show. A phase a request never reached stays negative and is
+	// not counted. See metrics.go.
 	started := time.Now()
 	wait, first := time.Duration(-1), time.Duration(-1)
 	success := false
@@ -487,11 +509,17 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 		fail(w, http.StatusNotFound, err.Error())
 		return
 	}
+	class := classifyWorkload(fields) // what kind of request this is; see spec.go
+	stable := stablePrefix(fields)    // the part that stays the same; see prefix.go
 	e.mu.Lock()
 	l := e.linkLocked(who)
 	l.Requests++
 	l.Active++
+	l.lastModel = id // what to warm ahead when the computer goes quiet; see predict.go
 	e.last = time.Now()
+	if who != "" {
+		e.asked = e.last
+	}
 	e.mu.Unlock()
 	defer func() {
 		e.mu.Lock()
@@ -499,8 +527,13 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 		l.Seen = time.Now()
 		e.mu.Unlock()
 	}()
+	if why := e.turnAway(); why != "" {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		fail(w, http.StatusServiceUnavailable, why)
+		return
+	}
 	queued := time.Now()
-	run, err := e.hold(r.Context(), id)
+	run, err := e.holdClass(r.Context(), id, class)
 	wait = time.Since(queued)
 	if err != nil {
 		if r.Context().Err() == nil {
@@ -510,12 +543,15 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 		return
 	}
 	defer e.release(run)
-	if err := run.gate.enter(r.Context(), who); err != nil {
-		wait = time.Since(queued)
+	err = run.gate.enter(r.Context(), who)
+	wait = time.Since(queued)
+	if err != nil {
 		return // the module hung up while waiting
 	}
+	// The beginning is counted only for a request that truly reaches the
+	// engine: one turned away or hung up never had it read.
+	e.notePrefix(who, id, stable)
 	begin := time.Now()
-	wait = begin.Sub(queued)
 	defer func() { run.gate.leave(who, time.Since(begin).Seconds(), max(m.Priority, 1)) }()
 
 	serves := run.serves // some engines refuse a name they do not know, such as "auto"
@@ -541,9 +577,25 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 	}
 	resp, err := straight.RoundTrip(req)
 	if err != nil {
+		select {
+		case <-run.done: // its program has ended: the next request loads it again
+			e.ended(run)
+		default:
+		}
 		if r.Context().Err() == nil {
 			fail(w, http.StatusBadGateway, "The model stopped while answering. Try again; it is loaded again if needed.")
 		}
+		return
+	}
+	// A request that asked for a settled shape is answered in full and checked
+	// before it goes on; see structured.go. Only the chat endpoint answers in
+	// the choices[0].message shape passShape reads, so the check is the chat
+	// endpoint's alone; the other endpoints keep their own answer forms.
+	// Everything else, and every streamed answer, passes through word by word.
+	if r.URL.Path == "/v1/chat/completions" && shapeWatched(fields) {
+		// The shape path answers in full and writes the checked answer in one
+		// go: it is not a stream, so no first-byte time is claimed for it.
+		success = e.passShape(w, r, run, l, id, fields, resp)
 		return
 	}
 	defer resp.Body.Close()
@@ -554,6 +606,9 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 	}
 	w.Header().Set("X-Saya-Model", id)
 	w.WriteHeader(resp.StatusCode)
+	// A streamed answer is one whose first byte is worth counting: the caller
+	// asked for a stream, or the engine answered in one. A whole answer at
+	// once has no first byte to speak of before the rest.
 	stream := bytes.Equal(fields["stream"], []byte("true")) || strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")
 	var tail []byte
 	buf := make([]byte, 32<<10)
@@ -574,6 +629,8 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 			}
 		}
 		if rerr != nil {
+			// The answer finished well when the body ended cleanly and the
+			// engine did not refuse; a read that broke mid-answer did not.
 			success = rerr == io.EOF && resp.StatusCode < 400
 			break
 		}
@@ -585,24 +642,57 @@ var (
 	writeSpeed = regexp.MustCompile(`"predicted_per_second":\s*([\d.]+)`)
 	readSpeed  = regexp.MustCompile(`"prompt_per_second":\s*([\d.]+)`)
 	wrote      = regexp.MustCompile(`"predicted_n":\s*(\d+)`)
+	// Guessing ahead, counted when the engine says how its guesses did.
+	// Different engines spell the counters differently; the loose forms
+	// catch them all. Nothing is learned when an engine says nothing.
+	drafted  = regexp.MustCompile(`"(?:n_)?draft(?:ed)?":\s*(\d+)`)
+	accepted = regexp.MustCompile(`"(?:n_)?accept(?:ed)?":\s*(\d+)`)
 )
+
+// lastCount says what the engine reported last, and whether it reported it
+// at all: a counter the engine did not name is not a counter that read zero.
+func lastCount(x *regexp.Regexp, b []byte) (float64, bool) {
+	all := x.FindAllSubmatch(b, -1)
+	if len(all) == 0 {
+		return 0, false
+	}
+	v, _ := strconv.ParseFloat(string(all[len(all)-1][1]), 64)
+	return v, true
+}
+
+// wroteTokensIn says how many tokens one whole answer wrote, when the engine
+// said. An answer that is dropped without being delivered — the first of a
+// shape miss that the asking again fixed, or the asking again that missed
+// too — still wrote, and the cards still drew for it, so the energy view
+// counts it. See energy.go.
+func wroteTokensIn(b []byte) int64 {
+	n, _ := lastCount(wrote, b)
+	return int64(n)
+}
 
 // learn takes the speed out of the end of an answer. Nothing else is kept.
 func (e *Engine) learn(r *running, l *link, tail []byte) {
-	last := func(x *regexp.Regexp) float64 {
-		all := x.FindAllSubmatch(tail, -1)
-		if len(all) == 0 {
-			return 0
-		}
-		v, _ := strconv.ParseFloat(string(all[len(all)-1][1]), 64)
-		return v
-	}
-	n := int(last(wrote))
+	n, _ := lastCount(wrote, tail)
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	l.Tokens += n
+	l.Tokens += int(n)
+	e.drew.tokens += int64(n) // for the energy view; see energy.go
 	if n >= 8 {
-		r.speed = llama.Speed{Read: last(readSpeed), Write: last(writeSpeed)}
+		read, _ := lastCount(readSpeed, tail)
+		write, _ := lastCount(writeSpeed, tail)
+		r.speed = llama.Speed{Read: read, Write: write}
+	}
+	e.mu.Unlock()
+	// What was learned about guessing ahead is kept after the lock is let
+	// go, because keeping writes the state. It counts only when the engine
+	// says how many guesses were made and accepted — an engine that names
+	// neither has not said the guesses were poor — and only for a request
+	// whose kind is known.
+	if r.class != "" {
+		if d, told := lastCount(drafted, tail); told && int(d) >= specLearnMin {
+			if a, told := lastCount(accepted, tail); told {
+				e.rememberSpec(r.id, r.class, float64(int(a))/float64(int(d)))
+			}
+		}
 	}
 }
 
@@ -611,7 +701,7 @@ func (e *Engine) learn(r *running, l *link, tail []byte) {
 // ForUser is the GUI and its controls, for this computer only, plus everything modules may use.
 func (e *Engine) ForUser(quit func()) http.Handler {
 	mux := http.NewServeMux()
-	modules := e.ForModules()
+	modules := e.forModules(false)
 	mux.Handle("/v1/", modules)
 	mux.Handle("/saya/", modules)
 	files, _ := fs.Sub(uiFiles, "ui")
@@ -623,7 +713,12 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 		h.Set("Cache-Control", "no-cache")
 		page.ServeHTTP(w, r)
 	})
-	api := func(pattern string, f http.HandlerFunc) { mux.HandleFunc(pattern, guard(f)) }
+	mux.HandleFunc("GET /open", e.openWindow)
+	mux.HandleFunc("POST /control/window", e.control(func(w http.ResponseWriter, r *http.Request) {
+		reply(w, http.StatusOK, map[string]string{"address": e.WindowAddress()})
+	}))
+	mux.HandleFunc("POST /control/quit", e.control(func(w http.ResponseWriter, r *http.Request) { done(w, nil); go quit() }))
+	api := func(pattern string, f http.HandlerFunc) { mux.HandleFunc(pattern, e.guard(f)) }
 
 	api("GET /api/state", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, e.Snapshot()) })
 	api("GET /api/metrics", e.serveMetrics)
@@ -656,10 +751,52 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 		done(w, err)
 	})
 	api("POST /api/rescan", func(w http.ResponseWriter, r *http.Request) { e.Rescan(); done(w, nil) })
+	api("GET /api/plan", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, e.Plan()) })
 	api("POST /api/models/{id}/load", func(w http.ResponseWriter, r *http.Request) { done(w, e.Load(r.PathValue("id"))) })
 	api("POST /api/models/{id}/unload", func(w http.ResponseWriter, r *http.Request) { done(w, e.Unload(r.PathValue("id"))) })
 	api("POST /api/models/{id}/tune", func(w http.ResponseWriter, r *http.Request) { done(w, e.Tune(r.PathValue("id"), false)) })
 	api("POST /api/tuning/cancel", func(w http.ResponseWriter, r *http.Request) { e.CancelTuning(); done(w, nil) })
+	api("GET /api/profiles", func(w http.ResponseWriter, r *http.Request) {
+		list, err := e.Profiles()
+		if err != nil {
+			done(w, err)
+			return
+		}
+		reply(w, http.StatusOK, list)
+	})
+	api("GET /api/profiles/{name}", func(w http.ResponseWriter, r *http.Request) {
+		p, err := e.LoadProfile(r.PathValue("name"))
+		if err != nil {
+			done(w, err)
+			return
+		}
+		reply(w, http.StatusOK, p)
+	})
+	api("GET /api/profiles/{name}/markdown", func(w http.ResponseWriter, r *http.Request) {
+		p, err := e.LoadProfile(r.PathValue("name"))
+		if err != nil {
+			done(w, err)
+			return
+		}
+		name := r.PathValue("name")
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name+".md"))
+		io.WriteString(w, benchmark.Markdown(p))
+	})
+	api("DELETE /api/profiles/{name}", func(w http.ResponseWriter, r *http.Request) { done(w, e.DeleteProfile(r.PathValue("name"))) })
+	api("POST /api/match", func(w http.ResponseWriter, r *http.Request) {
+		if b, ok := read[struct {
+			Model  string   `json:"model"`
+			Builds []string `json:"builds"`
+		}](w, r); ok {
+			res, err := e.Match(r.Context(), b.Builds, b.Model)
+			if err != nil {
+				done(w, err)
+				return
+			}
+			reply(w, http.StatusOK, res)
+		}
+	})
 	api("POST /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		if b, ok := read[Settings](w, r); ok {
 			done(w, e.SaveSettings(b))
@@ -697,32 +834,13 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 		r.URL.Path, r.URL.RawQuery = "/v1/chat/completions", ""
 		e.pass(w, r, Module{Priority: 3})
 	})
+	api("POST /api/unfit/clear", func(w http.ResponseWriter, r *http.Request) {
+		if b, ok := read[struct{ Model string }](w, r); ok {
+			done(w, e.ClearUnfit(b.Model))
+		}
+	})
 	api("POST /api/quit", func(w http.ResponseWriter, r *http.Request) { done(w, nil); go quit() })
 	return mux
-}
-
-// guard keeps other web sites, which the user's browser also visits, from
-// controlling Saya. They can neither use this address's name nor set the header.
-func guard(f http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		host, _, err := net.SplitHostPort(r.Host)
-		if err != nil {
-			host = r.Host
-		}
-		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-			fail(w, http.StatusForbidden, "The controls only work on this computer.")
-			return
-		}
-		if o := r.Header.Get("Origin"); o != "" && o != "http://"+r.Host {
-			fail(w, http.StatusForbidden, "Another web site may not control Saya.")
-			return
-		}
-		if r.Method != http.MethodGet && r.Header.Get("X-Saya") == "" {
-			fail(w, http.StatusForbidden, "The X-Saya header is missing.")
-			return
-		}
-		f(w, r)
-	}
 }
 
 // live sends a new snapshot whenever something changes.

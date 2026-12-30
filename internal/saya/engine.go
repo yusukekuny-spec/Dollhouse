@@ -3,6 +3,7 @@ package saya
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"dollhouse/engine/internal/adapter/strata"
 	"dollhouse/engine/internal/basalt"
+	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
 	"dollhouse/engine/internal/machine"
@@ -25,23 +27,25 @@ type running struct {
 	server   *Server       // nil for a model file
 	model    library.Model // the file that is loaded, another one of the family after a fallback
 	recipe   llama.Recipe
+	class    string // the kind of request that made it load, for guessing ahead; see spec.go
 	url, key string
 	serves   string // the name the server knows the model by
 	stop     func()
 	done     <-chan struct{}
 
-	state    string // "loading", "ready", "leaving"
+	state    string // "loading", "ready", "leaving", "gone"
 	ready    chan struct{}
-	gone     chan struct{}
+	gone     chan struct{} // closed to wake waiting requests, then made anew
+	unloaded chan struct{} // closed once, when the model really goes
 	err      error
 	cards    map[string]int // MiB on each card, by the name llama.cpp gives it
 	host     int            // MiB in system memory
 	squeezed bool           // it got less room than it could use
 	busy     int
+	reload   time.Duration // how long loading it took, for choosing what to unload; see scheduling.go
 	used     time.Time
 	gate     *gate
-	reload   time.Duration // time spent starting the successful process
-	speed    llama.Speed   // of the last real reply
+	speed    llama.Speed // of the last real reply
 }
 
 // lease is memory promised to a module.
@@ -58,7 +62,11 @@ type lease struct {
 type Event struct {
 	At   time.Time `json:"at"`
 	Kind string    `json:"kind"` // "ok", "note", "problem"
-	Text string    `json:"text"`
+	Text string    `json:"text"` // one plain sentence for the user
+	// Cause sorts a problem: "network", "disk", "fingerprint", "permission",
+	// "tools" or "engine", empty when it is not known.
+	Cause  string `json:"cause,omitempty"`
+	Detail string `json:"detail,omitempty"` // the error itself, for the technical details
 }
 
 // Engine is Saya.
@@ -74,27 +82,44 @@ type Engine struct {
 	// room is held while memory is being handed out: by a load, a lease or tuning.
 	room chan struct{}
 
-	mu         sync.Mutex
-	metrics    requestMetrics
-	state      State
-	computer   machine.Machine
-	devices    []llama.Device // as seen by the first suitable build
-	library    library.Library
-	models     []library.Model
-	running    map[string]*running
-	leases     []*lease
-	bases      map[int]int // memory other programs used on a card before the first lease
-	links      map[string]*link
-	jobs       map[string]*Job
-	tuning     *tuning
-	events     []Event
-	strataBase *strata.Engine
-	unfit      []string // packs that failed here
-	carries    bool     // this program has a ready Caldera for the card
-	packFault  string   // why Basalt or Caldera failed here although it should fit
-	fair       *fair
-	last       time.Time // of the last request
-	scanning   sync.Mutex
+	mu           sync.Mutex
+	state        State
+	computer     machine.Machine
+	devices      []llama.Device // as seen by the first suitable build
+	library      library.Library
+	models       []library.Model
+	running      map[string]*running
+	leases       []*lease
+	bases        map[int]int // memory other programs used on a card before the first lease
+	links        map[string]*link
+	prefixes     map[string]*prefixTrack // stable-prefix accounting, by module and model; see prefix.go
+	drew         energy                  // what the cards drew and the models wrote; see energy.go
+	metrics      requestMetrics          // what the relay has served since Saya opened; see metrics.go
+	warming      bool                    // a predictive load is under way; see predict.go
+	warm         *warmNote               // the last predictive load try, however it went
+	jobs         map[string]*Job
+	tuning       *tuning
+	events       []Event
+	strataBase   *strata.Engine
+	unfit        map[string][]Unfit // files that did not fit in memory, until Saya closes; see State.Unfit
+	carries      bool               // this program has a ready Caldera for the card
+	fair         *fair
+	last         time.Time // of the last request
+	asked        time.Time // of the last request from a module
+	tuneMisses   int       // automatic tunings in a row that gave way to a request
+	waiting      bool      // the user was told tuning waits for memory pressure
+	struggling   bool      // critical stalls held: new models and promises are refused
+	critStreak   int       // critical readings in a row
+	critCalm     int       // calm readings in a row, while struggling
+	toldDisk     bool      // the user was told the disk is stalling
+	toldStruggle bool      // the user was told whether allocations are refused
+	wants        int       // callers waiting for the room; tuning pauses for them
+	grew         time.Time // when grow last looked
+	scanning     sync.Mutex
+	// saveMu serializes writes of the state file. It is taken before mu so a
+	// slow disk never holds mu, and so writes land in the order states changed.
+	saveMu sync.Mutex
+	door   *door // the window's and the control file's secrets
 }
 
 // New opens Saya's folder and looks at the computer.
@@ -109,11 +134,17 @@ func New(home Home, source machine.Source) (*Engine, error) {
 		return nil, err
 	}
 	e := &Engine{Home: home, Runtime: llama.Runtime{Dir: home.Engines()}, source: source, state: st, room: make(chan struct{}, 1),
-		running: map[string]*running{}, bases: map[int]int{}, links: map[string]*link{}, jobs: map[string]*Job{},
-		strataBase: strata.New(), fair: &fair{used: map[string]float64{}}, last: time.Now()}
+		running: map[string]*running{}, unfit: map[string][]Unfit{}, bases: map[int]int{}, links: map[string]*link{}, jobs: map[string]*Job{},
+		prefixes:   map[string]*prefixTrack{},
+		strataBase: strata.New(), fair: &fair{}, last: time.Now(), door: newDoor()}
 	e.Packs = basalt.Runtime{Dir: home.Engines(), Libraries: e.Runtime.Folder("cuda13")}
 	e.ctx, e.quit = context.WithCancel(context.Background())
 	e.look()
+	e.mu.Lock()
+	if e.migrateLocked() {
+		e.Home.save(e.state)
+	}
+	e.mu.Unlock()
 	if c := basalt.Choose(e.computer); c.Engine == basalt.Caldera {
 		e.carries = e.Packs.Carries(c.Chip)
 	}
@@ -124,6 +155,9 @@ func New(home Home, source machine.Source) (*Engine, error) {
 // Run does the work nobody asks for: ending old leases, tuning when idle.
 func (e *Engine) Run() {
 	go func() { // carry on where the last run stopped
+		if e.strataHere() {
+			e.stopStrata(e.strata()) // one that a crashed Saya left behind would keep the card's memory
+		}
 		e.mu.Lock()
 		unfinished := e.state.Unfinished
 		e.mu.Unlock()
@@ -133,7 +167,7 @@ func (e *Engine) Run() {
 		}
 		if id := e.lastModel(); id != "" && e.Ready() {
 			if err := e.Load(id); err != nil {
-				e.note("problem", "%s could not be loaded again: %v", id, err)
+				e.problem(fmt.Sprintf("%s could not be loaded again: %v.", id, err), err)
 			}
 		}
 	}()
@@ -212,20 +246,83 @@ func (e *Engine) note(kind, format string, a ...any) {
 }
 
 func (e *Engine) noteLocked(kind, format string, a ...any) {
-	e.events = append(e.events, Event{time.Now(), kind, fmt.Sprintf(format, a...)})
+	e.addLocked(Event{At: time.Now(), Kind: kind, Text: fmt.Sprintf(format, a...)})
+}
+
+func (e *Engine) addLocked(ev Event) {
+	e.events = append(e.events, ev)
 	if len(e.events) > 200 {
 		e.events = e.events[len(e.events)-200:]
 	}
 }
 
-// change edits what is remembered and writes it down.
-func (e *Engine) change(f func(s *State) error) error {
+func (e *Engine) problem(text string, err error) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.problemLocked(text, err)
+	e.mu.Unlock()
+}
+
+// problemLocked adds a problem with its cause. When the cause is one the user
+// can do something about, text gives way to a plain sentence that says what,
+// and the error itself goes to the details.
+func (e *Engine) problemLocked(text string, err error) {
+	ev := Event{At: time.Now(), Kind: "problem", Text: text, Cause: string(fault.Of(err)), Detail: err.Error()}
+	if say := plainText(err); say != "" {
+		ev.Text = say
+	}
+	e.addLocked(ev)
+}
+
+// plainText is what the user is told for a cause, or empty when only the caller knows what to say.
+func plainText(err error) string {
+	c := fault.Of(err)
+	if c == fault.Engine {
+		return ""
+	}
+	if say := fault.PlainOf(err); say != "" {
+		return say
+	}
+	return map[fault.Cause]string{
+		fault.Network:     "Saya could not reach the internet. Check the connection, then press Try again. Nothing is lost: the download carries on where it stopped.",
+		fault.Disk:        "The drive is full. Free some space, then press Try again. Nothing is lost: the download carries on where it stopped.",
+		fault.Fingerprint: "A downloaded file was not the expected one, so Saya threw it away. Press Try again to download it once more.",
+		fault.Permission:  "Saya is not allowed to use a file or a device that it needs. The details say which one.",
+		fault.Tools:       "A program that Saya needs for the setup is missing. Install it, then press Try again.",
+	}[c]
+}
+
+// change edits what is remembered and writes it down. The edit and the copy to
+// write are made under mu; the disk write itself happens outside mu but under
+// saveMu, so a slow disk never blocks the rest of the engine and two writes
+// never interleave. saveMu is taken before mu to keep writes in order.
+func (e *Engine) change(f func(s *State) error) error {
+	e.saveMu.Lock()
+	defer e.saveMu.Unlock()
+	e.mu.Lock()
 	if err := f(&e.state); err != nil {
+		e.mu.Unlock()
 		return err
 	}
-	return e.Home.save(e.state)
+	b, err := json.MarshalIndent(e.state, "", "  ")
+	e.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return e.Home.write(b)
+}
+
+// persist writes the state as it is now, for callers that have already folded
+// their change into e.state under mu and only need it written down.
+func (e *Engine) persist() error {
+	e.saveMu.Lock()
+	defer e.saveMu.Unlock()
+	e.mu.Lock()
+	b, err := json.MarshalIndent(e.state, "", "  ")
+	e.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return e.Home.write(b)
 }
 
 // Ready says whether at least one engine is installed.
@@ -323,7 +420,7 @@ func (e *Engine) Pick(name, preferred string) (string, error) {
 		}
 		first := ""
 		for _, m := range e.models { // a pack is faster, when there is an engine for it
-			if m.Error != "" || m.Info.Embedding {
+			if m.Error != "" || m.Info.Embedding || e.unfitWhyLocked(m) != "" {
 				continue
 			}
 			if c := basalt.Choose(e.computer); m.Pack && c.Refuses(m) == "" && e.Packs.Installed(c.Engine) {
@@ -362,13 +459,19 @@ func (e *Engine) Pick(name, preferred string) (string, error) {
 // --- handing out memory
 
 // takeRoom waits for the right to move memory around. Tuning that Saya started
-// by itself gives way at once.
+// by itself gives way at once, tuning that the user started between two trials.
 func (e *Engine) takeRoom(ctx context.Context) error {
 	e.mu.Lock()
 	if e.tuning != nil && e.tuning.auto {
 		e.tuning.cancel()
 	}
+	e.wants++
 	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.wants--
+		e.mu.Unlock()
+	}()
 	select {
 	case e.room <- struct{}{}:
 		return nil
@@ -379,31 +482,38 @@ func (e *Engine) takeRoom(ctx context.Context) error {
 
 func (e *Engine) giveRoom() { <-e.room }
 
-// refreshDevices looks at the cards and their free memory.
-func (e *Engine) refreshDevices(ctx context.Context) error {
-	b := e.build()
-	if b == "" {
-		if e.packEngine() == "" {
+// refreshDevices looks at the cards and their free memory, as llama.cpp sees them.
+func (e *Engine) refreshDevices(ctx context.Context) error { return e.refreshCards(ctx, false) }
+
+// refreshCards looks at the cards and their free memory. A pack, or a model
+// that Strata keeps, never needs llama.cpp, so then the computer's own check is
+// used. That way a llama.cpp that cannot start does not stop Basalt or Caldera.
+func (e *Engine) refreshCards(ctx context.Context, pack bool) error {
+	if !pack {
+		if b := e.build(); b != "" {
+			devs, err := e.Runtime.Devices(ctx, b)
+			if err == nil {
+				e.mu.Lock()
+				e.devices = realCards(devs, e.computer)
+				e.mu.Unlock()
+				return nil
+			}
+			if e.packEngine() == "" {
+				return err
+			}
+		} else if e.packEngine() == "" {
 			return errors.New("Saya is not set up yet")
 		}
-		e.look()
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		e.devices = nil
-		for i, c := range e.computer.Cards {
-			if e.cardPlaceLocked(i) >= 0 {
-				e.devices = append(e.devices, llama.Device{ID: fmt.Sprintf("card%d", len(e.devices)), Name: c.Name, Total: int(c.Memory >> 20), Free: int(c.Free >> 20)})
-			}
-		}
-		return nil
 	}
-	devs, err := e.Runtime.Devices(ctx, b)
-	if err != nil {
-		return err
-	}
+	e.look()
 	e.mu.Lock()
-	e.devices = realCards(devs, e.computer)
-	e.mu.Unlock()
+	defer e.mu.Unlock()
+	e.devices = nil
+	for i, c := range e.computer.Cards {
+		if e.cardPlaceLocked(i) >= 0 {
+			e.devices = append(e.devices, llama.Device{ID: fmt.Sprintf("card%d", len(e.devices)), Name: c.Name, Total: int(c.Memory >> 20), Free: int(c.Free >> 20)})
+		}
+	}
 	return nil
 }
 
@@ -468,12 +578,9 @@ func (e *Engine) placeLocked(device string) int {
 		}
 	}
 	digits := strings.TrimLeft(device, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
-	n := -1
+	n := 0
 	fmt.Sscanf(digits, "%d", &n)
-	if n < 0 || n >= len(e.devices) {
-		return -1
-	}
-	return n
+	return min(n, max(len(e.devices)-1, 0))
 }
 
 // oursLocked is what loaded models take on a card.
@@ -482,7 +589,7 @@ func (e *Engine) oursLocked(card int) int {
 	for _, r := range e.running {
 		for name, mib := range r.cards {
 			if e.placeLocked(name) == card {
-				n = addMemory(n, mib)
+				n += mib
 			}
 		}
 	}
@@ -492,20 +599,20 @@ func (e *Engine) oursLocked(card int) int {
 // owedLocked is memory that was promised to modules on a card but that they have not
 // taken yet. What they did take is already missing from the free memory.
 func (e *Engine) owedLocked(card int) int {
-	if card < 0 || card >= len(e.devices) {
-		return 0
-	}
 	promised := 0
 	for _, l := range e.leases {
 		if l.Card == card {
-			promised = addMemory(promised, l.VRAM)
+			promised += l.VRAM
 		}
 	}
 	if promised == 0 {
 		return 0
 	}
+	if card < 0 || card >= len(e.devices) {
+		return promised // a card that is not seen now gives nothing back
+	}
 	d := e.devices[card]
-	taken := max(0, max(0, d.Total-d.Free-e.oursLocked(card))-e.bases[card])
+	taken := max(0, d.Total-d.Free-e.oursLocked(card)-e.bases[card])
 	return max(0, promised-taken)
 }
 
@@ -566,26 +673,29 @@ func (e *Engine) evict(ctx context.Context, r *running, why string) error {
 		e.mu.Lock()
 		busy := r.busy
 		e.mu.Unlock()
-		if busy == 0 && ctx.Err() == nil {
+		if busy == 0 {
 			break
 		}
 		select {
 		case <-ctx.Done():
 			e.mu.Lock()
-			r.state = "ready"
-			close(r.gone)
-			r.gone = make(chan struct{})
-			e.mu.Unlock()
+			defer e.mu.Unlock()
+			select {
+			case <-r.done: // its program ended while it waited
+				e.forgetLocked(r)
+				e.noteLocked("problem", "%s stopped unexpectedly. It is loaded again when it is next needed.", r.name)
+			default:
+				r.state = "ready"
+				close(r.gone)
+				r.gone = make(chan struct{})
+			}
 			return ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
 	r.stop()
 	e.mu.Lock()
-	if e.running[r.id] == r {
-		delete(e.running, r.id)
-	}
-	close(r.gone)
+	e.forgetLocked(r)
 	if why != "" {
 		e.noteLocked("note", "%s was unloaded %s.", r.name, why)
 	}
@@ -637,16 +747,27 @@ func (e *Engine) Unload(id string) error {
 
 // hold returns a loaded model and keeps it loaded until release.
 func (e *Engine) hold(ctx context.Context, id string) (*running, error) {
+	return e.holdWith(ctx, id, "")
+}
+
+// holdWith is hold for a request of a known kind. The kind is fixed when the
+// model is created, before its load begins, so the load sees it; a model
+// that is already loaded keeps what it was loaded with.
+func (e *Engine) holdWith(ctx context.Context, id, class string) (*running, error) {
 	for {
 		e.mu.Lock()
 		r := e.running[id]
 		if r == nil {
+			if e.struggling {
+				e.mu.Unlock()
+				return nil, errors.New("the computer is stalled too badly to load another model right now; it is taken again when the computer is calm")
+			}
 			m, server, ok := e.modelLocked(id)
 			if !ok {
 				e.mu.Unlock()
 				return nil, fmt.Errorf("there is no model %q", id)
 			}
-			r = &running{id: id, name: m.Name, server: server, state: "loading", ready: make(chan struct{}), gone: make(chan struct{}), used: time.Now()}
+			r = &running{id: id, name: m.Name, server: server, class: class, state: "loading", ready: make(chan struct{}), gone: make(chan struct{}), unloaded: make(chan struct{}), used: time.Now()}
 			e.running[id] = r
 			go e.start(r, m)
 		}
@@ -686,9 +807,7 @@ func (e *Engine) start(r *running, m library.Model) {
 	err := e.takeRoom(e.ctx)
 	if err == nil {
 		if r.server != nil {
-			started := time.Now()
 			err = e.startServer(r)
-			r.reload = time.Since(started)
 		} else {
 			err = e.startModel(r, m)
 		}
@@ -698,9 +817,10 @@ func (e *Engine) start(r *running, m library.Model) {
 	r.err = err
 	if err != nil {
 		delete(e.running, r.id)
-		e.noteLocked("problem", "%s could not be loaded: %v.", r.name, err)
+		e.problemLocked(fmt.Sprintf("%s could not be loaded: %v.", r.name, err), err)
 	} else {
 		r.state = "ready"
+		r.reload = time.Since(begin)
 		r.used = time.Now()
 		small := ""
 		if r.squeezed {
@@ -721,34 +841,67 @@ func (e *Engine) start(r *running, m library.Model) {
 func (e *Engine) watch(r *running) {
 	select {
 	case <-r.done:
-	case <-r.gone:
-		return
+		e.ended(r)
+	case <-r.unloaded:
 	case <-e.ctx.Done():
-		return
 	}
+}
+
+// ended forgets a ready model whose program has ended by itself, so that the
+// next request loads it again. A model being unloaded is left to evict.
+func (e *Engine) ended(r *running) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if r.state == "ready" && e.running[r.id] == r {
-		r.state = "leaving"
-		delete(e.running, r.id)
-		close(r.gone)
+		e.forgetLocked(r)
 		e.noteLocked("problem", "%s stopped unexpectedly. It is loaded again when it is next needed.", r.name)
 	}
 }
 
+// forgetLocked takes a model off the list and wakes everyone waiting for it.
+func (e *Engine) forgetLocked(r *running) {
+	if e.running[r.id] == r {
+		delete(e.running, r.id)
+		e.dropPrefixesLocked(r.id) // what its engine remembered went with it
+	}
+	if r.state == "gone" {
+		return
+	}
+	r.state = "gone"
+	close(r.gone)
+	close(r.unloaded)
+}
+
 func (e *Engine) startModel(r *running, m library.Model) error {
-	if err := e.refreshDevices(e.ctx); err != nil {
+	if err := e.refreshCards(e.ctx, m.Pack || m.Runner != ""); err != nil {
 		return err
 	}
-	recipe, proc, err := e.startFile(r, m)
+	var recipe llama.Recipe
+	var proc *llama.Process
+	e.mu.Lock()
+	why := e.unfitWhyLocked(m)
+	e.mu.Unlock()
+	err := fmt.Errorf("it did not work here before (%s)", why)
+	if why == "" {
+		recipe, proc, err = e.startFile(r, m)
+	}
 	failed := []string{m.ID}
 	for err != nil && (m.Pack || m.Runner != "") && e.ctx.Err() == nil {
-		// Another pack of the same model comes next, and llama.cpp with a GGUF file last.
+		// Another pack of the same model comes next, and llama.cpp with a GGUF file
+		// last. When the engine itself failed, no other pack is worth a try.
+		switch kind := loadKind(err); {
+		case kind == "file":
+			e.markUnfit(m, err)
+		case kind == "engine" && m.Pack:
+			e.setPackFault(err)
+		case kind == "engine":
+			e.markUnfit(m, err)
+		}
 		other, ok := e.standIn(m, failed)
 		if !ok {
 			return fmt.Errorf("%w. llama.cpp can take over if you also get this model as a GGUF file", err)
 		}
-		e.note("problem", "%s cannot be used (%v). %s takes over.", m.Name, err, other.Name)
+		e.problem(fmt.Sprintf("%s cannot be used (%v). %s takes over.", m.Name, err, other.Name), err)
 		m, failed = other, append(failed, other.ID)
 		recipe, proc, err = e.startFile(r, m)
 	}
@@ -788,7 +941,10 @@ func (e *Engine) standIn(m library.Model, failed []string) (library.Model, bool)
 			if m.Family == "" || x.Family != m.Family || kind(x) != next || x.Error != "" || slices.Contains(failed, x.ID) {
 				continue
 			}
-			if (next == 0 && c.Refuses(x) == "") || next == 1 || (next == 2 && llama) {
+			if e.unfitWhyLocked(x) != "" {
+				continue
+			}
+			if (next == 0 && c.Refuses(x) == "" && e.packFaultLocked() == "") || next == 1 || (next == 2 && llama) {
 				return x, true
 			}
 		}
@@ -798,26 +954,60 @@ func (e *Engine) standIn(m library.Model, failed []string) (library.Model, bool)
 
 var errNonsense = errors.New("it answers with nonsense on this card")
 
+// loadKind sorts a failed load. "file": another file of the model may work,
+// because this one gave wrong answers or did not fit. "engine": the engine
+// itself stopped, so only another engine helps. "other": neither is known.
+func loadKind(err error) string {
+	switch {
+	case errors.Is(err, errNonsense), errors.Is(err, llama.ErrNoMemory):
+		return "file"
+	case fault.Of(err) == fault.Engine:
+		return "engine"
+	}
+	return "other"
+}
+
+// How long a test question may take. The first answer on a card can be slow
+// while the engine warms up, so a question that runs out of time is asked once
+// more with the longer limit. These are variables for tests.
+var (
+	answerLimit  = 3 * time.Minute
+	answerLonger = 10 * time.Minute
+)
+
+var errTooSlow = errors.New("it is too slow to answer the test questions")
+
 // sane asks a freshly loaded pack two questions of a few hundred words, once
 // for each pack and computer. Krater's makers report that on Radeon cards the
-// NVFP4 packs can break down for prompts of 255 to 1,023 tokens.
+// NVFP4 packs can break down for prompts of 255 to 1,023 tokens. Only a wrong
+// answer says that the file does not work here; a slow one does not.
 func (e *Engine) sane(m library.Model, p *llama.Process) error {
 	e.mu.Lock()
-	key := e.tuneKeyLocked(m)
+	key := e.provenKeyLocked(m)
 	proven := e.state.Proven[key]
 	e.mu.Unlock()
 	if proven {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(e.ctx, 3*time.Minute)
-	defer cancel()
-	for i, words := range []int{230, 600} {
-		code := []string{"7491", "2863"}[i]
-		a, err := p.Ask(ctx, "Remember this: the harbour code is "+code+".\n\n"+passage(int64(words), words)+"\n\nWhat is the harbour code? Reply with only the number.", 400, false)
+	ask := func(prompt string, limit time.Duration) (llama.Reply, error) {
+		ctx, cancel := context.WithTimeout(e.ctx, limit)
+		defer cancel()
+		return p.Ask(ctx, prompt, 400, false)
+	}
+	for _, words := range []int{230, 600} {
+		prompt := "Remember this: the harbour code is 7491.\n\n" + passage(int64(words), words) + "\n\nWhat is the harbour code? Reply with only the number."
+		a, err := ask(prompt, answerLimit)
+		if errors.Is(err, context.DeadlineExceeded) && e.ctx.Err() == nil {
+			a, err = ask(prompt, answerLonger)
+		}
+		if errors.Is(err, context.DeadlineExceeded) && e.ctx.Err() == nil {
+			return errTooSlow
+		}
 		if err != nil {
 			return err
 		}
-		if strings.TrimSpace(a.Text) != code {
+		e.noteWrote(a.Wrote) // the question was answered; its tokens are part of the run
+		if !says(a.Text, "7491") {
 			return errNonsense
 		}
 	}
@@ -838,8 +1028,12 @@ func (e *Engine) startFile(r *running, m library.Model) (llama.Recipe, *llama.Pr
 		}
 		return recipe, nil, errors.New("llama.cpp is not set up yet")
 	}
+	e.specOn(&recipe, m, r.id, r.class)
 	proc, err := e.launch(e.ctx, m, recipe, r)
 	if err != nil && tuned && e.ctx.Err() == nil {
+		// The safe settings carry no guessing ahead on purpose: if guessing
+		// was what kept the tuned settings from starting, trying it again
+		// here would only fail the same way.
 		e.note("problem", "%s did not start with its tuned settings (%v). Trying the safe ones.", m.Name, err)
 		recipe = e.plain(m)
 		proc, err = e.launch(e.ctx, m, recipe, r)
@@ -866,7 +1060,7 @@ func (e *Engine) startFile(r *running, m library.Model) (llama.Recipe, *llama.Pr
 func (e *Engine) launch(ctx context.Context, m library.Model, recipe llama.Recipe, r *running) (*llama.Process, error) {
 	need := int(m.Info.Weights()>>20)*11/10 + 1024
 	for {
-		if err := e.refreshDevices(ctx); err != nil {
+		if err := e.refreshCards(ctx, m.Pack || m.Runner != ""); err != nil {
 			return nil, err
 		}
 		e.mu.Lock()
@@ -880,7 +1074,7 @@ func (e *Engine) launch(ctx context.Context, m library.Model, recipe llama.Recip
 		other := e.idleLocked(m.ID, -1, false)
 		if left >= need || other == nil {
 			if r != nil {
-				r.squeezed = left < need && len(e.devices) > 0 && (len(e.leases) > 0 || len(e.running) > 1)
+				r.squeezed = left < need && len(e.devices) > 0 && e.cardsHoldLocked(need)
 			}
 			e.mu.Unlock()
 			break
@@ -890,12 +1084,7 @@ func (e *Engine) launch(ctx context.Context, m library.Model, recipe llama.Recip
 			return nil, err
 		}
 	}
-	begin := time.Now()
-	proc, err := e.run(ctx, m, recipe, filepath.Join(e.Home.Logs(), m.ID+".log"))
-	if err == nil && r != nil {
-		r.reload = time.Since(begin)
-	}
-	return proc, err
+	return e.run(ctx, m, recipe, filepath.Join(e.Home.Logs(), m.ID+".log"))
 }
 
 // run starts a model on the engine its recipe names.
@@ -915,21 +1104,33 @@ func (e *Engine) run(ctx context.Context, m library.Model, recipe llama.Recipe, 
 		e.look()
 		e.mu.Lock()
 		defer e.mu.Unlock()
+		if card >= len(e.computer.Cards) {
+			return 0, int(e.computer.Memory.Available >> 20)
+		}
 		return int(e.computer.Cards[card].Free >> 20), int(e.computer.Memory.Available >> 20)
 	}
 	c := e.choice()
 	if c.Engine != recipe.Build {
 		return nil, fmt.Errorf("%s does not fit this computer", engineName(recipe.Build))
 	}
-	e.mu.Lock()
-	gpu, place := e.computer.Cards[c.Card].Index, e.cardPlaceLocked(c.Card)
-	reserve, name := 0, "card"
-	if place >= 0 && place < len(e.devices) {
-		reserve, name = e.owedLocked(place), e.devices[place].ID
+	card, reserve, name, err := func() (machine.Card, int, string, error) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if c.Card < 0 || c.Card >= len(e.computer.Cards) {
+			return machine.Card{}, 0, "", errors.New("the graphics card is not seen any more")
+		}
+		card, place := e.computer.Cards[c.Card], e.cardPlaceLocked(c.Card)
+		reserve, name := 0, "card"
+		if place >= 0 && place < len(e.devices) {
+			reserve, name = e.owedLocked(place), e.devices[place].ID
+		}
+		return card, reserve, name, nil
+	}()
+	if err != nil {
+		return nil, err
 	}
-	e.mu.Unlock()
 	cardBefore, ramBefore := free(c.Card)
-	p, err := e.Packs.Start(ctx, m, recipe, max(gpu, 0), reserve, log)
+	p, err := e.Packs.Start(ctx, m, recipe, card, reserve, log)
 	if err != nil {
 		return nil, err
 	}
@@ -957,8 +1158,33 @@ func (e *Engine) shares(ctx context.Context, build string) ([]llama.Share, error
 	return out, nil
 }
 
-// plain is the starting recipe, before anything was measured.
+// goalFor is the goal the settings work toward: the user's own goal, unless
+// the mode works toward another one.
+func goalFor(s Settings) string {
+	if p := policyFor(s.Mode); p.goal != "" {
+		return p.goal
+	}
+	return s.Goal
+}
+
+// goalLocked is goalFor for the settings of now. The caller holds the lock.
+func (e *Engine) goalLocked() string {
+	return goalFor(e.state.Settings)
+}
+
+// plain is the starting recipe, before anything was measured, for the
+// settings of now.
 func (e *Engine) plain(m library.Model) llama.Recipe {
+	e.mu.Lock()
+	s := e.state.Settings
+	e.mu.Unlock()
+	return e.plainWith(m, s)
+}
+
+// plainWith is the starting recipe for the settings given. Tuning builds its
+// start from the settings of its start, not from whatever the settings become
+// by the time it measures: see Tune.
+func (e *Engine) plainWith(m library.Model, s Settings) llama.Recipe {
 	build := e.build()
 	if m.Pack {
 		build = e.packEngine()
@@ -967,24 +1193,83 @@ func (e *Engine) plain(m library.Model) llama.Recipe {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	s := e.state.Settings
-	r := llama.Recipe{Build: build}
+	p := policyFor(s.Mode)
+	goal := goalFor(s)
 	big := len(e.devices) > 0 && e.devices[0].Total >= 7000
-	type size struct{ context, slots int }
-	table := map[string]size{"balanced": {65536, 2}, "fast": {16384, 1}, "long": {262144, 1}, "many": {131072, 8}}
-	if !big {
-		table = map[string]size{"balanced": {8192, 1}, "fast": {4096, 1}, "long": {32768, 1}, "many": {16384, 4}}
+	if p.long {
+		big = true // quality keeps conversations long even on a small card
 	}
-	t := table[s.Goal]
-	r.Context, r.Slots = t.context, t.slots
+	r := llama.Recipe{Build: build}
+	r.Context, r.Slots = goalSize(goal, big)
 	if s.Context > 0 {
 		r.Context = s.Context
+	}
+	if p.slots > 0 && p.slots < r.Slots {
+		r.Slots = p.slots
 	}
 	if m.Info.ContextMax > 0 {
 		r.Context = min(r.Context, m.Info.ContextMax)
 	}
 	r.Images = m.Images != "" && !slices.Contains(s.NoImages, m.ID)
 	return r
+}
+
+// provenKeyLocked names a passed answer check. Wrong answers come from the
+// file, the engine, the card and its driver, or the kernel, and not from the goal.
+func (e *Engine) provenKeyLocked(m library.Model) string {
+	engine := e.engineOfLocked(m)
+	var card machine.Card
+	if c := basalt.Choose(e.computer); m.Pack && c.Card >= 0 {
+		card = e.computer.Cards[c.Card]
+	} else if m.Runner == "strata" {
+		card, _ = strataCard(e.computer)
+	}
+	return strings.Join([]string{"answers", e.fileOfLocked(m), engine + "-" + e.engineVersion(engine), card.PCIID, card.Name, card.Arch, card.Driver, e.computer.OS.Kernel}, "/")
+}
+
+// migrateLocked moves what was kept under this computer's old fingerprint to
+// its new one, so that a change in how the fingerprint is made loses nothing.
+func (e *Engine) migrateLocked() bool {
+	now, moved := e.computer.Fingerprint(), false
+	for _, old := range e.computer.OldFingerprints() {
+		if old == now {
+			continue
+		}
+		for key, rec := range e.state.Tuned {
+			if strings.Contains(key, "/"+old+"/") {
+				delete(e.state.Tuned, key)
+				e.state.Tuned[strings.Replace(key, "/"+old+"/", "/"+now+"/", 1)] = rec
+				moved = true
+			}
+		}
+		for key, list := range e.state.Unfit {
+			if rest, ok := strings.CutPrefix(key, old+"/"); ok {
+				delete(e.state.Unfit, key)
+				e.state.Unfit[now+"/"+rest] = list
+				moved = true
+			}
+		}
+		for key, why := range e.state.PackFault {
+			if rest, ok := strings.CutPrefix(key, old+"/"); ok {
+				delete(e.state.PackFault, key)
+				e.state.PackFault[now+"/"+rest] = why
+				moved = true
+			}
+		}
+	}
+	return moved
+}
+
+// goalSize is the conversation length and the number of users for a goal,
+// before anything was tuned. big is a card of 7 GB or more.
+func goalSize(goal string, big bool) (context, slots int) {
+	type size struct{ context, slots int }
+	table := map[string]size{"balanced": {65536, 2}, "fast": {16384, 1}, "long": {262144, 1}, "many": {131072, 8}}
+	if !big {
+		table = map[string]size{"balanced": {8192, 1}, "fast": {4096, 1}, "long": {32768, 1}, "many": {16384, 4}}
+	}
+	t := table[goal]
+	return t.context, t.slots
 }
 
 // tuneKey names a tuning result. It changes when the computer, the model file,
@@ -996,7 +1281,14 @@ func (e *Engine) tuneKeyLocked(m library.Model) string {
 	} else if m.Runner != "" {
 		version = m.Runner + e.strata().Info().Version
 	}
-	return strings.Join([]string{"certified-v3", m.ID, fmt.Sprint(m.Info.Size), e.computer.Fingerprint(), e.state.Settings.Goal, version}, "/")
+	// The mode is part of the key because it changes the recipe, so a new mode
+	// tunes again. An unset mode is left out rather than written as an empty
+	// part, so a record kept before modes existed still matches the auto mode.
+	parts := []string{m.ID, fmt.Sprint(m.Info.Size), e.computer.Fingerprint(), e.state.Settings.Goal}
+	if mode := e.state.Settings.Mode; mode != "" {
+		parts = append(parts, mode)
+	}
+	return strings.Join(append(parts, version), "/")
 }
 
 // recipe is the tuned one when there is one, with the user's own choices on top.
@@ -1018,65 +1310,204 @@ func (e *Engine) recipe(m library.Model) (r llama.Recipe, tuned bool) {
 // Lease promises memory to a module, unloading or shrinking models if it must.
 // It waits for replies that are being written, until ctx ends.
 func (e *Engine) Lease(ctx context.Context, module string, vram, ram int, ttl time.Duration) (*lease, error) {
-	if vram < 0 || ram < 0 || (vram == 0 && ram == 0) {
+	return e.lease(ctx, module, vram, ram, ttl, false)
+}
+
+// ModuleLease is Lease when a module asks for itself. A module holds one such
+// promise at a time, and never more memory than its tab allows, counting the
+// memory Saya holds for it while it is connected.
+func (e *Engine) ModuleLease(ctx context.Context, module string, vram, ram int, ttl time.Duration) (*lease, error) {
+	return e.lease(ctx, module, vram, ram, ttl, true)
+}
+
+func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl time.Duration, capped bool) (*lease, error) {
+	if vram < 0 || ram < 0 || vram+ram == 0 {
 		return nil, errors.New("say how much memory is needed, in MiB")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := e.takeRoom(ctx); err != nil {
-		return nil, err
+	e.mu.Lock()
+	struggling := e.struggling
+	e.mu.Unlock()
+	if struggling {
+		return nil, errors.New("the computer is stalled too badly to promise more memory right now; it is taken again when the computer is calm")
 	}
-	defer e.giveRoom()
+	if err := e.takeRoom(ctx); err != nil {
+		return nil, errors.New("Saya is busy tuning or loading; try again soon")
+	}
+	defer e.giveRoom() // also keeps two requests from passing the check below together
+	if capped {
+		if err := e.mayLease(module, vram, ram); err != nil {
+			return nil, err
+		}
+	}
+	if vram > 0 {
+		if err := e.refreshDevices(ctx); err != nil {
+			return nil, err
+		}
+	}
+	card, total := e.pickCard(vram)
+	switch {
+	case vram > 0 && card == nil:
+		return nil, fmt.Errorf("no graphics card here has %d MiB of memory to give", vram)
+	case ram > total-min(systemSpare, total/4):
+		return nil, fmt.Errorf("this computer does not have %d MiB of system memory to give", ram)
+	}
+	e.mu.Lock()
+	keep := e.state.Settings.KeepRunning // read now: the deferred function must not wait for e.mu
+	e.mu.Unlock()
 	var moved []string
 	defer func() { // bring back what had to go, now smaller
-		e.mu.Lock()
-		keep := e.state.Settings.KeepRunning
-		e.mu.Unlock()
 		if keep && len(moved) > 0 {
 			go e.Load(moved[len(moved)-1])
 		}
 	}()
 	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
 		if vram > 0 {
 			if err := e.refreshDevices(ctx); err != nil {
 				return nil, err
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		e.mu.Lock()
+		if vram > 0 && e.findCardLocked(card) < 0 {
+			e.mu.Unlock()
+			return nil, fmt.Errorf("the graphics card %s is not seen any more; try again in a moment", card.Name)
+		}
 		plan := e.planLeaseLocked(vram, ram)
+		var victim *running
+		var waitOn *llama.Device
+		if plan != nil && len(plan.victims) > 0 {
+			victim = plan.victims[0]
+			if plan.card >= 0 && plan.card < len(e.devices) {
+				d := e.devices[plan.card]
+				waitOn = &d
+			}
+		}
 		if err := ctx.Err(); err != nil {
 			e.mu.Unlock()
 			return nil, err
 		}
-		if plan == nil {
+		switch {
+		case plan == nil:
 			e.mu.Unlock()
-			return nil, errors.New("there is not enough free memory: other programs or modules are using it")
-		}
-		card := plan.card
-		if len(plan.victims) == 0 {
-			l := &lease{ID: newID(), Module: module, Card: card, VRAM: vram, RAM: ram}
+			return nil, fmt.Errorf("there is not enough free memory: other programs or modules are using it")
+		case victim == nil:
+			l := &lease{ID: newID(), Module: module, Card: plan.card, VRAM: vram, RAM: ram}
 			if ttl > 0 {
 				l.Until = time.Now().Add(ttl)
 			}
-			if vram > 0 && !slices.ContainsFunc(e.leases, func(x *lease) bool { return x.Card == card }) {
-				e.bases[card] = max(0, e.devices[card].Total-e.devices[card].Free-e.oursLocked(card))
+			if vram > 0 && !slices.ContainsFunc(e.leases, func(x *lease) bool { return x.Card == plan.card }) {
+				e.bases[plan.card] = max(0, e.devices[plan.card].Total-e.devices[plan.card].Free-e.oursLocked(plan.card))
 			}
 			e.leases = append(e.leases, l)
 			e.noteLocked("ok", "%s now has %s.", e.whoLocked(module), describe(vram, ram))
 			e.mu.Unlock()
 			return l, nil
 		}
-		r := plan.victims[0]
 		e.mu.Unlock()
-		if err := e.evict(ctx, r, "to make room for "+e.who(module)); err != nil {
-			return nil, err
+		before, freed := e.freeOn(waitOn, victim)
+		if err := e.evict(ctx, victim, "to make room for "+e.who(module)); err != nil {
+			return nil, fmt.Errorf("%s is still busy; try again when it is done", victim.name)
 		}
-		moved = append(moved, r.id)
+		moved = append(moved, victim.id)
+		// The card may report the freed memory a moment late. Wait for it, so
+		// that a second model is not unloaded for nothing.
+		for end := time.Now().Add(2 * time.Second); freed > 0 && time.Now().Before(end); {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(200 * time.Millisecond):
+			}
+			if e.refreshDevices(ctx) != nil {
+				break
+			}
+			if now, _ := e.freeOn(waitOn, nil); now >= before+freed*9/10 {
+				break
+			}
+		}
 	}
+}
+
+func (e *Engine) mayLease(module string, vram, ram int) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	m, _ := e.moduleLocked(module)
+	if m.VRAM+m.RAM == 0 {
+		return fmt.Errorf("%s may not borrow memory yet. Set how much it may use on its tab in Saya", m.Name)
+	}
+	usedV, usedR := 0, 0
+	for _, l := range e.leases {
+		if l.Module != module {
+			continue
+		}
+		if !l.Until.IsZero() {
+			return fmt.Errorf("%s already has memory from Saya. Renew it or give it back before asking again", m.Name)
+		}
+		usedV, usedR = usedV+l.VRAM, usedR+l.RAM // held for it while it is connected
+	}
+	if usedV+vram > m.VRAM || usedR+ram > m.RAM {
+		limit := describe(m.VRAM, m.RAM)
+		if limit == "" {
+			limit = "no memory"
+		}
+		if usedV+usedR > 0 {
+			return fmt.Errorf("%s may use %s, as set on its tab, and Saya already holds %s of that for it while it is connected", m.Name, limit, describe(usedV, usedR))
+		}
+		return fmt.Errorf("%s may use %s, as set on its tab. Ask for less, or allow more there", m.Name, limit)
+	}
+	return nil
+}
+
+// freeOn is the free memory on a card, and what a model takes on it.
+func (e *Engine) freeOn(d *llama.Device, r *running) (free, takes int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	card := e.findCardLocked(d)
+	if card < 0 {
+		return 0, 0
+	}
+	if r != nil {
+		for name, mib := range r.cards {
+			if e.placeLocked(name) == card {
+				takes += mib
+			}
+		}
+	}
+	return e.devices[card].Free, takes
+}
+
+// pickCard chooses the card with the most memory to give, and says how much
+// system memory there is in MiB.
+func (e *Engine) pickCard(vram int) (*llama.Device, int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	card := -1
+	if vram > 0 {
+		for i, d := range e.devices {
+			if d.Total-cardSpare >= vram && (card < 0 || d.Free-e.owedLocked(i) > e.devices[card].Free-e.owedLocked(card)) {
+				card = i
+			}
+		}
+	}
+	total := int(e.computer.Memory.Usable() >> 20)
+	if card < 0 {
+		return nil, total
+	}
+	d := e.devices[card]
+	return &d, total
+}
+
+// findCardLocked is the position of a card in the list as it is now. The list
+// can come back shorter or in another order, after a driver problem for example.
+func (e *Engine) findCardLocked(d *llama.Device) int {
+	if d == nil {
+		return -1
+	}
+	return slices.IndexFunc(e.devices, func(x llama.Device) bool { return x.ID == d.ID && x.Name == d.Name && x.Total == d.Total })
 }
 
 func describe(vram, ram int) string {
@@ -1106,20 +1537,27 @@ func (e *Engine) EndLease(id, module string) bool {
 	return true
 }
 
-// RenewLease moves the end of a promise.
-func (e *Engine) RenewLease(id, module string, ttl time.Duration) bool {
+// RenewLease moves the end of a promise. The memory Saya holds for a
+// connected module has no end and keeps none: it lasts until Disconnect.
+func (e *Engine) RenewLease(id, module string, ttl time.Duration) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, l := range e.leases {
 		if l.ID == id && l.Module == module {
+			if l.Until.IsZero() {
+				return errors.New("Saya holds this memory for the module while it is connected, so it needs no renewing")
+			}
 			l.Until = time.Now().Add(ttl)
-			return true
+			return nil
 		}
 	}
-	return false
+	return errNoLease
 }
 
-// grow reloads idle models that had to make do with little memory.
+var errNoLease = errors.New("This promise does not exist any more.")
+
+// grow reloads an idle model that had to make do with little memory, once it
+// would get all it can use, and no module is promised memory on its cards.
 func (e *Engine) grow() {
 	select { // the program that had the memory may need a moment to let go of it
 	case <-time.After(2 * time.Second):
@@ -1130,21 +1568,64 @@ func (e *Engine) grow() {
 		return
 	}
 	var again string
-	e.mu.Lock()
 	var r *running
-	for _, x := range e.running {
-		if x.squeezed && x.busy == 0 && x.state == "ready" && len(e.leases) == 0 {
-			r = x
+	if e.refreshDevices(e.ctx) == nil {
+		e.mu.Lock()
+		for _, x := range e.running {
+			if x.squeezed && x.busy == 0 && x.state == "ready" && e.roomToGrowLocked(x) {
+				r = x
+			}
 		}
+		e.mu.Unlock()
 	}
+	e.mu.Lock()
+	e.grew = time.Now()
 	e.mu.Unlock()
-	if r != nil && e.evict(e.ctx, r, "so it can use the memory that became free") == nil {
-		again = r.id
+	if r != nil {
+		// The room is held while this waits, and a reply that slips in can
+		// keep the model busy for a long time, so the wait is bounded as in
+		// Unload; when it runs out the squeezed model stays as it is and the
+		// next pressure pass tries again.
+		ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+		evicted := e.evict(ctx, r, "so it can use the memory that became free") == nil
+		cancel()
+		if evicted {
+			again = r.id
+		}
 	}
 	e.giveRoom()
 	if again != "" {
 		e.Load(again)
 	}
+}
+
+// cardsHoldLocked says whether the cards together could hold a model that
+// needs this much, were they empty.
+func (e *Engine) cardsHoldLocked(need int) bool {
+	total := -cardSpare
+	for _, d := range e.devices {
+		total += d.Total
+	}
+	return total >= need
+}
+
+// roomToGrowLocked says whether a squeezed model would now get all the memory
+// it can use, with no module promised memory on the cards it is on.
+func (e *Engine) roomToGrowLocked(r *running) bool {
+	mine := 0
+	for name, mib := range r.cards {
+		card := e.placeLocked(name)
+		if mib > 0 && slices.ContainsFunc(e.leases, func(l *lease) bool { return l.Card == card }) {
+			return false
+		}
+		mine += mib
+	}
+	left := -cardSpare
+	for i, d := range e.devices {
+		left += d.Free - e.owedLocked(i)
+	}
+	need := int(r.model.Info.Weights()>>20)*11/10 + 1024
+	return len(e.devices) > 0 && left+mine >= need
 }
 
 func (e *Engine) who(module string) string {
@@ -1162,9 +1643,24 @@ func (e *Engine) whoLocked(module string) string {
 	return "You"
 }
 
+// autoTuneQuiet is how long nobody must have asked anything before tuning
+// starts by itself, after 0, 1, 2 and 3 or more tunings that gave way.
+var autoTuneQuiet = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour}
+
+// moduleQuiet is how long after a module's last request Saya does not tune by itself.
+const moduleQuiet = 5 * time.Minute
+
 // housekeeping runs every few seconds.
 func (e *Engine) housekeeping() {
 	now := time.Now()
+	st := stallsNow(pressureNow()) // reading the kernel's files must not hold the lock
+	cards := powerReading()        // nor reading the cards' sensors
+	watts := 0.0
+	for _, c := range cards {
+		watts += c.PowerW
+	}
+	e.drewNow(now, watts)
+	stalled := st.Memory
 	var over []string
 	e.mu.Lock()
 	for _, l := range e.leases {
@@ -1174,20 +1670,81 @@ func (e *Engine) housekeeping() {
 	}
 	var sleepy string
 	s := e.state.Settings
+	if p := policyFor(s.Mode); p.sleep != 0 {
+		s.SleepAfter = p.sleep // the mode decides; negative never unloads
+	}
 	for _, r := range e.running {
 		if s.SleepAfter > 0 && r.state == "ready" && r.busy == 0 && now.Sub(r.used) > time.Duration(s.SleepAfter)*time.Minute {
 			sleepy = r.id
 		}
 	}
+	grow := false
+	for _, r := range e.running {
+		grow = grow || (r.squeezed && r.busy == 0 && r.state == "ready" && now.Sub(e.grew) > 10*time.Minute)
+	}
+	// A critical computer gets a streak: the same number of readings in a row
+	// turns the refusal on and turns it off again, so the engine does not
+	// flicker at the edge of the limit. Recovery is gradual: the calm has to
+	// hold before requests are taken again.
+	if st.Critical {
+		e.critCalm, e.critStreak = 0, e.critStreak+1
+	} else {
+		e.critStreak, e.critCalm = 0, e.critCalm+1
+	}
+	if e.critStreak >= pressureLimits.CritTicks {
+		e.struggling = true
+		e.critCalm = 0
+	} else if e.struggling && e.critCalm >= pressureLimits.CritTicks {
+		e.struggling = false
+	}
+	struggle := e.struggling
 	tune := ""
-	if s.AutoTune && e.tuning == nil && len(e.leases) == 0 && now.Sub(e.last) > time.Minute && len(e.jobs) == 0 {
+	stop := e.tuning != nil && e.tuning.auto && stalled
+	quiet := autoTuneQuiet[min(e.tuneMisses, len(autoTuneQuiet)-1)]
+	if s.AutoTune && !stalled && !st.Excessive && e.tuning == nil && len(e.leases) == 0 && now.Sub(e.last) > quiet && now.Sub(e.asked) > moduleQuiet && len(e.jobs) == 0 {
 		for _, r := range e.running {
 			if r.server != nil || r.state != "ready" || r.busy > 0 || r.squeezed {
 				continue
 			}
 			if m := r.model; !m.Info.Embedding && m.Runner == "" && m.ID == r.id {
-				if _, done := e.state.Tuned[e.tuneKeyLocked(m)]; !done {
+				if e.tuneDueLocked(m, now) {
 					tune = r.id
+				}
+			}
+		}
+	}
+	// Tell the user once when waiting for a calm computer begins and ends.
+	if note := s.AutoTune && stalled != e.waiting; note {
+		e.waiting = stalled
+		if stalled {
+			e.noteLocked("note", "The computer is stalled waiting for memory, so tuning waits until it is calm again.")
+		} else {
+			e.noteLocked("note", "The computer is calm again, so tuning can start.")
+		}
+	}
+	// A stalling disk is worth one look per struggle, not every reading.
+	if st.Disk != e.toldDisk {
+		e.toldDisk = st.Disk
+		if st.Disk {
+			e.noteLocked("note", "The disk is stalling too, so Saya is looking at what reads and writes, and adds no disk work of its own.")
+		}
+	}
+	if struggle != e.toldStruggle {
+		e.toldStruggle = struggle
+		if struggle {
+			e.noteLocked("problem", "The computer is stalled so badly that Saya refuses new models and memory promises until it is calm again.")
+		} else {
+			e.noteLocked("note", "The computer is calm enough again, so Saya is taking requests.")
+		}
+	}
+	// While the computer stalls badly, concurrency comes down: one idle model
+	// goes per pass, the one used longest ago, so that replies never hurry.
+	var free string
+	if st.Excessive {
+		for _, r := range e.running {
+			if r.state == "ready" && r.busy == 0 && (e.tuning == nil || e.tuning.model != r.id) {
+				if free == "" || r.used.Before(e.running[free].used) {
+					free = r.id
 				}
 			}
 		}
@@ -1196,16 +1753,42 @@ func (e *Engine) housekeeping() {
 	for _, id := range over {
 		e.EndLease(id, "")
 	}
+	if grow && len(over) == 0 && !struggle { // ending a lease grows models already
+		e.mu.Lock()
+		e.grew = now
+		e.mu.Unlock()
+		go e.grow()
+	}
+	if stop {
+		e.CancelTuning() // a computer struggling for memory is not measured on
+	}
 	if tune != "" {
 		e.Tune(tune, true)
-	} else if sleepy != "" && e.takeRoom(e.ctx) == nil {
-		e.mu.Lock()
-		r := e.running[sleepy]
-		e.mu.Unlock()
-		if r != nil && r.busy == 0 {
-			e.evict(e.ctx, r, "because nobody used it for a while")
+	} else {
+		id, why := free, "because the computer is stalling and Saya keeps fewer models loaded"
+		if id == "" {
+			id, why = sleepy, "because nobody used it for a while"
 		}
-		e.giveRoom()
+		if id != "" && e.takeRoom(e.ctx) == nil {
+			e.mu.Lock()
+			r, idle := e.running[id], false
+			if r != nil {
+				idle = r.busy == 0 // hold and release change busy under this lock
+			}
+			e.mu.Unlock()
+			if idle {
+				// A reply that slips in can keep the model busy for a long
+				// time, and replies have no deadline of their own, so the
+				// wait is bounded as in Unload. This runs on the engine's
+				// own loop, which must not freeze: when the bound runs out
+				// evict puts the model back and the next pass tries again.
+				ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+				e.evict(ctx, r, why)
+				cancel()
+			}
+			e.giveRoom()
+		}
 	}
+	e.warmTick(now) // the computer is calm: load ahead what was used last, if it fits
 	e.checkLinks()
 }

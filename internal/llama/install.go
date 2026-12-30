@@ -22,6 +22,7 @@ import (
 
 	"dollhouse/engine/internal/adapter"
 	"dollhouse/engine/internal/choose"
+	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/machine"
 )
 
@@ -147,6 +148,28 @@ func (r Runtime) Installed(build string) bool {
 	return err == nil && st.Mode().IsRegular()
 }
 
+// aside is where a build that does not run here waits.
+func (r Runtime) aside(build string) string { return r.Folder(build) + ".unusable" }
+
+// SetAside moves a build that does not run here out of the way, so that it no
+// longer counts as installed. Restore brings it back without a new download.
+func (r Runtime) SetAside(build string) error {
+	os.RemoveAll(r.aside(build))
+	return os.Rename(r.Folder(build), r.aside(build))
+}
+
+// Restore puts a build back that was set aside, to be tried again.
+func (r Runtime) Restore(build string) bool {
+	if r.Installed(build) {
+		return false
+	}
+	if _, err := os.Stat(r.aside(build)); err != nil {
+		return false
+	}
+	os.RemoveAll(r.Folder(build))
+	return os.Rename(r.aside(build), r.Folder(build)) == nil
+}
+
 // Install puts a build in place. from is a folder that already holds the files,
 // or empty to download them. progress gets the bytes done so far.
 func (r Runtime) Install(ctx context.Context, b Build, from string, progress func(done uint64)) error {
@@ -155,11 +178,11 @@ func (r Runtime) Install(ctx context.Context, b Build, from string, progress fun
 	}
 	dest := r.Folder(b.ID)
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return err
+		return fault.Sort(err)
 	}
 	work, err := os.MkdirTemp(filepath.Dir(dest), ".incoming-")
 	if err != nil {
-		return err
+		return fault.Sort(err)
 	}
 	defer os.RemoveAll(work)
 	tree := filepath.Join(work, "tree")
@@ -183,7 +206,7 @@ func (r Runtime) Install(ctx context.Context, b Build, from string, progress fun
 			err = libraries(file, tree)
 		}
 		if err != nil {
-			return fmt.Errorf("%s could not be unpacked: %w", p.file(), err)
+			return fmt.Errorf("%s could not be unpacked: %w", p.file(), fault.Sort(err))
 		}
 		os.Remove(file)
 		before += p.Size
@@ -192,7 +215,7 @@ func (r Runtime) Install(ctx context.Context, b Build, from string, progress fun
 	if _, err := os.Stat(filepath.Join(tree, "llama-server")); err != nil {
 		return errors.New("the download has no llama-server in it")
 	}
-	return os.Rename(tree, dest)
+	return fault.Sort(os.Rename(tree, dest))
 }
 
 // libraries takes the shared libraries out of a Python package.
@@ -224,22 +247,36 @@ func libraries(file, dest string) error {
 	return nil
 }
 
+// These are variables so that tests need not wait.
+var (
+	// stallAfter is how long a download may bring nothing before it is tried again.
+	stallAfter = time.Minute
+	// retryWait is the pause before another try, after tries that brought nothing.
+	retryWait = func(idle int) time.Duration { return time.Duration(idle*idle) * time.Second }
+)
+
+// mostIdle is how many tries in a row may bring nothing before a download gives up.
+const mostIdle = 6
+
 // Fetch downloads a file, carries on where an earlier try stopped, and keeps it
-// only if its fingerprint is right.
+// only if its fingerprint is right. A try that brought more of the file does
+// not count against the limit, so a long download over a line that keeps
+// dropping still finishes.
 func Fetch(ctx context.Context, url, dest string, size uint64, sha string, progress func(done uint64)) error {
 	part := dest + ".part"
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return err
+		return fault.Sort(err)
 	}
 	var last error
-	for try := 0; try < 6; try++ {
-		if try > 0 {
+	for idle := 0; idle < mostIdle; {
+		if last != nil {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(time.Duration(try*try) * time.Second):
+			case <-time.After(retryWait(idle + 1)):
 			}
 		}
+		before := partSize(part)
 		var again bool
 		if again, last = fetchOnce(ctx, url, part, size, progress); last == nil {
 			break
@@ -250,25 +287,38 @@ func Fetch(ctx context.Context, url, dest string, size uint64, sha string, progr
 		if !again {
 			return last
 		}
+		if partSize(part) > before {
+			idle = 0
+		} else {
+			idle++
+		}
 	}
 	if last != nil {
 		return last
 	}
 	f, err := os.Open(part)
 	if err != nil {
-		return err
+		return fault.Sort(err)
 	}
 	sum := sha256.New()
 	_, err = io.Copy(sum, readerWith(ctx, f))
 	f.Close()
 	if err != nil {
-		return err
+		return fault.Sort(err)
 	}
 	if got := hex.EncodeToString(sum.Sum(nil)); got != sha {
 		os.Remove(part)
-		return errors.New("the downloaded file is not the expected one, so it was thrown away")
+		return fault.Newf(fault.Fingerprint, "the downloaded file %s is not the expected one, so it was thrown away", filepath.Base(dest))
 	}
-	return os.Rename(part, dest)
+	return fault.Sort(os.Rename(part, dest))
+}
+
+func partSize(path string) int64 {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return st.Size()
 }
 
 type ctxReader struct {
@@ -288,12 +338,12 @@ func readerWith(ctx context.Context, r io.Reader) io.Reader { return ctxReader{c
 func fetchOnce(ctx context.Context, url, part string, size uint64, progress func(uint64)) (again bool, err error) {
 	f, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {
-		return false, err
+		return false, fault.Sort(err)
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return false, err
+		return false, fault.Sort(err)
 	}
 	have := uint64(st.Size())
 	if have == size {
@@ -308,7 +358,7 @@ func fetchOnce(ctx context.Context, url, part string, size uint64, progress func
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	stalled := time.AfterFunc(time.Minute, func() { cancel(errors.New("no data came for 60 seconds")) })
+	stalled := time.AfterFunc(stallAfter, func() { cancel(fmt.Errorf("no data came for %.0f seconds", stallAfter.Seconds())) })
 	defer stalled.Stop()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -319,7 +369,7 @@ func fetchOnce(ctx context.Context, url, part string, size uint64, progress func
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return true, fmt.Errorf("the download failed: %w", errors.Join(err, context.Cause(ctx)))
+		return true, fault.Newf(fault.Network, "the download failed: %w", errors.Join(err, context.Cause(ctx)))
 	}
 	defer resp.Body.Close()
 	switch {
@@ -330,27 +380,27 @@ func fetchOnce(ctx context.Context, url, part string, size uint64, progress func
 		have = 0
 	case resp.StatusCode == http.StatusOK, resp.StatusCode == http.StatusPartialContent:
 	default:
-		return resp.StatusCode >= 500 || resp.StatusCode == 429, fmt.Errorf("the download failed: %s answered %s", req.URL.Host, resp.Status)
+		return resp.StatusCode >= 500 || resp.StatusCode == 429, fault.Newf(fault.Network, "the download failed: %s answered %s", req.URL.Host, resp.Status)
 	}
 	buf := make([]byte, 1<<20)
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
-			stalled.Reset(time.Minute)
+			stalled.Reset(stallAfter)
 			if _, werr := f.Write(buf[:n]); werr != nil {
-				return false, werr // for example a full drive
+				return false, fault.Sort(werr) // for example a full drive
 			}
 			have += uint64(n)
 			progress(have)
 		}
 		if err == io.EOF {
 			if have != size {
-				return true, errors.New("the download ended too early")
+				return true, fault.Newf(fault.Network, "the download ended too early")
 			}
 			return false, nil
 		}
 		if err != nil {
-			return true, fmt.Errorf("the download stopped: %w", errors.Join(err, context.Cause(ctx)))
+			return true, fault.Newf(fault.Network, "the download stopped: %w", errors.Join(err, context.Cause(ctx)))
 		}
 	}
 }
@@ -388,17 +438,23 @@ func (r Runtime) Devices(ctx context.Context, build string) ([]Device, error) {
 	if err != nil {
 		tail := adapter.Tail{Max: 2000}
 		tail.Write(out)
-		return nil, fmt.Errorf("llama.cpp (%s) does not run here: %s", build, strings.TrimSpace(tail.LastLine()+" "+err.Error()))
+		return nil, fault.Newf(fault.Engine, "llama.cpp (%s) does not run here: %s", build, strings.TrimSpace(tail.LastLine()+" "+err.Error()))
 	}
-	return parseDevices(string(out)), nil
+	list := parseDevices(string(out))
+	if strings.HasPrefix(build, "vulkan") && len(list) == 0 {
+		// Without the Vulkan loader or driver, llama.cpp quietly falls back to the processor.
+		const say = "The Vulkan driver is missing (install vulkan-radeon and vulkan-icd-loader)."
+		return nil, fault.Say(fault.Tools, say, fmt.Errorf("llama.cpp (%s) finds no graphics card: %s", build, strings.TrimSuffix(say, ".")))
+	}
+	return list, nil
 }
 
-// environment leaves out the user's own llama.cpp settings, which would
-// silently change what Saya measured.
+// environment leaves out the user's own llama.cpp and Vulkan settings, such as
+// GGML_VK_VISIBLE_DEVICES, which would silently change what Saya measured.
 func environment() []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "LLAMA_") {
+		if !strings.HasPrefix(kv, "LLAMA_") && !strings.HasPrefix(kv, "GGML_VK_") {
 			env = append(env, kv)
 		}
 	}

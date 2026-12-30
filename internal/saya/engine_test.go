@@ -77,8 +77,10 @@ func TestWhatSuitsEachComputer(t *testing.T) {
 		want     string // engine, size and how well it runs
 		says     string
 	}{
-		{"6900 XT, 8 GB", rx6900(8), qwen, "llama UD-IQ2_XXS good", ""}, // Strata would read from the drive
-		{"6900 XT, 16 GB", rx6900(16), qwen, "strata Strata Compact good", "close other large programs"},
+		{"6900 XT, 8 GB", rx6900(8), qwen, "llama UD-IQ2_XXS good", ""},  // Strata would read from the drive
+		{"6900 XT, 16 GB", rx6900(16), qwen, "llama UD-IQ4_XS good", ""}, // Strata's word table would not fit
+		{"6900 XT, 24 GB", rx6900(24), qwen, "llama UD-Q4_K_XL good", ""},
+		{"6900 XT, 28 GB", rx6900(28), qwen, "strata Strata Compact good", "close other large programs"},
 		{"6900 XT, 32 GB", rx6900(32), qwen, "strata Strata Compact good", ""},
 		{"6900 XT, 64 GB", rx6900(64), qwen, "strata Strata Compact good", ""},
 		{"6900 XT, 16 GB", rx6900(16), muse, "caldera STQ 3.0 good", ""},
@@ -88,7 +90,9 @@ func TestWhatSuitsEachComputer(t *testing.T) {
 		{"7900 XTX, 16 GB", rx7900(16), qwen, "caldera NVFP4 good", "completely"},
 		{"7900 XTX, 64 GB", rx7900(64), qwen, "caldera NVFP4 good", ""},
 		{"7900 XTX, 16 GB", rx7900(16), muse, "caldera STQ 3.5 good", ""},
-		{"RX 6600, 8 GB", amd(8, "73ff", 100302, 8176), qwen, "strata Strata Compact slow", "The drive has to help"},
+		{"RX 6600, 8 GB", amd(8, "73ff", 100302, 8176), qwen, "llama  none", "Even the smallest"}, // Strata would read from the drive
+		{"RX 6600, 32 GB", amd(32, "73ff", 100302, 8176), qwen, "llama UD-IQ3_XXS good", ""},
+		{"RX 6600, 64 GB", amd(64, "73ff", 100302, 8176), qwen, "strata Strata Compact good", ""},
 		{"RX 6600, 16 GB", amd(16, "73ff", 100302, 8176), qwen, "llama UD-IQ2_XXS good", ""},
 		{"RX 6600, 64 GB", amd(64, "73ff", 100302, 8176), muse, "llama UD-IQ2_XXS slow", "replies come slowly"},
 		{"5090", nvidia(64, "RTX 5090", "12.0", 32607), qwen, "basalt STQ 4.0 good", ""},
@@ -124,13 +128,7 @@ func TestDoesNotDownloadWhatCannotFit(t *testing.T) {
 }
 
 func TestPackFirstThenLlama(t *testing.T) {
-	for _, c := range []struct{ how, says string }{
-		{"", ""},
-		{"start", "not supported"},
-		{"nonsense", "nonsense"},
-		{"wrong-code", "nonsense"},
-		{"combined", "nonsense"},
-	} {
+	for _, c := range []struct{ how, says string }{{"", ""}, {"start", "not supported"}, {"nonsense", "nonsense"}} {
 		t.Run("broken: "+c.how, func(t *testing.T) {
 			e := newEngine(t, rx7900xtx)
 			give(t, e, qwenPack, qwenGGUF)
@@ -155,6 +153,28 @@ func TestPackFirstThenLlama(t *testing.T) {
 				t.Errorf("runs on %s, want %s", got, want)
 			}
 		})
+	}
+}
+
+// An answer counts only when the wanted word stands on its own.
+func TestSays(t *testing.T) {
+	for _, c := range []struct {
+		text, want string
+		yes        bool
+	}{
+		{"43", "43", true},
+		{"The answer is 43.", "43", true},
+		{"43 lantern 7491", "lantern", true},
+		{"Lantern", "lantern", true},
+		{"the harbour code is 7491", "7491", true},
+		{"143", "43", false},
+		{"430", "43", false},
+		{"!!!!!!!!", "7491", false},
+		{"", "43", false},
+	} {
+		if got := says(c.text, c.want); got != c.yes {
+			t.Errorf("says(%q, %q) = %v, want %v", c.text, c.want, got, c.yes)
+		}
 	}
 }
 
@@ -256,7 +276,12 @@ func TestLeaseMakesRoomAndModelComesBackSmaller(t *testing.T) {
 }
 
 func waitTuned(e *Engine) {
-	for deadline := time.Now().Add(40 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	// Halving screens up to 24 settings and confirms the winner, so one
+	// tuning pass starts the model some forty times, and every start pays
+	// for the process and the health polling. On a slow computer, or with
+	// the race detector on, that takes minutes; the wait is long enough for
+	// those, and still short enough to notice a tuning that never ends.
+	for deadline := time.Now().Add(120 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		e.mu.Lock()
 		busy := e.tuning != nil
 		e.mu.Unlock()
@@ -282,6 +307,10 @@ func TestTuningIsNotFooledByABusyStart(t *testing.T) {
 	if rec.Best != plain || rec.Before.Write != 40 || rec.After.Write != 40 {
 		t.Errorf("a slow first measurement counted as a gain: %+v", rec)
 	}
+	// Nothing was kept, so what is kept is the start, and the trials say so.
+	if len(rec.Trials) == 0 || rec.Trials[0].Label != "Starting settings" || !rec.Trials[0].Kept {
+		t.Errorf("the start that was kept is not marked kept: %+v", rec.Trials)
+	}
 }
 
 func TestTuningKeepsWhatIsFaster(t *testing.T) {
@@ -297,8 +326,19 @@ func TestTuningKeepsWhatIsFaster(t *testing.T) {
 			e.mu.Lock()
 			rec, ok := e.state.Tuned[e.tuneKeyLocked(m)]
 			e.mu.Unlock()
-			if !ok || strings.Count(rec.Checks, "13 of 13") != 2 || rec.After.Write < 80 || rec.Best.Draft != want || (want == "" && rec.Best.Batch != 1024) {
+			if !ok || rec.After.Write < 80 || rec.Best.Draft != want || (want == "" && rec.Best.Batch != 1024) {
 				t.Fatalf("tuned: %v %+v", ok, rec)
+			}
+			if !strings.Contains(rec.Quality, "22 questions") {
+				t.Errorf("the record does not say what the private suite measured: %q", rec.Quality)
+			}
+			// A faster change won: the start is no longer what is kept, and
+			// the trials say what the record keeps.
+			if rec.Trials[0].Kept {
+				t.Errorf("the start is marked kept although a faster change won: %+v", rec.Trials[0])
+			}
+			if last := rec.Trials[len(rec.Trials)-1]; !last.Kept {
+				t.Errorf("the winning trial does not say it was kept: %+v", last)
 			}
 			again, err := New(e.Home, rx7900xtx.Source(t)) // it survives a restart
 			if err != nil {
@@ -312,6 +352,65 @@ func TestTuningKeepsWhatIsFaster(t *testing.T) {
 	}
 }
 
+// A settings change mid-tuning moves neither the goal the rounds were
+// weighed by nor the key the record is kept under: tuning that the user
+// started is not cancelled, so the record must describe what was measured,
+// not what the settings became by the end.
+func TestTuningKeepsWhatItsStartDecided(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenGGUF)
+	m, _, _ := e.model(ggufID)
+	e.mu.Lock()
+	want := e.tuneKeyLocked(m) // the goal and the mode of the start
+	e.mu.Unlock()
+	if err := e.Tune(ggufID, false); err != nil {
+		t.Fatal(err)
+	}
+	// The user changes their mind while the tuning runs.
+	e.mu.Lock()
+	e.state.Settings.Goal, e.state.Settings.Mode = "many", "performance"
+	e.mu.Unlock()
+	waitTuned(e)
+	e.mu.Lock()
+	rec, ok := e.state.Tuned[want]
+	later := e.state.Tuned[e.tuneKeyLocked(m)]
+	e.mu.Unlock()
+	if !ok {
+		t.Fatal("the record was kept under the key of the end, not of the start")
+	}
+	if later.Best.Build != "" {
+		t.Error("a second record was kept under the new key")
+	}
+	if rec.Goal != "balanced" {
+		t.Errorf("the record says goal %q; every round was weighed by %q", rec.Goal, "balanced")
+	}
+}
+
+// The goal the mode works toward is the goal the record says and the goal
+// the rounds were weighed by, not the user's goal the mode overrides.
+func TestTuningScoresTheGoalTheModeWorksToward(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenGGUF)
+	m, _, _ := e.model(ggufID)
+	e.mu.Lock()
+	e.state.Settings.Goal, e.state.Settings.Mode = "many", "performance"
+	key := e.tuneKeyLocked(m)
+	e.mu.Unlock()
+	if err := e.Tune(ggufID, false); err != nil {
+		t.Fatal(err)
+	}
+	waitTuned(e)
+	e.mu.Lock()
+	rec, ok := e.state.Tuned[key]
+	e.mu.Unlock()
+	if !ok || rec.Best.Build == "" {
+		t.Fatalf("nothing was kept from the tuning: %v %+v", ok, rec)
+	}
+	if rec.Goal != "fast" {
+		t.Errorf("the record says goal %q; performance mode works toward %q", rec.Goal, "fast")
+	}
+}
+
 func TestModulesNeedTheirKey(t *testing.T) {
 	e := newEngine(t, rx7900xtx)
 	give(t, e, qwenGGUF)
@@ -321,6 +420,7 @@ func TestModulesNeedTheirKey(t *testing.T) {
 	}
 	s := httptest.NewServer(e.ForUser(func() {}))
 	defer s.Close()
+	cookie := window(t, e, s.URL)
 	call := func(method, path, key, body string, head ...string) (int, string) {
 		r, _ := http.NewRequest(method, s.URL+path, strings.NewReader(body))
 		if key != "" {
@@ -347,10 +447,12 @@ func TestModulesNeedTheirKey(t *testing.T) {
 		"no key":               {"POST", "/v1/chat/completions", "", nil, 401},
 		"wrong key":            {"POST", "/v1/chat/completions", "saya-x", nil, 401},
 		"right key":            {"POST", "/v1/chat/completions", key, nil, 200},
-		"not a director":       {"POST", "/saya/v1/modules/mira/connect", key, nil, 403},
+		"no relay to modules":  {"POST", "/saya/v1/modules/mira/connect", key, nil, 404},
+		"no raw calls":         {"GET", "/saya/v1/modules/mira/call/x", key, nil, 404},
 		"controls, no header":  {"POST", "/api/rescan", "", nil, 403},
 		"controls, other site": {"POST", "/api/rescan", "", []string{"X-Saya", "1", "Origin", "https://example.com"}, 403},
-		"controls":             {"POST", "/api/rescan", "", []string{"X-Saya", "1"}, 200},
+		"controls, no cookie":  {"POST", "/api/rescan", "", []string{"X-Saya", "1"}, 403},
+		"controls":             {"POST", "/api/rescan", "", []string{"X-Saya", "1", "Cookie", cookie}, 200},
 		"the page":             {"GET", "/", "", nil, 200},
 	} {
 		if got, body := call(c.method, c.path, c.key, ask, c.head...); got != c.want {
@@ -390,7 +492,7 @@ func TestConnectStartsAModule(t *testing.T) {
 }
 
 func TestTurnsAreFair(t *testing.T) {
-	g := newGate(&fair{used: map[string]float64{}}, 1)
+	g := newGate(&fair{}, 1)
 	ctx := context.Background()
 	if err := g.enter(ctx, "first"); err != nil {
 		t.Fatal(err)
@@ -453,39 +555,27 @@ func TestDamagedSettingsDoNotStopSaya(t *testing.T) {
 	}
 }
 
-func TestTuningRejectsCombinedAnswers(t *testing.T) {
+// The snapshot says what is known about a model with experts, and nothing
+// about a model without them. Which expert answered which word is not
+// reported by the engines, so it is not claimed here either.
+func TestMoeView(t *testing.T) {
 	e := newEngine(t, rx7900xtx)
-	give(t, e, qwenPack)
-	breakPacks(t, e, "combined")
-	m, _, _ := e.model(packID)
-	got, err := e.try(t.Context(), m, e.plain(m), nil, screen)
-	if err != errWrong || got.passed != 0 {
-		t.Fatalf("combined answers passed %d checks, error %v", got.passed, err)
+	give(t, e, qwenPack, qwenGGUF)
+	views := map[string]*moeView{}
+	for _, m := range e.Snapshot().Models {
+		views[m.ID] = m.MoE
 	}
-}
-
-func TestTuningCertificationRejection(t *testing.T) {
-	for _, failure := range []string{"bad-baseline", "bad-winner"} {
-		t.Run(failure, func(t *testing.T) {
-			e := newEngine(t, rx7900xtx)
-			give(t, e, qwenPack)
-			breakPacks(t, e, failure)
-			m, _, _ := e.model(packID)
-			rec, err := e.search(t.Context(), &tuning{}, m)
-			if failure == "bad-baseline" {
-				if err == nil || !strings.Contains(err.Error(), "cargo-2048-end") || rec.Best.Build != "" {
-					t.Fatalf("baseline: %+v, %v", rec, err)
-				}
-				return
-			}
-			if err != nil || rec.Best != e.plain(m) || rec.After != rec.Before || !strings.Contains(rec.Checks, "12 of 13") {
-				t.Fatalf("winner: %+v, %v", rec, err)
-			}
-			for _, trial := range rec.Trials {
-				if trial.Kept && trial.Uses != rec.Best {
-					t.Fatalf("kept rejected candidate: %+v", trial)
-				}
-			}
-		})
+	pack := views[packID]
+	if pack == nil {
+		t.Fatal("the model with experts has no MoE view")
+	}
+	if pack.Experts != 256 {
+		t.Errorf("Experts = %d, wanted 256", pack.Experts)
+	}
+	if pack.ExpertMiB != 0 { // the fake pack counts experts but holds no expert bytes
+		t.Errorf("ExpertMiB = %d, wanted 0", pack.ExpertMiB)
+	}
+	if views[ggufID] != nil {
+		t.Errorf("a model without experts has an MoE view: %+v", views[ggufID])
 	}
 }

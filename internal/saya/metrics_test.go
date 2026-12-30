@@ -1,84 +1,99 @@
 package saya
 
+// Tests for the request metrics: what a request counts when it comes in and
+// goes, what the endpoint says, and that the counting belongs to one engine
+// alone. See metrics.go.
+
 import (
 	"encoding/json"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"dollhouse/engine/internal/monitor"
 )
 
-func TestMetricsSensors(t *testing.T) {
-	root := t.TempDir()
-	for path, value := range map[string]string{
-		"card1/device/mem_info_vram_used":          "0\n",
-		"card1/device/mem_info_vram_total":         "1024",
-		"card1/device/gpu_busy_percent":            "100",
-		"card1/device/hwmon/hwmon3/temp1_input":    "45000",
-		"card1/device/hwmon/hwmon3/power1_average": "12000000",
-		"card2/device/gpu_busy_percent":            "101",
-		"card2/device/mem_info_vram_used":          "-1",
-		"card2/device/hwmon/hwmon0/temp1_input":    "bad",
-		"card2/device/hwmon/hwmon0/power1_input":   "10",
-		"card2-HDMI/device/gpu_busy_percent":       "1",
-		"card3/device/gpu_busy_percent":            "bad",
-	} {
-		file := filepath.Join(root, path)
-		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(value), 0644); err != nil {
-			t.Fatal(err)
-		}
+// The mean is kept as the measures come, a phase a request never reached is
+// not counted, and one engine's counting is no other's.
+func TestMetricsIsolation(t *testing.T) {
+	var a, b Engine
+	for i := 1; i <= 1000; i++ {
+		a.recordRequest(time.Duration(i)*time.Millisecond, 0, -1, true)
 	}
-	b, _ := json.Marshal(sampleGPUs(root))
-	if string(b) != `[{"card":"card1","vram_used_bytes":0,"vram_total_bytes":1024,"busy_percent":100,"temperature_millicelsius":45000,"power_microwatts":12000000},{"card":"card2","power_microwatts":10}]` {
-		t.Fatal(string(b))
+	if a.metrics.Latency != (timing{Count: 1000, Mean: 500.5, Max: 1000}) {
+		t.Errorf("latency = %+v", a.metrics.Latency)
+	}
+	if a.metrics.First.Count != 0 || b.metrics.Completed != 0 {
+		t.Errorf("a phase never reached was counted, or another engine's counting moved: %+v %+v", a.metrics, b.metrics)
 	}
 }
 
+// A streamed request counts its whole time, its wait and its first byte; a
+// request that never reached the engine counts as a failure and in nothing
+// else.
 func TestMetricsPass(t *testing.T) {
 	e := newEngine(t, rx7900xtx)
 	give(t, e, qwenGGUF)
-	m, _ := e.module("aria")
-	for body, status := range map[string]int{`{"stream":true,"messages":[{"role":"user","content":"private-prompt"}]}`: 200, `bad`: 400} {
+	m := Module{ID: "aria", Priority: 1}
+	for body, status := range map[string]int{
+		`{"stream":true,"messages":[{"role":"user","content":"private-prompt"}]}`: 200,
+		`bad`: 400,
+	} {
 		w := httptest.NewRecorder()
 		e.pass(w, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body)), m)
 		if w.Code != status {
 			t.Fatal(w.Code, w.Body)
 		}
 	}
-	h := e.ForUser(func() {})
-	for origin, status := range map[string]int{"http://other": 403, "": 200} {
-		w := httptest.NewRecorder()
-		r := httptest.NewRequest("GET", "http://localhost/api/metrics", nil)
-		r.Header.Set("Origin", origin)
-		h.ServeHTTP(w, r)
-		if w.Code != status {
-			t.Fatal(w.Code)
-		}
-		if status == 403 {
-			continue
-		}
-		var result struct{ Requests requestMetrics }
-		if strings.Contains(w.Body.String(), "private-prompt") || json.Unmarshal(w.Body.Bytes(), &result) != nil {
-			t.Fatal("invalid or private response")
-		}
-		a := result.Requests
-		if a.Completed != 2 || a.Failures != 1 || a.Latency.Count != 2 || a.Wait.Count != 1 || a.First.Count != 1 || a.First.Mean <= 0 || a.First.Max > a.Latency.Max {
-			t.Fatalf("%+v", a)
-		}
+	a := e.metrics
+	if a.Completed != 2 || a.Failures != 1 {
+		t.Fatalf("%+v", a)
+	}
+	if a.Latency.Count != 2 || a.Wait.Count != 1 || a.First.Count != 1 || a.First.Mean <= 0 || a.First.Max > a.Latency.Max {
+		t.Fatalf("%+v", a)
 	}
 }
 
-func TestMetricsIsolation(t *testing.T) {
-	var a, b Engine
-	for i := 1; i <= 1000; i++ {
-		a.recordRequest(time.Duration(i)*time.Millisecond, 0, -1, true)
+// The endpoint answers the window with the counts and the cards' own
+// numbers, and shows nothing of what was asked. It is no website's and no
+// other computer's to read.
+func TestMetricsEndpoint(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenGGUF)
+	pinPower(t, monitor.Card{Name: "card1", GPUBusyPct: 5, VRAMUsedBytes: 1 << 30, VRAMTotalBytes: 24 << 30, PowerW: 100})
+	w := httptest.NewRecorder()
+	e.pass(w, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"stream":true,"messages":[{"role":"user","content":"private-prompt"}]}`)), Module{ID: "aria", Priority: 1})
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
 	}
-	if a.metrics.Latency != (timing{1000, 500.5, 1000}) || a.metrics.First.Count != 0 || b.metrics.Completed != 0 {
-		t.Fatal(a.metrics, b.metrics)
+	s := httptest.NewServer(e.ForUser(func() {}))
+	defer s.Close()
+	cookie := window(t, e, s.URL)
+	code, body := ask(t, "GET", s.URL+"/api/metrics", "", "Cookie", cookie)
+	if code != 200 {
+		t.Fatalf("%d %s", code, body)
+	}
+	var res struct {
+		Requests requestMetrics
+		Cards    []monitor.Card
+	}
+	if err := json.Unmarshal([]byte(body), &res); err != nil {
+		t.Fatal(err, body)
+	}
+	if strings.Contains(body, "private-prompt") {
+		t.Error("the endpoint showed what was asked")
+	}
+	if res.Requests.Completed != 1 || res.Requests.Latency.Count != 1 || res.Requests.First.Count != 1 {
+		t.Errorf("%+v", res.Requests)
+	}
+	if len(res.Cards) != 1 || res.Cards[0].Name != "card1" || res.Cards[0].VRAMTotalBytes != 24<<30 {
+		t.Errorf("the cards did not come through: %+v", res.Cards)
+	}
+	if got, _ := ask(t, "GET", s.URL+"/api/metrics", ""); got != 403 {
+		t.Errorf("without the window's cookie: %d", got)
+	}
+	if got, _ := ask(t, "GET", s.URL+"/api/metrics", "", "Cookie", cookie, "Origin", "https://example.com"); got != 403 {
+		t.Errorf("from another web site: %d", got)
 	}
 }

@@ -695,7 +695,7 @@ func (a *App) status(ctx context.Context, args []string) error {
 				problem("The address for apps is closed. Run: engine start")
 			}
 		}
-		if machine.Scan(a.Source, st.Models).Fingerprint() != st.Current.Fingerprint {
+		if m := machine.Scan(a.Source, st.Models); m.Fingerprint() != st.Current.Fingerprint && !slices.Contains(m.OldFingerprints(), st.Current.Fingerprint) {
 			problem("The card, driver or memory changed since this was set up. Run \"engine setup\" to choose again")
 		}
 	}
