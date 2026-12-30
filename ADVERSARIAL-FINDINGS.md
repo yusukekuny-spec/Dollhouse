@@ -1,6 +1,6 @@
-# Findings from the five adversarial checks (not applied yet)
+# Findings from the round 2 adversarial checks
 
-Run on the fixed code (the 10 fixes in FIXES.md). Most of these were then fixed, untested, in the round 2 commits; FIXES.md says which and lists what was left. The test files each lane wrote were in scratch copies (/tmp/adv1..5) and are summarized here.
+Run on the fixed code (the 10 fixes in FIXES.md). Most of these were then fixed, untested, in the round 2 commits; FIXES.md says which and lists what was left. The tests each check wrote now live in the packages (`round2_*_test.go`; the three for problems still open are in `internal/saya/adversarial_open_test.go` behind the `adversarial` build tag). Round 3 findings are in FIXES.md.
 
 ## Concurrency
 1. HIGH: the private suite calls `pause` (breathe) while its own engine process runs, so the room is let go and a request can load a second model beside it (saya/eval.go suiteAsker.Ask, tune.go suiteRun call, breathe). Fix: don't pass pause into suiteRun; pause only between trials.
