@@ -90,6 +90,7 @@ type Record struct {
 
 // State is everything that survives a restart.
 type State struct {
+	Registry map[string]manifest `json:"registry,omitempty"`
 	Pins map[string]string `json:"pins,omitempty"`
 	Schema   int               `json:"schema"`
 	Settings Settings          `json:"settings"`

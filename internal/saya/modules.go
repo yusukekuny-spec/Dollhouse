@@ -173,6 +173,12 @@ func (e *Engine) RemoveModule(id string) error {
 	return e.change(func(s *State) error {
 		s.Modules = slices.DeleteFunc(s.Modules, func(m Module) bool { return m.ID == id })
 		delete(e.links, id)
+		delete(s.Registry, id)
+		for k, v := range s.Registry {
+			v.From = slices.DeleteFunc(slices.Clone(v.From), func(x string) bool { return x == id })
+			s.Registry[k] = v
+		}
+		e.pruneMailLocked(time.Now())
 		for _, r := range e.running {
 			if r.gate != nil {
 				r.gate.forget(id)

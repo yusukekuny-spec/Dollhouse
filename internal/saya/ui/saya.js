@@ -531,7 +531,7 @@ function newFrame() {
   return `<header class="top"><div><h1>Add a module</h1><p>A module is any program that uses Saya. It gets its own tab, its own key and a share of the memory.</p></div></header>${moduleForm({ priority: 2 })}`;
 }
 function moduleFrame(m) {
-  return `<header class="top" id="m-head"></header><div id="m-now"></div>
+  return `<header class="top" id="m-head"></header><div id="m-now"></div><div class="acts">${btn("registry","Capabilities and permissions",m.id)}</div>
     ${fold("setup-" + m.id, "Set up " + m.name, `<section><p>Fill this in once. After that, Connect is all you need.</p>${moduleForm(m)}</section>
     <section><h2>If you start ${esc(m.name)} yourself</h2><p>Give the program this address and a key. Any program that can use OpenAI's API works.</p><div class="sheet pad" id="m-key"></div></section>
     <section>${btn("dropmodule", "Remove this module", m.id, "bad")}</section>`)}`;
@@ -591,6 +591,18 @@ function panel(title, html) {
   d.scrollTop = 0;
 }
 const acts = {
+  async registry(id) {
+    const v = (await send("registry",undefined,"GET"))[id] || {};
+    panel("Capabilities and permissions", `<h3>${esc(module(id).name)}</h3><p>List what this module accepts, separated by commas. Only checked senders can discover these capabilities and send text. Messages expire after 15 minutes or on restart. The receiving module must poll its inbox.</p>
+    <div class="field"><label for="offers">Capabilities</label><input id="offers" placeholder="godot.scene, godot.playtest" value="${esc((v.offers || []).join(", "))}"></div>
+    <h3>Allow messages from</h3>${S.modules.filter(x=>x.id!==id).map(x=>`<p><label><input type="checkbox" name="allowSender" value="${esc(x.id)}" ${v.from?.includes(x.id) ? "checked":""}> ${esc(x.name)}</label></p>`).join("")}
+    ${btn("saveRegistry","Save permissions",id,"go")}`);
+  },
+  async saveRegistry(id) {
+    const offers = [...new Set($("offers").value.split(",").map(t=>t.trim()).filter(Boolean))];
+    const from = [...document.querySelectorAll("#workspace input[name=allowSender]:checked")].map(x=>x.value);
+    await send("registry",{id,offers,from}); $("workspace").close(); toast("Permissions saved.");
+  },
   async engineChoice(id) {
     const m = S.models.find(x => x.id === id);
     const builds = m.kind === "strata" ? [{id:"strata", name:"Strata"}] : S.builds.filter(b => b.installed && b.id && (m.kind === "pack" ? b.main : !b.main));

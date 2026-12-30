@@ -69,6 +69,7 @@ type Event struct {
 // take scanning or saveMu before mu. Release mu before waiting for a model,
 // persisting state or waiting for tunes. Window sessions use door.mu.
 type Engine struct {
+	mail []envelope
 	recall []recallCheck
 	Home    Home
 	Runtime llama.Runtime  // llama.cpp, the last resort
