@@ -96,3 +96,11 @@ func TestScrub(t *testing.T) {
 		}
 	}
 }
+
+func TestScrubSessionQuery(t *testing.T) {
+	for _, path := range []string{"/api/live?t=private&v=1", "/open?a=1&c=private"} {
+		if strings.Contains(scrub(path), "private") {
+			t.Fatal("sensitive query remained in log")
+		}
+	}
+}

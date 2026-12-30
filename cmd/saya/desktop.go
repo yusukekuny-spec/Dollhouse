@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -128,16 +129,22 @@ func install() (bin string, how installed, err error) {
 	}
 	bin = filepath.Join(h, ".local", "bin", "saya")
 	if self != bin {
-		b, err := os.ReadFile(self)
-		if err != nil {
-			return "", inPlace, err
-		}
 		old, rerr := os.ReadFile(bin)
+		if rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			return "", inPlace, rerr
+		}
+		if rerr == nil {
+			same, err := matchesInstalled(self, old)
+			if err != nil {
+				return "", inPlace, err
+			}
+			if same {
+				return bin, kept, nil
+			}
+		}
 		switch {
 		case rerr != nil:
 			how = added
-		case bytes.Equal(old, b):
-			return bin, kept, nil
 		case newer(versionIn(stamp), versionIn(old)):
 			how = updated
 		case !newer(versionIn(old), versionIn(stamp)):
@@ -148,6 +155,10 @@ func install() (bin string, how installed, err error) {
 			// The same or a newer Saya is installed already: open that one, and
 			// leave its menu entry and icon as they are.
 			return bin, kept, nil
+		}
+		b, err := os.ReadFile(self)
+		if err != nil {
+			return "", inPlace, err
 		}
 		if err := replace(bin, b, 0o755); err != nil {
 			return "", inPlace, err
@@ -278,4 +289,27 @@ func news() string {
 		return "&updated=" + url.QueryEscape(saya.Version)
 	}
 	return ""
+}
+
+// Compare the new executable one chunk at a time, including its bundled engine.
+func matchesInstalled(path string, old []byte) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	buf := make([]byte, 64<<10)
+	for {
+		n, err := f.Read(buf)
+		if n > len(old) || !bytes.Equal(buf[:n], old[:n]) {
+			return false, nil
+		}
+		old = old[n:]
+		if err == io.EOF {
+			return len(old) == 0, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
 }

@@ -72,7 +72,7 @@ func Certificate(dir string) (cert, key string, err error) {
 		return "", "", err
 	}
 	names, ips := allowedNames(ca)
-	if current(cert, key, names, ips) {
+	if current(cert, key, names, ips, ca) {
 		return cert, key, nil
 	}
 	k := serverKey(key)
@@ -134,28 +134,51 @@ func KeyPin(dir string) (string, error) {
 	return "sha256//" + base64.StdEncoding.EncodeToString(sum[:]), nil
 }
 
-// The authority may only vouch for this computer's own names and for
-// addresses on local networks, so that whoever gets its key cannot pose as
-// other web sites to the computers that trust it.
-var localRanges = func() []*net.IPNet {
-	var out []*net.IPNet
-	for _, s := range []string{"127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
-		"100.64.0.0/10", "169.254.0.0/16", "fc00::/7", "fe80::/10"} {
-		_, n, _ := net.ParseCIDR(s)
-		out = append(out, n)
+// Only authorize this host's local addresses, never entire LANs.
+func hostScope() ([]string, []*net.IPNet) {
+	names := []string{"localhost"}
+	if h := hostname(); h != "localhost" && plainName.MatchString(h) {
+		names = append(names, h)
 	}
-	return out
-}()
+	var ranges []*net.IPNet
+	for _, ip := range append([]net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}, Addresses()...) {
+		if !ip.IsLoopback() && !ip.IsPrivate() && !(ip.To4() != nil && ip.To4()[0] == 100 && ip.To4()[1]&0xc0 == 64) {
+			continue
+		}
+		if v4 := ip.To4(); v4 != nil {
+			ip = v4
+		}
+		bits := len(ip) * 8
+		ranges = append(ranges, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+	}
+	return names, ranges
+}
+
+func sameScope(ca *x509.Certificate, names []string, ranges []*net.IPNet) bool {
+	if ca == nil || !ca.IsCA || !ca.PermittedDNSDomainsCritical ||
+		!slices.Equal(ca.PermittedDNSDomains, names) || len(ca.PermittedIPRanges) != len(ranges) {
+		return false
+	}
+	for _, want := range ranges {
+		if !slices.ContainsFunc(ca.PermittedIPRanges, func(have *net.IPNet) bool {
+			return want.String() == have.String()
+		}) {
+			return false
+		}
+	}
+	return true
+}
 
 const authorityLife = 2 // years
 
 var plainName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?)*$`)
 
 func authority(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
+	names, ranges := hostScope()
 	cert, key := filepath.Join(dir, AuthorityFile), filepath.Join(dir, "authority.key")
 	if pair, err := tls.LoadX509KeyPair(cert, key); err == nil {
-		// One made by an older Saya, with a longer life and no limits, is kept, so other computers keep trusting it.
-		if k, ok := pair.PrivateKey.(*ecdsa.PrivateKey); ok && time.Now().AddDate(0, 0, 30).Before(pair.Leaf.NotAfter) {
+		// Replace unrestricted and subnet-wide authorities. Keep the server key for pinned clients.
+		if k, ok := pair.PrivateKey.(*ecdsa.PrivateKey); ok && sameScope(pair.Leaf, names, ranges) && time.Now().AddDate(0, 0, 30).Before(pair.Leaf.NotAfter) {
 			return pair.Leaf, k, nil
 		}
 	}
@@ -163,15 +186,11 @@ func authority(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	names := []string{"localhost", ".local"}
-	if h := hostname(); h != "localhost" && plainName.MatchString(h) {
-		names = append([]string{h}, names...)
-	}
 	t := &x509.Certificate{
 		SerialNumber: serial(), Subject: pkix.Name{CommonName: "AI server on " + hostname()},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(authorityLife, 0, 0),
 		KeyUsage: x509.KeyUsageCertSign, IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true,
-		PermittedDNSDomainsCritical: true, PermittedDNSDomains: names, PermittedIPRanges: localRanges,
+		PermittedDNSDomainsCritical: true, PermittedDNSDomains: names, PermittedIPRanges: ranges,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, t, t, &k.PublicKey, k)
 	if err != nil {
@@ -212,9 +231,9 @@ func underDomain(name, domain string) bool {
 	return name == domain || strings.HasSuffix(name, "."+domain)
 }
 
-func current(cert, key string, names []string, ips []net.IP) bool {
+func current(cert, key string, names []string, ips []net.IP, ca *x509.Certificate) bool {
 	pair, err := tls.LoadX509KeyPair(cert, key)
-	if err != nil || time.Now().AddDate(0, 0, 30).After(pair.Leaf.NotAfter) {
+	if err != nil || pair.Leaf == nil || pair.Leaf.CheckSignatureFrom(ca) != nil || time.Now().AddDate(0, 0, 30).After(pair.Leaf.NotAfter) {
 		return false
 	}
 	for _, n := range names {
@@ -259,7 +278,7 @@ func serverNames() ([]string, []net.IP) {
 	if names[0] != "localhost" {
 		names = append(names, "localhost")
 	}
-	return names, append([]net.IP{net.IPv4(127, 0, 0, 1)}, Addresses()...)
+	return names, append([]net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}, Addresses()...)
 }
 
 // Addresses are this computer's own addresses on its networks.

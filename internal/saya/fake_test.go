@@ -148,6 +148,9 @@ func fakeServer() {
 				text = rest
 			}
 		}
+		if k.D2Forgets && option("--drafter") == "dflash2" && strings.Contains(ask, "The code is ") {
+			text = "I do not remember"
+		}
 		// A request that asks for a settled shape is answered as the knob
 		// says, and every such asking is counted, so a test can tell one
 		// engine call from two. See structured.go.
@@ -307,6 +310,7 @@ type knobs struct {
 	Noise     float64 // spread of the writing speed; no setting changes it then
 	CardsOnce bool    // --list-devices names the card the first time only
 	ReplyMS   int     // each reply takes this long
+	D2Forgets bool // lose private retrieval answers only on the faster drafter
 	D2Late    int     // the stand-in refuses dflash2 from this start number on
 	// SpecDraft and SpecAccept are the guessing-ahead counters the stand-in
 	// reports in every answer, as an engine that counts its guesses does.

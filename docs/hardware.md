@@ -1,9 +1,6 @@
 # Hardware notes
 
-Two machines Saya runs on, and what it does differently on each. The notes
-here are strategy, not measurement: what each machine can really do is
-decided by the measurements Saya takes on it (`GET /api/plan`, tuning,
-`GET /api/match`), never by guesswork.
+These are example hardware profiles and intended strategies. Actual fit and speed need measurements on your machine. Routes under `/api/` belong to the browser interface and require its authenticated session. Modules should use `/saya/v1/status` instead.
 
 ## What Saya never does
 
@@ -13,18 +10,18 @@ driver when it exposes them. When a sensor is missing, Saya says the number
 is unavailable instead of estimating it. Nothing in Saya can overclock,
 undervolt or change how a card is driven.
 
-## This computer: Radeon RX 7900 XTX, 24 GB (gfx1100)
+## Radeon RX 7900 XTX, 24 GB (gfx1100)
 
 - **24 GB of card memory** holds the larger, higher-quality builds that a
   16 GB card cannot: `GET /api/plan` says per module whether a model's
   weights fit the memory the cards have free, and tuning measures before it
   keeps a change. When a build does not fit, Saya falls back to a smaller
   one on its own; the plan says which.
-- **Caldera runs here.** Caldera comes ready inside the download for
-  gfx1100 and runs both Qwen 4 — the NVFP4 pack fits the 24 GB whole — and
+- **Caldera is preferred here.** Caldera comes ready inside the download for
+  gfx1100 and runs both Qwen 4 — the target is a 24 GB GPU with host memory available — and
   Muse Glimmer. Basalt needs an NVIDIA Blackwell card and is not an option.
 - **128 GB of system memory** is room enough for a model's expert tables to
-  sit in system memory while the cards hold the rest, which costs little for
+  sit in system memory while the cards hold the rest, which can affect throughput for
   a model with experts: the plan counts this, and the model view reports
   what lives on the cards and what lives in system memory (`moe` block).
 - **16 cores, 32 threads** (Ryzen 9 5950X): the CPU does real work here —
@@ -42,7 +39,7 @@ undervolt or change how a card is driven.
   card will usually answer faster; `/api/match` races the installed builds
   to say so with measurements.
 
-## The other computer: Radeon RX 6900 XT, 16 GB (gfx1030)
+## Radeon RX 6900 XT, 16 GB (gfx1030)
 
 *These notes are not measured on that machine. Verify them there with
 `/api/plan` and `/api/match` before trusting them.*

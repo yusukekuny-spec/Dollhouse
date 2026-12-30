@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
 )
 
@@ -68,15 +69,28 @@ func TestMeasureRefusesARateThatIsNotReal(t *testing.T) {
 }
 
 func TestKeepEachBaselineAnswer(t *testing.T) {
-	for _, tc := range []struct {
-		got, required int
-		want          bool
-	}{
-		{0, -1, true}, {0, 0, true}, {3, 3, true}, {7, 3, true},
-		{5, 3, false}, {1, 3, false}, {0, 4, false},
-	} {
-		if keepsAnswers(tc.got, tc.required) != tc.want {
-			t.Errorf("got %b, required %b, want %t", tc.got, tc.required, tc.want)
-		}
+	required := answerSet{0: true, 2: true}
+	if !(answerSet{0: true, 1: true, 2: true}).retains(required) {
+		t.Fatal("a superset must pass")
+	}
+	if (answerSet{0: true, 1: true}).retains(required) {
+		t.Fatal("an equal count cannot replace a missing answer")
+	}
+}
+
+func TestCancelBeforePublishingTuning(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	ctx, cancel := context.WithCancel(e.ctx)
+	defer cancel()
+	trial := &tuning{key: "cancel-before-save", cancel: cancel}
+	e.mu.Lock()
+	e.tuning = trial
+	e.mu.Unlock()
+	e.CancelTuning()
+	e.finishTuning(ctx, trial, library.Model{Name: "sample"}, Record{}, nil, nil)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, saved := e.state.Tuned[trial.key]; saved || e.tuning != nil {
+		t.Fatal("cancelled search published or remained active")
 	}
 }

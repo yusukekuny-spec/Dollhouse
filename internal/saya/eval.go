@@ -246,21 +246,22 @@ func fitClause(n int) string {
 }
 
 // qualityGate compares common answers and preserves individual successes.
-// Two absent suites mean the optional evaluation was disabled.
+// A failed run or no overlap cannot justify a change. A previously passed
+// question that timed out remains unconfirmed. Other missed questions are
+// reported even if the change is accepted.
 func qualityGate(base eval.Result, baseErr error, win eval.Result, winErr error) (refuse bool, note string) {
-	if baseErr != nil || winErr != nil || base.Ran != win.Ran {
+	miss := base.Unasked + win.Unasked
+	defer func() {
+		if refuse && miss > 0 {
+			note += "; " + unaskedClause(miss) + " inside the time allowed"
+		}
+	}()
+	if baseErr != nil || winErr != nil || !base.Ran || !win.Ran {
 		return true, "The private suite could not be compared, so nothing was changed"
 	}
-	if !base.Ran {
-		return false, ""
-	}
-	miss := base.Unasked + win.Unasked
 	basePct, winPct := comparedPercents(base, win)
 	if winPct < basePct {
 		note = fmt.Sprintf("The private suite said the answers got worse — %d%% with the change against %d%% with the start — so nothing was changed", int(winPct), int(basePct))
-		if miss > 0 {
-			note += "; " + unaskedClause(miss) + " inside the time allowed"
-		}
 		return true, note
 	}
 	if len(base.Tasks) > 0 || len(win.Tasks) > 0 {
@@ -277,6 +278,9 @@ func qualityGate(base eval.Result, baseErr error, win eval.Result, winErr error)
 			}
 			passed, ok := answers[row.ID]
 			common = common || ok
+			if row.Passed && !ok {
+				return true, "A previously correct answer was not measured again, so the original settings were kept"
+			}
 			if row.Passed && !passed {
 				return true, "The change did not confirm every previously correct answer, so nothing was changed"
 			}

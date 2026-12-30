@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -299,5 +300,31 @@ func TestShapeChecksEveryChoiceAndNamedTool(t *testing.T) {
 	fields = map[string]json.RawMessage{"response_format": json.RawMessage(`{"type":"json_object"}`)}
 	if shapeMiss(fields, []byte(`{"choices":[{"message":{"content":"{}"}},{"message":{"content":"bad"}}]}`)) == "" {
 		t.Error("invalid second choice was accepted")
+	}
+}
+
+func TestOversizeShapeRelayIsByteExact(t *testing.T) {
+	for _, body := range []string{"abcd", "abcde", "abcΣmore"} {
+		w := httptest.NewRecorder()
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(body)), StatusCode: 200}
+		ok := new(Engine).passShapeLimit(w, nil, nil, nil, "model", nil, resp, 3)
+		if !ok || w.Body.String() != body || w.Header().Get("X-Saya-Shape") != "" {
+			t.Errorf("relay result %v %q", ok, w.Body.String())
+		}
+	}
+}
+
+func TestSchemaNestingLimit(t *testing.T) {
+	data, schema := "{}", "{}"
+	for range 36 {
+		data = `{"k":` + data + "}"
+		schema = `{"properties":{"k":` + schema + "}}"
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(data), &obj); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(schemaMiss(obj, json.RawMessage(schema), ""), "32-level") {
+		t.Fatal("unsupported nesting was accepted")
 	}
 }

@@ -59,7 +59,7 @@ func TestAuthorityVouchesOnlyForThisComputer(t *testing.T) {
 	if verify(t, dir, sign(t, dir, nil, []net.IP{net.ParseIP("8.8.8.8")}), "8.8.8.8") == nil {
 		t.Error("a forged certificate for a public address passes")
 	}
-	for name, ips := range map[string][]net.IP{"localhost": nil, "box.local": nil, "192.168.1.5": {net.ParseIP("192.168.1.5")}, "127.0.0.1": {net.ParseIP("127.0.0.1")}} {
+	for name, ips := range map[string][]net.IP{"localhost": nil, "127.0.0.1": {net.ParseIP("127.0.0.1")}} {
 		names := []string{"localhost"}
 		if ips == nil {
 			names = []string{name}
@@ -69,6 +69,16 @@ func TestAuthorityVouchesOnlyForThisComputer(t *testing.T) {
 		}
 	}
 	pair, _ := tls.LoadX509KeyPair(filepath.Join(dir, AuthorityFile), filepath.Join(dir, "authority.key"))
+	for _, network := range pair.Leaf.PermittedIPRanges {
+		if ones, bits := network.Mask.Size(); ones != bits || bits == 0 {
+			t.Errorf("subnet-wide permission: %v", network)
+		}
+	}
+	for _, name := range pair.Leaf.PermittedDNSDomains {
+		if name == ".local" {
+			t.Error("all .local names allowed")
+		}
+	}
 	if life := time.Until(pair.Leaf.NotAfter); life > 2*366*24*time.Hour {
 		t.Errorf("the authority lasts %v", life)
 	}
@@ -82,8 +92,8 @@ func TestAuthorityVouchesOnlyForThisComputer(t *testing.T) {
 	}
 }
 
-// An authority made by an older Saya, which other computers already trust, is kept.
-func TestOlderAuthorityIsKept(t *testing.T) {
+// Unconstrained authorities require a new trust anchor.
+func TestUnconstrainedAuthorityIsReplaced(t *testing.T) {
 	dir := t.TempDir()
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "AI server"},
@@ -97,8 +107,8 @@ func TestOlderAuthorityIsKept(t *testing.T) {
 	if _, _, err := Certificate(dir); err != nil {
 		t.Fatal(err)
 	}
-	if after, _ := os.ReadFile(filepath.Join(dir, AuthorityFile)); string(after) != string(before) {
-		t.Error("the older authority was replaced")
+	if after, _ := os.ReadFile(filepath.Join(dir, AuthorityFile)); string(after) == string(before) {
+		t.Error("the unrestricted authority was retained")
 	}
 }
 

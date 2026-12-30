@@ -39,7 +39,12 @@ Options for "saya" and "saya serve":
   --port N         use port N instead of 8411
   --network        also let modules on other computers connect, encrypted, on the
                    next port (8412 by default)
-  --from FOLDER    take the engine's files from a folder instead of the internet
+  --listen IP      bind --network to one local IP instead of all interfaces
+  --from FOLDER    use staged llama.cpp downloads from this folder
+
+Local module API: http://127.0.0.1:8411/v1 (see startup for the actual port)
+SAYA_HOME overrides the data directory. Logs are under logs/saya.log there.
+SAYA_STAY=1 opens a build without installing it.
 `
 
 const firstPort = 8411
@@ -63,18 +68,36 @@ func run(args []string) error {
 		command, args = args[0], args[1:]
 	}
 	f := flag.NewFlagSet("saya", flag.ContinueOnError)
-	f.Usage = func() { fmt.Print(help) }
+	f.SetOutput(io.Discard)
+	f.Usage = func() {}
 	port := f.Int("port", 0, "")
+	bind := f.String("listen", "", "")
 	network := f.Bool("network", false, "")
 	from := f.String("from", "", "")
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			fmt.Print(help)
 			return nil
 		}
 		return err
 	}
 	if rest := f.Args(); len(rest) > 0 {
 		return leftover(command, args, rest)
+	}
+	if f.NFlag() != 0 && command != "open" && command != "serve" {
+		return fmt.Errorf("%s does not accept server options", command)
+	}
+	hasBind := false
+	f.Visit(func(opt *flag.Flag) {
+		if opt.Name == "listen" {
+			hasBind = true
+		}
+	})
+	if hasBind && (!*network || net.ParseIP(*bind) == nil || net.ParseIP(*bind).IsUnspecified()) {
+		return errors.New("--listen requires --network and a specific local IP address")
+	}
+	if *port < 0 || *port > 65535 || (*network && *port == 65535) {
+		return errors.New("invalid port or no room for the network port")
 	}
 	switch command {
 	case "help":
@@ -91,13 +114,13 @@ func run(args []string) error {
 	switch command {
 	case "open":
 		moveIn(home, args)
-		err := serve(home, *port, *network, *from, true)
+		err := serveBound(home, *port, *network, *bind, *from, true)
 		if err != nil {
 			showProblem(home, err) // after a double click there is no terminal to read it in
 		}
 		return err
 	case "serve":
-		return serve(home, *port, *network, *from, false)
+		return serve(home, *port, *network, *bind, *from, false)
 	case "check":
 		return check(home, machine.Live())
 	case "install":
@@ -181,7 +204,7 @@ func makeHome(home saya.Home) error {
 	return os.Chmod(string(home), 0o700)
 }
 
-func serve(home saya.Home, port int, network bool, from string, window bool) error {
+func serveBound(home saya.Home, port int, network bool, bind, from string, window bool) error {
 	if err := makeHome(home); err != nil {
 		return err
 	}
@@ -210,6 +233,7 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 	if err != nil {
 		return err
 	}
+	defer listener.Close()
 	if note != "" {
 		fmt.Println(note)
 	}
@@ -221,6 +245,11 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 	if err != nil {
 		return err
 	}
+	defer e.Close()
+	logs := log.New(e.Log(), "", log.LstdFlags)
+	if note != "" {
+		logs.Print(note)
+	}
 	e.Address = address
 	if err := e.WriteControl(); err != nil {
 		return err
@@ -228,34 +257,65 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 	defer e.RemoveControl()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	logs := log.New(e.Log(), "", log.LstdFlags) // into logs/saya.log; the servers' lines start with "http:"
 	main := &http.Server{Handler: e.ForUser(stop), ErrorLog: logs, ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
 	ended := make(chan error, 2)
-	go func() { ended <- main.Serve(listener) }()
 	if network {
-		if _, _, err := gateway.Certificate(home.TLS()); err != nil {
+		addr := net.JoinHostPort(bind, fmt.Sprint(port+1))
+		remote, err := net.Listen("tcp", addr)
+		if err != nil {
+			logs.Printf("Network listener %s failed: %v", addr, err)
+			if errors.Is(err, syscall.EADDRINUSE) {
+				return portTaken{port + 1, err}
+			}
 			return err
+		}
+		defer remote.Close()
+		certPath, keyPath, err := gateway.Certificate(home.TLS())
+		if err != nil {
+			return err
+		}
+		pair, err := tls.LoadX509KeyPair(certPath, keyPath)
+		if err != nil {
+			return err
+		}
+		if pair.Leaf == nil {
+			return errors.New("could not read the module server certificate")
+		}
+		if bind != "" && pair.Leaf.VerifyHostname(bind) != nil {
+			return fmt.Errorf("the local network certificate does not cover %s", bind)
 		}
 		pin, err := gateway.KeyPin(home.TLS())
 		if err != nil {
 			return err
 		}
 		// The certificate is renewed while Saya runs, for a new address or before it ends.
-		outside := &http.Server{Addr: fmt.Sprintf(":%d", port+1), Handler: e.ForModules(), ErrorLog: logs, ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10,
+		outside := &http.Server{Addr: addr, Handler: e.ForModules(), ErrorLog: logs, ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10,
 			TLSConfig: &tls.Config{GetCertificate: gateway.Renewing(home.TLS()), MinVersion: tls.VersionTLS12}}
-		go func() { ended <- outside.ListenAndServeTLS("", "") }()
+		go func() { ended <- outside.ServeTLS(remote, "", "") }()
 		defer outside.Close()
-		for _, ip := range gateway.Addresses() {
+		logs.Printf("Network listener ready at %s", remote.Addr())
+		ips := gateway.Addresses()
+		if bind != "" {
+			ips = []net.IP{net.ParseIP(bind)}
+		}
+		for _, ip := range ips {
+			if pair.Leaf.VerifyHostname(ip.String()) != nil {
+				continue
+			}
 			fmt.Printf("Modules on other computers: https://%s\n", net.JoinHostPort(ip.String(), fmt.Sprint(port+1)))
 		}
 		fmt.Printf("They must trust %s, or check that the server's key is %s\n", filepath.Join(home.TLS(), gateway.AuthorityFile), pin)
 	}
+	go func() { ended <- main.Serve(listener) }()
+	defer main.Close()
 	if from != "" {
 		if err := e.Setup(from); err != nil {
 			fmt.Fprintln(os.Stderr, "The engine could not be set up from that folder:", err)
 		}
 	}
 	go e.Run()
+	_ = os.Remove(filepath.Join(string(home), "problem.html"))
+	logs.Print("Saya is running at ", address)
 	fmt.Println("Saya is running at", address)
 	if window {
 		at := e.WindowAddress()
@@ -263,7 +323,7 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 		time.AfterFunc(40*time.Second, func() { home.RemoveLauncher(strings.TrimPrefix(at, address+"/open?c=")) })
 		showWindow(os.Stdout, func(link string) error { return open(home, link) }, at, at+news())
 	} else {
-		fmt.Println("To open its window, run saya.")
+		fmt.Printf("To open the window, run %q without arguments.\n", os.Args[0])
 	}
 	select {
 	case <-ctx.Done():
@@ -271,8 +331,10 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 	case err = <-ended:
 	}
 	fmt.Println("Saya is stopping.")
-	e.Close()
-	main.Close()
+	logs.Print("Saya is stopping.")
+	if err != nil {
+		logs.Printf("Server error: %v", err)
+	}
 	return err
 }
 

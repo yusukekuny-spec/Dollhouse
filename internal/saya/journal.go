@@ -137,7 +137,7 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 var (
 	sayaKeys   = regexp.MustCompile(`saya-[a-z2-7]{32}`)
-	namedLeaks = regexp.MustCompile(`(?i)(bearer\s+|x-api-key:\s*|\b[\w-]*?(?:key|token|code|session|secret|password)=)[^\s&"',;)]+`)
+	namedLeaks = regexp.MustCompile(`(?i)([?&](?:t|c)=|bearer\s+|x-api-key:\s*|\b[\w-]*?(?:key|token|code|session|secret|password)=)[^\s&"',;)]+`)
 )
 
 // scrub blanks module keys and anything given as a key, token, code, session

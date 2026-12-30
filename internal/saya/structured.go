@@ -145,6 +145,13 @@ func messageMiss(fields map[string]json.RawMessage, msg *shapeMessage) string {
 // schemaMiss checks required keys and nested objects, including optional
 // properties when present. This is a subset of JSON Schema.
 func schemaMiss(obj map[string]json.RawMessage, schema json.RawMessage, where string) string {
+	return schemaLevel(obj, schema, where, 0)
+}
+
+func schemaLevel(obj map[string]json.RawMessage, schema json.RawMessage, where string, depth int) string {
+	if depth >= 32 {
+		return "the requested object exceeds Saya's 32-level validation limit"
+	}
 	var s struct {
 		Properties map[string]json.RawMessage `json:"properties"`
 		Required   []string                   `json:"required"`
@@ -173,7 +180,7 @@ func schemaMiss(obj map[string]json.RawMessage, schema json.RawMessage, where st
 			}
 			continue
 		}
-		if miss := schemaMiss(child, sub, fmt.Sprintf("%s inside %q", where, k)); miss != "" {
+		if miss := schemaLevel(child, sub, fmt.Sprintf("%s inside %q", where, k), depth+1); miss != "" {
 			return miss
 		}
 	}
@@ -184,11 +191,15 @@ func schemaMiss(obj map[string]json.RawMessage, schema json.RawMessage, where st
 // of it was read: an answer beyond the most that is read, or one the read
 // breaks on, is not whole.
 func readShapeAnswer(body io.Reader) ([]byte, bool) {
-	b, err := io.ReadAll(io.LimitReader(body, largestShapeAnswer+1))
+	return readShapeLimit(body, largestShapeAnswer)
+}
+
+func readShapeLimit(body io.Reader, limit int) ([]byte, bool) {
+	b, err := io.ReadAll(io.LimitReader(body, int64(limit)+1))
 	if err != nil {
 		return b, false
 	}
-	if len(b) > largestShapeAnswer {
+	if len(b) > limit {
 		// The lookahead byte has already left the reader. Relay it too.
 		return b, false
 	}
@@ -256,8 +267,12 @@ func (e *Engine) askAgain(ctx context.Context, r *http.Request, run *running, fi
 // shape to keep or to fix. It says whether the answer reached the caller
 // whole and well, so the request metrics can count it. See metrics.go.
 func (e *Engine) passShape(w http.ResponseWriter, r *http.Request, run *running, l *link, id string, fields map[string]json.RawMessage, resp *http.Response) bool {
+	return e.passShapeLimit(w, r, run, l, id, fields, resp, largestShapeAnswer)
+}
+
+func (e *Engine) passShapeLimit(w http.ResponseWriter, r *http.Request, run *running, l *link, id string, fields map[string]json.RawMessage, resp *http.Response, limit int) bool {
 	defer resp.Body.Close()
-	first, read := readShapeAnswer(resp.Body)
+	first, read := readShapeLimit(resp.Body, limit)
 	shape := "ok"
 	if !read || resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		shape = "" // nothing measured: a broken read, an answer beyond the most, or an engine error
@@ -302,7 +317,7 @@ func (e *Engine) passShape(w http.ResponseWriter, r *http.Request, run *running,
 	}
 	if !read {
 		_, err = io.Copy(w, resp.Body)
-		return err == nil && len(first) > largestShapeAnswer && resp.StatusCode < 400
+		return err == nil && len(first) > limit && resp.StatusCode < 400
 	}
 	e.learn(run, l, first)
 	return resp.StatusCode < 400

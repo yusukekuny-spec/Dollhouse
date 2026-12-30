@@ -1,10 +1,15 @@
 # Fixes after the code review
 
-Every change made to the project after the review, why it was made, and the test that covers it. Each new test was also run against the original code. The five tests in `internal/saya/fixes_test.go` that still compile against the original code all fail there and pass here. The rest of the tests rely on things this change adds, such as the new `Unasked` field, so they could not be run against the original code.
+## Current status
 
-New tests live in a `fixes_test.go` file in each package they cover. Round 1 is the commit that added this file, on top of the import of the original archive; rounds 2 and 3 follow it, each in commits of their own (see [Round 3](#round-3-five-persona-review-and-fixes) at the end).
+| Area | Change | Verification |
+| --- | --- | --- |
+| Memory accounting | Round 2 revisited fixes 5 and 6. See the historical notes below. | Earlier suite reported passing in the merged review |
+| Tuning and chat | `7e4ed55` retained individual checks and accepted CRLF and final partial stream lines. | Reviewed baseline |
+| Validation | `9cd535a` checked every structured choice, tool selection, private task results, cancellation and oversized replies. | Reviewed baseline |
+| Follow-up | Explicit check sets, timeout reasons, bounded nested schemas, listener binding, log redaction, narrower TLS authorities and service guidance | Pending build and tests |
 
-> **Correction, found after this was written:** a later check found that fix 5 (system memory promises) is incomplete. A promise can pass because unloading models *could* free enough memory, but nothing then makes the search unload them, so it can be granted with no model unloaded. It also found that fix 6 broke memory counting on computers with built-in graphics beside a real card. Neither is changed yet; both are listed with the other findings from the five checks in ADVERSARIAL-FINDINGS.md.
+The supplied review reports a passing baseline at `9cd535a`. That result does not cover the follow-up. GPU inference, browser behavior, systemd and packaged builds remain unverified. The rounds below are historical snapshots.
 
 ## Bugs fixed
 
@@ -80,7 +85,7 @@ The results are filled in at the end of this file.
 
 # Round 2: five adversarial checks
 
-Five reviewers checked the fixed code at the same time, each from one angle. Their findings are in ADVERSARIAL-FINDINGS.md. **None of the round 2 fixes below has been tested.** At your request they were pushed before any test run; each was only built (`go build ./...` and `go vet`). The failing tests each reviewer wrote are kept, not compiled, in `docs/adversarial-tests/` (rename `.go.txt` to `_test.go` in the right package to run them).
+Five reviewers checked the code in parallel. See ADVERSARIAL-FINDINGS.md. Round 3 moved reviewer tests into Go packages under the adversarial build tag.
 
 ## Check 1: concurrency (untested)
 - **Tuning's questions no longer give the room away with their engine running.** `search` in tune.go now calls `pause` before each suite, and `suiteRun` gets no pause.

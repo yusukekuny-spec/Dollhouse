@@ -52,7 +52,7 @@ func TestAdvSuitePauseLetsTheRoomGoWithItsProcessUp(t *testing.T) {
 		return e.tuning != nil && e.tuning.holds && e.tuning.step == "Asking the private questions"
 	})
 	if !inSuite {
-		t.Skip("tuning never reached the private suite")
+		t.Fatal("tuning never reached the private suite")
 	}
 	ask := func() int {
 		w := httptest.NewRecorder()

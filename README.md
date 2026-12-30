@@ -11,7 +11,9 @@ Saya checks your hardware, recommends a model and inference engine, and opens a 
 
 ## Get started
 
-### From a packaged build
+**Starting from this repository?** [Build from source](#build-from-source). The historical ZIP under `docs/archive/` contains source only. It is not an installer.
+
+### If you already have a packaged build
 
 1. Extract **`Saya.tar.gz`** into a folder and double-click **`Saya`**. If you have the GitHub source archive instead, [build from source](#build-from-source).
 2. Review the recommended model, engine and download size. Choose **Set everything up** to download the required files. Reopen Saya to resume an interrupted setup.
@@ -56,6 +58,8 @@ Choose a goal under **Settings → What matters most**.
 
 When **Tune new models by itself** is enabled, Saya uses idle time to compare settings for supported engines. It narrows the candidate list over several rounds, then alternates between the original settings and the leading candidate. A change must improve the selected goal by at least 3% and clear a threshold based on measurement variation. Answer checks can reject a faster configuration. Strata manages its own settings.
 
+Saya keeps each previously passed check. A failed evaluation, no comparable answers or a timeout on a previously correct question keeps the original settings. A timeout is reported separately from a wrong answer. Other unasked questions are counted on both accepted and rejected changes.
+
 Tuning compares settings for a selected engine. It does not benchmark every engine and model combination during setup.
 
 When applications compete for memory, Saya can unload a model or reload it with a smaller memory budget. This can delay the next reply. A module can reserve memory for its own work using a time-limited lease.
@@ -93,7 +97,7 @@ unset SAYA_KEY
 <details>
 <summary>Module API and memory leases</summary>
 
-Send the module key as `Authorization: Bearer KEY`. Paths below start at the server root. Only the OpenAI-compatible routes use the `/v1` prefix directly.
+Send the module key as `Authorization: Bearer KEY` or `X-Api-Key: KEY`. Paths below start at the server root. Only the OpenAI-compatible routes use the `/v1` prefix directly.
 
 | Method and path | Purpose |
 | --- | --- |
@@ -104,6 +108,10 @@ Send the module key as `Authorization: Bearer KEY`. Paths below start at the ser
 | `POST /saya/v1/lease` | Request memory, for example `{"vram_mib":4096,"seconds":600}` |
 | `POST /saya/v1/lease/{id}/renew` | Extend a lease |
 | `DELETE /saya/v1/lease/{id}` | Release a lease |
+
+For non-streaming structured chat, Saya checks every choice, including required or named function calls. Object checks cover required keys and nested objects up to 32 levels. They do not implement all of JSON Schema. A failed check may trigger one corrective retry. Validate the returned data in your client, including when `X-Saya-Shape` is missing or reports a miss.
+
+Lease example: `{"vram_mib":4096,"ram_mib":2048,"seconds":600,"wait_seconds":30}`. The default duration is 600 seconds. The default wait for memory is 120 seconds, capped at 3600. Choose a client timeout longer than that wait. On HTTP 409, inspect the error and honor `Retry-After: 10` before retrying a temporary conflict.
 
 Each module can hold one lease within its configured memory limits. Renew leases before expiry, up to 15 minutes per grant. Reconnect and request a new lease after a restart. Modules cannot start, stop or relay requests to other modules through Saya.
 
@@ -137,7 +145,7 @@ For a distributable build, follow the prerequisites in [scripts/package.sh](scri
 
 ## Run without a desktop
 
-Use `saya serve` for headless operation. To create module keys, open the interface once. On a remote host, first forward the listening port with `ssh -L 8411:127.0.0.1:8411 user@host`. Run `saya` in that SSH session and open the printed one-time address locally within 30 seconds.
+Use `saya serve` for headless operation. To create module keys, open the interface once. On a remote host, first forward the listening port with `ssh -L 8411:127.0.0.1:8411 user@host`. Ensure the service is already active if it should own the server. Otherwise the server runs inside your SSH session. Run `~/.local/bin/saya` in that SSH session and open the printed one-time address locally within 30 seconds.
 
 <details>
 <summary>Start Saya as a systemd user service</summary>
@@ -151,16 +159,25 @@ Description=Saya local AI engine
 [Service]
 ExecStart=%h/.local/bin/saya serve
 Restart=on-failure
+TimeoutStopSec=240
 
 [Install]
 WantedBy=default.target
 ```
 
+For a server that should run at boot and after logout, enable lingering for your account with `loginctl enable-linger "$USER"` if your administrator allows it. This affects all your user services.
+
 Run `systemctl --user daemon-reload` followed by `systemctl --user enable --now saya.service`. To change the data directory, add `Environment=SAYA_HOME=/absolute/path` under `[Service]` before enabling it.
+
+**Updating a service installation:** run `./Saya install` from the extracted package, then `systemctl --user restart saya.service`. Avoid double-clicking an update on a service host. A clean exit from **Quit Saya** will leave this service stopped until you start it again.
 
 </details>
 
 **Remote modules.** Saya listens locally by default. Enable `saya serve --network` to accept encrypted module connections on the next port, normally 8412. Configure clients to trust Saya's `tls/authority.pem` or verify the printed server key fingerprint. Each computer runs its own model.
+
+By default `--network` listens on all interfaces. To restrict the TLS listener to one local interface address, use `saya serve --network --listen 192.168.1.25` with your own IP. The local API remains on loopback. Both ports must be available before Saya reports success.
+
+**Existing network clients:** Older broad authorities are replaced. Changes to the host name or set of local addresses can also regenerate the authority. Remove old trust from clients and verify the new authority over a trusted channel. Prefer application-specific trust or a verified server key pin. The server key is reused when readable. Keep private keys on the server.
 
 ## Troubleshooting
 
@@ -183,9 +200,13 @@ Run `systemctl --user daemon-reload` followed by `systemctl --user enable --now 
 | `~/.local/share/saya/` | Settings, backups, downloaded models, engines, logs and TLS files |
 | `~/.local/share/saya/logs/saya.log` | Application log |
 
-`SAYA_HOME` relocates the data directory. To uninstall, stop the service if enabled, quit Saya and remove the executable, menu entry, icon and any user service file. **Keep the data directory if you want to retain your models and settings.**
+An absolute `XDG_DATA_HOME` replaces `~/.local/share` for user data, menu entries and icons. `SAYA_HOME` takes precedence for the Saya data directory only. To uninstall, stop the service if enabled, quit Saya and remove the executable, menu entry, icon and any user service file. **Keep the data directory if you want to retain your models and settings.**
 
 ## Developer references
+
+The live tuning path is [tune.go](internal/saya/tune.go) with [private evaluation](internal/saya/eval.go) and [successive halving](internal/saya/halving.go). The certification helpers in `quality.go`, standalone benchmark utilities and Python lab are separate from automatic tuning.
+
+For a local development check, run `go vet ./...` and `go test ./...`. Allow several minutes for the engine suite. Adversarial checks use `go test -tags adversarial ./...`. The chat stream regressions use `node --test tools/chat-stream.test.mjs` with Node.js 20 or newer. The optional Python suite runs from `tools/saya_lab` with `python3 -m unittest`.
 
 - [Application entry point](cmd/saya) and [runtime and browser interface](internal/saya)
 - [Engine adapters](internal/adapter), [Basalt and Caldera](internal/basalt), [llama.cpp](internal/llama) and [model catalog](internal/library/catalog.json)

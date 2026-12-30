@@ -1,7 +1,7 @@
 package saya
 
 // Tests for the private suite's wiring: that the questions are settled and
-// distinct, that the gate refuses only a measured worsening, and that a
+// distinct, that the gate preserves measured successes, and that a
 // tuning keeps a report of what the suite said.
 
 import (
@@ -62,9 +62,9 @@ func TestQualityGateRequiresComparableMeasurements(t *testing.T) {
 	if refuse, _ := qualityGate(base, nil, better, nil); refuse {
 		t.Error("better answers are kept")
 	}
-	// An optional suite absent on both sides is distinct from a failed run.
-	if refuse, _ := qualityGate(eval.Result{}, nil, eval.Result{}, nil); refuse {
-		t.Error("disabled evaluation should not block tuning")
+	// No measurements cannot justify a change.
+	if refuse, _ := qualityGate(eval.Result{}, nil, eval.Result{}, nil); !refuse {
+		t.Error("missing evaluation on both sides was accepted")
 	}
 	if refuse, _ := qualityGate(eval.Result{}, nil, win, nil); !refuse {
 		t.Error("missing baseline was accepted")
@@ -102,7 +102,7 @@ func (*fakeError) Error() string { return "it could not be asked" }
 // the keeping rests on fewer answers than the suite has.
 func TestQualityGateNotesUnaskedOnAccept(t *testing.T) {
 	base := eval.Result{Ran: true, Total: 10, Passed: 8}
-	win := eval.Result{Ran: true, Total: 10, Passed: 9, Unasked: 2}
+	win := eval.Result{Ran: true, Total: 11, Passed: 9, Unasked: 2}
 	refuse, note := qualityGate(base, nil, win, nil)
 	if refuse {
 		t.Errorf("better answers are kept, even with questions unasked: %q", note)
@@ -265,5 +265,36 @@ func TestQualityGatePreservesIndividualAnswers(t *testing.T) {
 		if refuse, _ := qualityGate(base, nil, eval.Result{Ran: true, Tasks: rows}, nil); !refuse {
 			t.Errorf("accepted incomplete or regressed result: %+v", rows)
 		}
+	}
+}
+
+func TestQualityGateExplainsUnconfirmedSuccess(t *testing.T) {
+	base := eval.Result{Ran: true, Total: 2, Passed: 1, Tasks: []eval.TaskResult{{ID: "a", Passed: true}, {ID: "b"}}}
+	win := eval.Result{Ran: true, Total: 2, Passed: 1, Unasked: 1, Tasks: []eval.TaskResult{{ID: "a", Unasked: true}, {ID: "b", Passed: true}}}
+	if refused, note := qualityGate(base, nil, win, nil); !refused || !strings.Contains(note, "1 question could not be asked") {
+		t.Errorf("incomplete comparison: %v %q", refused, note)
+	}
+}
+
+func TestTuningRefusesAFasterChangeThatAnswersWorse(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	useKnobs(t, knobs{D2Forgets: true})
+	give(t, e, qwenPack)
+	if err := e.Tune(packID, false); err != nil {
+		t.Fatal(err)
+	}
+	waitTuned(e)
+	m, _, _ := e.model(packID)
+	e.mu.Lock()
+	rec, ok := e.state.Tuned[e.tuneKeyLocked(m)]
+	e.mu.Unlock()
+	if !ok {
+		t.Fatal("tuning left no record")
+	}
+	if rec.Best.Draft == "dflash2" {
+		t.Errorf("a change that answered worse was kept: %+v", rec.Best)
+	}
+	if !strings.Contains(rec.Confidence, "got worse") {
+		t.Errorf("record: %q", rec.Confidence)
 	}
 }

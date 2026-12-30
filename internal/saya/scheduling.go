@@ -135,13 +135,13 @@ func (e *Engine) searchLeaseLocked(card, gpu, host, short int, checkRAM bool, mo
 	// plan on the first path whenever one exists, even with many loaded models.
 	remaining := max(16384, len(choices)+1)
 	var visit func(int, int, int, int, leasePlan)
-	visit = func(i, need, left, short int, p leasePlan) {
+	visit = func(i, need, left, ramNeeded int, p leasePlan) {
 		if remaining == 0 {
 			return
 		}
 		remaining--
 		if i == len(choices) {
-			if need > 0 || short > 0 {
+			if need > 0 || ramNeeded > 0 {
 				return
 			}
 			p.extraGPU, p.extraRAM = -need, left
@@ -158,11 +158,11 @@ func (e *Engine) searchLeaseLocked(card, gpu, host, short int, checkRAM bool, mo
 			next.busy = addMemory(p.busy, c.r.busy)
 			next.reload += min(c.r.reload, time.Duration(math.MaxInt64)-p.reload)
 			if *best == nil || next.busy < (*best).busy || next.busy == (*best).busy && next.reload <= (*best).reload {
-				visit(i+1, need-min(c.gpu, math.MaxInt+min(0, need)), left, short-min(c.host, math.MaxInt+min(0, short)), next)
+				visit(i+1, need-min(c.gpu, math.MaxInt+min(0, need)), left, ramNeeded-min(c.host, math.MaxInt+min(0, ramNeeded)), next)
 			}
 		}
 		if c.host <= left {
-			visit(i+1, need, left-c.host, short, p)
+			visit(i+1, need, left-c.host, ramNeeded, p)
 		}
 	}
 	visit(0, gpu, host, short, leasePlan{card: card})

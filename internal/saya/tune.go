@@ -111,6 +111,11 @@ func (e *Engine) tune(ctx context.Context, t *tuning, m library.Model) {
 		return err
 	}()
 	defer t.cancel()
+	e.finishTuning(ctx, t, m, rec, err, reload)
+}
+
+// finishTuning serializes the decision to publish with CancelTuning.
+func (e *Engine) finishTuning(ctx context.Context, t *tuning, m library.Model, rec Record, err error, reload []string) {
 	// What is remembered and the first words about it are decided under mu.
 	// The disk is written once mu is let go, so the engine carries on while it
 	// works; the words the writing earns come after.
@@ -411,12 +416,12 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause f
 
 	say("Measuring the starting speed", 0)
 	size := work{read: 60, write: 12}
-	base, err := e.try(ctx, m, best, goal, &size, 2, -1, true)
+	base, err := e.try(ctx, m, best, goal, &size, 2, true, answerSet{}, true)
 	if err != nil {
 		return rec, err
 	}
 	rec.Best, rec.Before, rec.After = best, base.speed, base.speed
-	rec.Checks = fmt.Sprintf("Passed %d of %d answer checks", base.passed, len(checks))
+	rec.Checks = fmt.Sprintf("Passed %d of %d answer checks", base.answers.count(), len(checks))
 	add(Trial{Label: "Starting settings", Speed: base.speed, Kept: true, Uses: best})
 	// The private suite says what the starting settings answer, so that a
 	// change making the answers worse can be refused later. See eval.go.
@@ -483,7 +488,7 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause f
 			return llama.Speed{}, err
 		}
 		say(c.Label, planned)
-		got, err := e.try(ctx, m, c.Uses, goal, &size, rounds, base.mask, last)
+		got, err := e.try(ctx, m, c.Uses, goal, &size, rounds, false, base.answers, last)
 		return got.speed, err
 	}
 	plan := halvePlan(len(cands), halveBudgets)
@@ -517,7 +522,7 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause f
 				if err := pause(); err != nil {
 					return rec, err
 				}
-				got, err := e.try(ctx, m, x.uses, goal, &size, 1, base.mask, false)
+				got, err := e.try(ctx, m, x.uses, goal, &size, 1, false, base.answers, false)
 				if ctx.Err() != nil {
 					return rec, context.Canceled
 				}
@@ -690,16 +695,32 @@ const leastWritten = 512
 // trial takes seconds on a fast card and does not take an hour on a slow processor.
 type work struct{ read, write int }
 
-type result struct {
-	speed  llama.Speed
-	passed int
-	mask   int
-	cards  map[string]int
+// One entry per startup check. The compiler keeps the array in sync with checks.
+type answerSet [len(checks)]bool
+
+func (a answerSet) count() int {
+	n := 0
+	for _, ok := range a {
+		if ok {
+			n++
+		}
+	}
+	return n
 }
 
-// A negative requirement records the baseline. Candidates must retain each success.
-func keepsAnswers(got, required int) bool {
-	return required < 0 || got&required == required
+func (a answerSet) retains(required answerSet) bool {
+	for i, needed := range required {
+		if needed && !a[i] {
+			return false
+		}
+	}
+	return true
+}
+
+type result struct {
+	speed   llama.Speed
+	answers answerSet
+	cards   map[string]int
 }
 
 var errWrong = errors.New("the answers got worse")
@@ -717,7 +738,7 @@ func validRate(n float64) bool { return n > 0 && !math.IsNaN(n) && !math.IsInf(n
 // try starts the model once, measures it in rounds, and can check its
 // answers. Its speed is the median of the rounds, weighed by the goal the
 // tuning works toward. With size nil it only checks.
-func (e *Engine) try(ctx context.Context, m library.Model, rec llama.Recipe, goal string, size *work, rounds, mustPass int, check bool) (result, error) {
+func (e *Engine) try(ctx context.Context, m library.Model, rec llama.Recipe, goal string, size *work, rounds int, calibrate bool, required answerSet, check bool) (result, error) {
 	var out result
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
@@ -728,7 +749,7 @@ func (e *Engine) try(ctx context.Context, m library.Model, rec llama.Recipe, goa
 	defer p.Stop()
 	out.cards, _ = p.Usage()
 	if size != nil {
-		if mustPass < 0 { // the first look
+		if calibrate {
 			first, err := p.Ask(ctx, passage(1, size.read), size.write, true)
 			if err != nil {
 				return out, err
@@ -765,11 +786,10 @@ func (e *Engine) try(ctx context.Context, m library.Model, rec llama.Recipe, goa
 			}
 			e.noteWrote(a.Wrote)
 			if says(a.Text, c.want) {
-				out.passed++
-				out.mask |= 1 << i
+				out.answers[i] = true
 			}
 		}
-		if !keepsAnswers(out.mask, mustPass) {
+		if !out.answers.retains(required) {
 			return out, errWrong
 		}
 	}
@@ -825,7 +845,7 @@ var writing = []string{
 }
 
 // checks have answers that are easy to test. They catch settings that make a model sloppy.
-var checks = []struct{ ask, want string }{
+var checks = [...]struct{ ask, want string }{
 	{"What is 17 + 26? Reply with only the number.", "43"},
 	{"Here is a list: river, stone, lantern, cloud. Reply with only the third word.", "lantern"},
 	{"Remember this: the harbour code is 7491.\n\n" + passage(99, 250) + "\n\nWhat is the harbour code? Reply with only the number.", "7491"},
