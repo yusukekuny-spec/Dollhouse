@@ -23,7 +23,7 @@ import (
 // copy, so the download can be deleted. When that is not possible, Saya simply
 // runs from where it is.
 func moveIn(home saya.Home, args []string) {
-	if os.Getenv("SAYA_STAY") != "" {
+	if os.Getenv("SAYA_STAY") != "" || !hasDesktop(os.Getenv) {
 		return
 	}
 	bin, how, err := install()
@@ -46,6 +46,12 @@ func moveIn(home saya.Home, args []string) {
 		err = syscall.Exec(bin, append([]string{bin, "open"}, args...), env)
 		fmt.Fprintln(os.Stderr, "Saya could not start from", bin+":", err)
 	}
+}
+
+// hasDesktop says whether there is a screen to show a menu on. Over SSH or
+// on a server there is none, so Saya is not added to a menu nobody sees.
+func hasDesktop(getenv func(string) string) bool {
+	return getenv("DISPLAY") != "" || getenv("WAYLAND_DISPLAY") != ""
 }
 
 // What install did with the program file.

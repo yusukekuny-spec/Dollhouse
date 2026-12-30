@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -150,7 +151,9 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 		if window {
 			if at := windowOfRunning(home, 10*time.Second); at != "" {
-				return open(home, at)
+				// Without a browser, as on a server, the address is enough.
+				showWindow(os.Stdout, func(link string) error { return open(home, link) }, at, at)
+				return nil
 			}
 			return errNoAnswer
 		}
@@ -208,10 +211,7 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 		at := e.WindowAddress()
 		// The launcher's code works for 30 seconds, and then the file has no use.
 		time.AfterFunc(40*time.Second, func() { home.RemoveLauncher(strings.TrimPrefix(at, address+"/open?c=")) })
-		if err := open(home, at+news()); err != nil {
-			fmt.Println("Open this address in a browser within 30 seconds:", at)
-			fmt.Println("It works once. Run saya again for a new one.")
-		}
+		showWindow(os.Stdout, func(link string) error { return open(home, link) }, at, at+news())
 	} else {
 		fmt.Println("To open its window, run saya.")
 	}
@@ -224,6 +224,15 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 	e.Close()
 	main.Close()
 	return err
+}
+
+// showWindow opens the window at link, or says where to open it by hand
+// when no browser can be opened, as on a computer without a screen.
+func showWindow(w io.Writer, show func(string) error, at, link string) {
+	if show(link) != nil {
+		fmt.Fprintln(w, "Open this address in a browser within 30 seconds:", at)
+		fmt.Fprintln(w, "It works once. Run saya again for a new one.")
+	}
 }
 
 // open shows Saya in a window of its own when a browser can do that, else in a tab.
