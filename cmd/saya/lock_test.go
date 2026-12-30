@@ -1,11 +1,15 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"dollhouse/engine/internal/machine"
 	"dollhouse/engine/internal/saya"
 )
 
@@ -71,5 +75,51 @@ func TestMakeHomeTightensAnOpenFolder(t *testing.T) {
 	}
 	if st, err := os.Stat(fresh); err != nil || st.Mode().Perm() != 0o700 {
 		t.Fatalf("a new folder is %v, %v", st, err)
+	}
+}
+
+func TestLockTaken(t *testing.T) {
+	home := saya.Home(t.TempDir())
+	if lockTaken(home) {
+		t.Fatal("no lock file, yet taken")
+	}
+	lock, err := os.OpenFile(home.Lock(), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if lockTaken(home) {
+		t.Fatal("a free lock counts as taken")
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if !lockTaken(home) {
+		t.Fatal("a taken lock counts as free")
+	}
+	// Asking must not keep the lock from the Saya that starts next.
+	syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	lockTaken(home)
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatalf("the lock stays taken after asking: %v", err)
+	}
+}
+
+// saya check writes nothing into Saya's folder, so it is safe while Saya runs.
+func TestCheckChangesNothing(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "saya")
+	fake := machine.Source{Root: t.TempDir(), Arch: "amd64",
+		Run:  func(string, ...string) (string, error) { return "", errors.New("not here") },
+		Free: func(string) (uint64, error) { return 50e9, nil }}
+	var err error
+	out := stdout(t, func() { err = check(saya.Home(home), fake) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Drive      50 GB free") || !strings.Contains(out, "Card       none found") {
+		t.Fatalf("check printed:\n%s", out)
+	}
+	if _, err := os.Stat(home); err == nil {
+		t.Fatal("check made Saya's folder")
 	}
 }

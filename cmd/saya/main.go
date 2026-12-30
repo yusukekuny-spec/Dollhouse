@@ -22,6 +22,7 @@ import (
 
 	"dollhouse/engine/internal/basalt"
 	"dollhouse/engine/internal/gateway"
+	"dollhouse/engine/internal/llama"
 	"dollhouse/engine/internal/machine"
 	"dollhouse/engine/internal/saya"
 )
@@ -98,7 +99,7 @@ func run(args []string) error {
 	case "serve":
 		return serve(home, *port, *network, *from, false)
 	case "check":
-		return check(home)
+		return check(home, machine.Live())
 	case "install":
 		bin, how, err := install()
 		switch {
@@ -424,12 +425,25 @@ func start(name string, args ...string) error {
 	return nil
 }
 
-func check(home saya.Home) error {
-	e, err := saya.New(home, machine.Live())
+// lockTaken says whether a Saya runs with this folder. It holds the lock for
+// no longer than it takes to ask.
+func lockTaken(home saya.Home) bool {
+	lock, err := os.Open(home.Lock())
 	if err != nil {
-		return err
+		return false
 	}
-	m, builds := e.Check()
+	defer lock.Close()
+	return syscall.Flock(int(lock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) != nil
+}
+
+// check reads the computer itself rather than starting an engine, which
+// could change Saya's records while another Saya runs with them.
+func check(home saya.Home, source machine.Source) error {
+	if lockTaken(home) {
+		fmt.Println("Saya is running; showing what it sees without changing its records.")
+	}
+	m := machine.Scan(source, home.Models())
+	builds := llama.Suitable(m)
 	fmt.Printf("System     %s\nProcessor  %s, %d cores\nMemory     %.0f GiB\nDrive      %.0f GB free\n", m.OS.Name, m.CPU.Model, m.CPU.Cores, machine.GiB(m.Memory.Usable()), float64(m.Disk.Free)/1e9)
 	for _, c := range m.Cards {
 		fmt.Printf("Card       %s, %.0f GiB\n", c.Name, machine.GiB(c.Memory))
