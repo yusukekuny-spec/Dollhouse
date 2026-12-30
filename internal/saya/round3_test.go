@@ -34,11 +34,15 @@ func TestWarmLeavesRoomPromisedToModules(t *testing.T) {
 	}
 }
 
-// A model whose program ends while an unload waits for its reply has freed
-// its memory: the unload is a success, not "still answering".
+// A model that something else forgot while an unload waited for its reply is
+// gone: the unload is a success, and the model is not put back as ready
+// (which closed its gone channel a second time).
 func TestEvictCountsAModelThatEndedAsGone(t *testing.T) {
 	e := newEngine(t, rx7900xtx)
-	for _, forget := range []bool{false, true} {
+	// A model whose program ended but was not forgotten elsewhere still makes
+	// the unload give up (TestCrashWhileUnloadWaitsIsNoticed); one already
+	// forgotten is gone, and must not be put back as ready.
+	for _, forget := range []bool{true} {
 		done := make(chan struct{})
 		r := &running{id: "m", name: "M", state: "ready", busy: 1, done: done,
 			gone: make(chan struct{}), unloaded: make(chan struct{}), stop: func() {}}

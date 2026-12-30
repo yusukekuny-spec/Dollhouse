@@ -757,10 +757,11 @@ func (e *Engine) evict(ctx context.Context, r *running, why string) error {
 				return nil // forgotten meanwhile: its memory is free, which is what was asked
 			}
 			select {
-			case <-r.done: // its program ended while it waited, so the room is free all the same
+			case <-r.done: // its program ended while it waited
+				// Forget it, but still give up: a reply to it is being written,
+				// and the caller tries again once that is done.
 				e.forgetLocked(r)
 				e.noteLocked("problem", "%s stopped unexpectedly. It is loaded again when it is next needed.", r.name)
-				return nil
 			default:
 				r.state = "ready"
 				close(r.gone)
