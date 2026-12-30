@@ -1,18 +1,27 @@
 <p align="center"><img src="docs/saya-banner.svg" width="100%" alt="Saya · Local AI for Linux"></p>
 
-<p align="center"><b>Run a model on your PC. Chat in Saya’s GTK desktop window or connect your apps to the same model.</b></p>
+<p align="center"><b>Plan a game, run local AI and share approved work with your own tools.</b></p>
 
-<p align="center">0.6.0 preview · Linux x86-64 · CachyOS and AppImage</p>
+<p align="center">0.10.0 preview · Linux x86-64 · CachyOS and AppImage</p>
 
 <p align="center">
   <a href="https://github.com/yusukekuny-spec/Saya/releases">Downloads</a> ·
   <a href="#get-started">Get started</a> ·
   <a href="#develop-a-game">Manager</a> ·
-  <a href="#connect-an-application">Connect an app</a> ·
+  <a href="docs/MODULES.md">Add a module</a> ·
   <a href="docs/TECHNICAL.md">Technical guide</a>
 </p>
 
 ## Why Saya?
+
+| Plan a project | Start with a game idea and turn it into a brief, tasks and review decisions. |
+| --- | --- |
+| **Manager** | Keep milestones, exclusions and decisions together. |
+| **Piya** | Choose interview topics, pause and resume, or export a developer prompt. |
+| **Developer** | Draft tasks and dependencies, approve dispatch and check evidence. |
+| **Module Workshop** | Register a worker or export a starter kit without installing executable code. |
+
+### Local inference
 
 | What you want to do | How Saya helps |
 | --- | --- |
@@ -27,12 +36,12 @@ Quit any running copy of Saya before installing. Choose one format. Both use the
 
 ### CachyOS
 
-[**Download Saya for CachyOS**](https://github.com/yusukekuny-spec/Saya/releases/download/v0.6.0-rc.1/saya-cachyos-0.6.0-1-x86_64.pkg.tar.zst) · Recommended
+[**Download Saya for CachyOS**](https://github.com/yusukekuny-spec/Saya/releases/download/v0.10.0-rc.1/saya-cachyos-0.10.0-1-x86_64.pkg.tar.zst) · Recommended
 
 Save it to Downloads, then run this command and open **Saya** from the applications menu.
 
 ```bash
-sudo pacman -U ~/Downloads/saya-cachyos-0.6.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ~/Downloads/saya-cachyos-0.10.0-1-x86_64.pkg.tar.zst
 ```
 
 <details>
@@ -46,9 +55,10 @@ Paste this block into Bash to download the package, verify its checksum, install
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   cd "$work"
-  pkg=saya-cachyos-0.6.0-1-x86_64.pkg.tar.zst
-  curl -fL -o "$pkg" "https://github.com/yusukekuny-spec/Saya/releases/download/v0.6.0-rc.1/saya-cachyos-0.6.0-1-x86_64.pkg.tar.zst"
-  echo "4f5389e9636bf0afe5333fa84036d4972d929b38295391416f6fb5b97c01e376  $pkg" | sha256sum -c -
+  pkg=saya-cachyos-0.10.0-1-x86_64.pkg.tar.zst
+  curl -fL -o "$pkg" "https://github.com/yusukekuny-spec/Saya/releases/download/v0.10.0-rc.1/saya-cachyos-0.10.0-1-x86_64.pkg.tar.zst"
+  curl -fL -o SHA256SUMS https://github.com/yusukekuny-spec/Saya/releases/download/v0.10.0-rc.1/SHA256SUMS
+  sha256sum --ignore-missing -c SHA256SUMS
   sudo pacman -U "./$pkg"
 ) && /usr/bin/saya
 ```
@@ -66,7 +76,7 @@ To run at login, quit Saya and run `systemctl --user enable --now saya.service`.
 
 ### AppImage
 
-[Download the AppImage](https://github.com/yusukekuny-spec/Saya/releases/download/v0.6.0-rc.1/Saya-0.6.0-x86_64.AppImage)
+[Download the AppImage](https://github.com/yusukekuny-spec/Saya/releases/download/v0.10.0-rc.1/Saya-0.10.0-x86_64.AppImage)
 
 In your file manager, open **Properties → Permissions**, allow execution, then double-click Saya.
 
@@ -78,12 +88,12 @@ Requires Python 3, PyGObject, GTK 4 and WebKitGTK 6.0.
 From the download folder, run the following in Bash.
 
 ```bash
-echo "02418f840ccec03e9ce4152d5115c10fa7284bfdc062c80f7c75e036849cd543  Saya-0.6.0-x86_64.AppImage" | sha256sum -c - &&
-chmod +x Saya-0.6.0-x86_64.AppImage &&
-./Saya-0.6.0-x86_64.AppImage
+curl -fL https://github.com/yusukekuny-spec/Saya/releases/download/v0.10.0-rc.1/SHA256SUMS | grep -F '  Saya-0.10.0-x86_64.AppImage' | sha256sum -c - &&
+chmod +x Saya-0.10.0-x86_64.AppImage &&
+./Saya-0.10.0-x86_64.AppImage
 ```
 
-If FUSE is unavailable, run `./Saya-0.6.0-x86_64.AppImage --appimage-extract-and-run`.
+If FUSE is unavailable, run `./Saya-0.10.0-x86_64.AppImage --appimage-extract-and-run`.
 
 
 
@@ -106,13 +116,18 @@ On CachyOS install them with `sudo pacman -S --needed python-gobject gtk4 webkit
 
 Without a registered tray, closing a desktop session requests shutdown. A separately started `saya serve` session stays headless until you explicitly quit.
 
-> **Preview status** · These packages have not been runtime-tested. The [Radeon engine recommendations](docs/TECHNICAL.md#models-and-hardware) are defaults awaiting hardware verification.
+> **Preview status** · Verify GPU, desktop and specialist behavior on your machine before production use. The [Radeon engine recommendations](docs/TECHNICAL.md#models-and-hardware) are defaults awaiting hardware verification.
 
 ## Develop a game
 
-Open **Manager → Develop a game**. Start with a title, describe the player’s goal and choose what belongs in the first playable build. Save your work before leaving. Manager can resume the most recently saved active project, archive a project or restore it.
+1. Open **Manager → Develop a game**. A title is enough to save a project.
+2. Pick a Piya interview depth. Quick asks 20 questions. Exhaustive adds follow-ups for up to 400. Turn off irrelevant topics and **Save project** before you leave.
+3. In **Developer**, draft tasks from milestones or preview a plan from a local model. Check the proposed target and exactly what you want to share.
+4. Open **Module Workshop** to add a worker. Return to the task, choose **Approve and send**, then refresh for evidence. Accept it, request changes or draft a separate QA review.
 
-Use **Copy brief** for a Markdown handoff. **Review** sends the draft to a local model you select. Review suggestions remain separate from your decisions. Milestone owners are labels. Automated interviews and game production are planned for later releases.
+[Follow the first worker walkthrough](docs/MODULES.md) · [Read the readiness review](docs/READINESS.md)
+
+**What runs today?** The bundled Python client supports a Fyia scene inspection, Misa image input and Sadi clip input when those tools are installed. Caro and Fyia scene authoring use manual handoffs. You control execution and review.
 
 ## Diagnose a problem
 

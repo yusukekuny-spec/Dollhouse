@@ -20,8 +20,7 @@ jobs:
           go-version: '1.25.x'
           cache: false
       - run: |
-          node --check --input-type=module < internal/saya/ui/saya.js
-          node --check --input-type=module < internal/saya/ui/manager.js
+          for script in internal/saya/ui/*.js; do node --check --input-type=module < "$script"; done
           bash scripts/release-linux.sh both
       - uses: actions/upload-artifact@v4
         with:
@@ -33,6 +32,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -42,9 +42,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Require a green readiness run on the exact source parent, with
+          # only packaging and documentation changes in this release commit.
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.parents[0].sha')
+          for attempt in {1..60}; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/readiness.yml/runs?head_sha=$ref&event=push" --jq '.workflow_runs[0].conclusion // "pending"')
+            if [[ "$result" == success ]]; then break; fi
+            if [[ "$result" != pending ]]; then echo "Readiness: $result"; exit 1; fi
+            sleep 10
+          done
+          test "$result" = success
           cd dist
           sha256sum -c SHA256SUMS
-          gh release create v0.6.0-rc.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Saya 0.6.0 RC 1 · Linux x86-64" \
-            --notes 'Manager game briefs, local project storage, diagnostic reports, compatible engine selection, startup checks and opt-in module messaging. Piya interviews and automated execution are future work. Quit the old instance before upgrading. No Chromium. AppImage needs system Python 3, PyGObject, GTK 4 and WebKitGTK 6.0. Choose the AppImage (chmod +x) or the native CachyOS package (sudo pacman -U). Quit any existing instance first. Engines and model weights are installed during setup. Caldera needs Git and a C++ compiler. No runtime or GPU tests were run for this preview.' \
+          gh release create v0.10.0-rc.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Saya 0.10.0 RC 1 · Linux x86-64" \
+            --notes 'Manager and Piya interviews, Developer task plans, Workshop starter kits and independent QA. Use a trusted worker and review evidence before accepting tasks. Fyia scene authoring and Caro use manual handoffs. Live specialist tools and desktop GPU behavior still require local validation. Quit older versions before updating. AppImage requires Python 3, PyGObject, GTK 4 and WebKitGTK 6.0.' \
             *.AppImage *.pkg.tar.zst SHA256SUMS

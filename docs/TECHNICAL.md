@@ -102,6 +102,11 @@ Each module can hold one lease within its configured memory limits. Renew leases
 
 ## Manager projects
 
+See the [module onboarding guide](MODULES.md) for worker registration, approvals and delivery. Back up `work.json` with the project files. Piya stores depth, selected topics, resume position and answers in each project. Changing depth preserves answers. Excluding a topic removes it from the generated prompt. Quick presents one primary question per topic, Standard three, Detailed five and Exhaustive up to three additional questions per answered primary question.
+
+Developer’s optional local planner receives the saved brief and target names. It accepts a list of up to 12 proposed tasks. Every item must have a known module and capability, a description and acceptance criteria. Saving creates sequential drafts. For parallel work add individual tasks and explicitly choose prerequisites. Registration is required before dispatch. The planner never runs generated shell commands.
+
+
 The built-in Manager is available before engine setup. The Manager API example under Modules is a separate integration slot. Projects are JSON files under `projects/` in the Saya data directory. Back up that folder before moving to another machine. Archive keeps the project and its decision history. Save explicitly before closing the window. Concurrent edits are rejected if the saved revision has changed.
 
 A review uses the chosen local chat model. It includes unsaved brief fields, the decision history and milestone descriptions. Suggestions remain in the window until you leave the project or save it. Copy useful comments into Resume notes before saving. Assigning a milestone records intent only.

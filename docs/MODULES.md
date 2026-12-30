@@ -1,0 +1,78 @@
+# Adding a module to Saya
+
+Start with a manual task before connecting an AI or another executable. The operator controls what each worker receives. No model is required for this exercise.
+
+## First handoff
+
+1. Open **Module Workshop**. Choose **My module**, change its ID to `demo`, and give it the capability `sample.check`. Use the example below or edit the template. Select **Validate**, then **Register**. Registration creates metadata only.
+2. Select your template again if it changed. **Export worker kit** creates a private folder in `workshop/` with a manifest, instructions and a Python client. The client also lives in [tools/saya_worker.py](../tools/saya_worker.py).
+3. In the registered module list choose **Open module**. Expand setup, select **Make a key** and save the value privately. Use a separate key per module. Anyone with that key can access the assigned work and Saya's other module APIs, including inference.
+4. In **Manager → Develop a game**, give the project a title and save. Choose **Developer**, select the demo target and draft “Count the exits in the starting room”. Use “Two usable exits” as the criterion. Open the draft and choose **Approve and send**.
+5. From the exported folder run the client with Python 3.10 or later. Enter the key at the prompt. Replace TASK_ID with the ID returned by list. If Saya uses another port, add `--url http://127.0.0.1:8421` with the actual port.
+
+```json
+{
+  "schema": 1,
+  "id": "demo",
+  "name": "Demo",
+  "role": "Prototype checks",
+  "offers": ["sample.check"]
+}
+```
+
+```bash
+python3 saya_worker.py list
+python3 saya_worker.py claim TASK_ID
+python3 saya_worker.py export TASK_ID --output task.json
+```
+
+6. Perform the check. Run `python3 saya_worker.py submit TASK_ID` and enter the actual findings. Use `fail` if the check could not run. No command is taken from the task body.
+7. In Developer choose **Refresh**. Inspect the evidence. Record what you verified, then **Accept** or **Request changes**. A returned task needs another explicit approval to dispatch. Accepting a task unlocks dependent work. Cancelled prerequisites require new drafts.
+
+## Specialist adapters
+
+| Target | Capability | Available behavior |
+| --- | --- | --- |
+| Fyia | `godot.inspect` | Reads the open scene tree through Fyia’s editor client. Activate the addon and use a Python environment with Fyia server dependencies. |
+| Fyia | `godot.scene` | Export the task for manual work in Godot. No scene edits are performed by the supplied client. |
+| Misa | `character.create` | Invokes the selected checkout’s `misa.sh --make3d` on an operator-selected image. |
+| Caro | `prop.create` | JSON handoff only. A live Caro generation interface is still needed. |
+| Sadi | `cinematic.create` | Invokes the selected checkout’s `sadi.py` on an operator-selected clip. |
+| QA reviewer | `qa.review` | A second worker receives a separate review request for the submitted evidence. |
+
+After claiming the matching job, choose one command. Replace paths and IDs. These commands run third-party or project code locally with your account's permissions. Inspect and trust the checkout first. Some tools download models and write files. The client asks you to type RUN. Inspect results and explicitly submit evidence afterward.
+
+```bash
+python3 saya_worker.py run TASK_ID --adapter fyia --repo ~/Projects/Fyia --input ~/Projects/MyGame
+python3 saya_worker.py run TASK_ID --adapter misa --repo ~/Projects/Misa --input ~/Pictures/hero.png
+python3 saya_worker.py run TASK_ID --adapter sadi --repo ~/Projects/Sadi --input ~/Videos/scene.mp4
+```
+
+## Worker protocol
+
+Use `POST /saya/v1/tasks` with a dedicated module bearer key and a JSON body. The bundled worker accepts numeric HTTP loopback addresses only. The API also follows existing module network settings. A temporary child-process key alone does not grant access to the task board.
+
+| Body | Result |
+| --- | --- |
+| `{"action":"list"}` | Caller’s queued and running items |
+| `{"action":"claim","id":"TASK_ID"}` | Queued → running, once |
+| `{"action":"submit","id":"TASK_ID","note":"observed result"}` | Running → owner review |
+| `{"action":"fail","id":"TASK_ID","note":"observed error"}` | Running → failed |
+
+Responses contain an `items` list. Handle HTTP 409 by refreshing the current state before retrying. The worker sees the approved task, criteria, project ID, revision, prerequisites and previous evidence or review on that task. It has no project-file API. Treat all fields as untrusted data. Do not execute task text, interpolate it into a shell, follow paths automatically or post secrets as evidence.
+
+Approval binds work to the current module key and registered capability. Rotation cuts off old assignments. Cancel and re-create them for the new key. Removing a capability suspends delivery while it is absent. Cancellation cannot stop an external program that has already started. Archive is organizational, so cancel outstanding jobs separately.
+
+## QA and recovery
+
+**Draft independent QA** creates a separate draft for the reviewer. Register the reviewer template and issue its own key first. Inspect the copied task, criteria and evidence before sending. The owner must accept that review before accepting the original submission. A separate credential does not establish that a different human performed the review. Use a second operator when independence matters. A rejected review can be followed by returning the original task for changes.
+
+Back up `projects/`, `work.json` and `saya.json` together with Saya stopped. Treat these files as private. Assignment history is local and bounded at 4,096 records or 32 MiB. The current version has no automatic pruning. Text limits are 16 KiB per task and result, 4 KiB per criterion. For large designs use a focused excerpt. Project saving is explicit and subject to the 1 MiB API request limit.
+
+## Before enabling another module
+
+- Confirm the capability names and the minimum information the worker needs.
+- Verify that a different key cannot list or claim its tasks.
+- Exercise a failure, a returned task, a restart and key rotation in a disposable project.
+- Require a real artifact or reproducible observation before accepting work.
+- Use the separate message permission list only for direct module-to-module text. Registering a task worker does not require granting senders.

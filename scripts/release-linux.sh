@@ -36,7 +36,7 @@ if [[ $target != cachyos ]]; then
     assets+=("$name")
 fi
 if [[ $target != appimage ]]; then
-    cp packaging/cachyos/{PKGBUILD,saya,saya.service} packaging/linux/saya.desktop README.md "$work/"
+    cp packaging/cachyos/{PKGBUILD,saya,saya.service} packaging/linux/saya.desktop README.md docs/{TECHNICAL,MODULES,READINESS}.md docs/saya-banner.svg "$work/"
     cp internal/saya/ui/icon.svg "$work/saya.svg"
     name="saya-cachyos-$version-1-x86_64.pkg.tar.zst"
     if command -v makepkg >/dev/null; then
@@ -45,7 +45,7 @@ if [[ $target != appimage ]]; then
         docker run --rm -v "$work:/input" archlinux:base-devel bash -euc '
             useradd -m builder
             mkdir /home/builder/pkg
-            cp /input/{PKGBUILD,saya-bin,saya,saya.service,saya.svg,saya.desktop,README.md} /home/builder/pkg/
+            cp /input/{PKGBUILD,saya-bin,saya,saya.service,saya.svg,saya.desktop,README.md,TECHNICAL.md,MODULES.md,READINESS.md,saya-banner.svg} /home/builder/pkg/
             chown -R builder:builder /home/builder/pkg
             cd /home/builder/pkg
             runuser -u builder -- makepkg --nodeps --clean
