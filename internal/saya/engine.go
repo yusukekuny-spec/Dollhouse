@@ -230,6 +230,7 @@ func (e *Engine) Close() {
 		go func() { defer wg.Done(); s() }()
 	}
 	wg.Wait()
+	e.journal.wait() // the last events are in the log before Close returns
 }
 
 func (e *Engine) lastModel() string {

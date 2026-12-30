@@ -18,16 +18,18 @@ const journalLimit = 5 << 20
 // becomes saya.log.1, replacing the one before, so at most two are kept.
 // Only the user can read it.
 type journal struct {
-	mu    sync.Mutex
-	path  string
-	limit int64
-	f     *os.File
-	size  int64
-	queue chan string // events waiting to be written, so a slow disk never holds the engine
+	mu     sync.Mutex
+	path   string
+	limit  int64
+	f      *os.File
+	size   int64
+	queue  chan string   // events waiting to be written, so a slow disk never holds the engine
+	done   chan struct{} // closed when run has written the last of them
+	closed bool          // after run ends, lines are dropped so the folder can go
 }
 
 func newJournal(dir string) *journal {
-	return &journal{path: filepath.Join(dir, "saya.log"), limit: journalLimit, queue: make(chan string, 256)}
+	return &journal{path: filepath.Join(dir, "saya.log"), limit: journalLimit, queue: make(chan string, 256), done: make(chan struct{})}
 }
 
 // Write adds p to the log as it is; the web servers' log lines carry their own
@@ -40,6 +42,9 @@ func (j *journal) Write(p []byte) (int, error) {
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.closed {
+		return len(p), nil
+	}
 	if j.f == nil {
 		if err := j.openLocked(); err != nil {
 			return 0, err
@@ -96,6 +101,7 @@ func (j *journal) add(ev Event) {
 
 // run writes queued events until ctx ends, then what is left, and closes the file.
 func (j *journal) run(ctx context.Context) {
+	defer close(j.done)
 	for {
 		select {
 		case line := <-j.queue:
@@ -111,11 +117,19 @@ func (j *journal) run(ctx context.Context) {
 						j.f.Close()
 						j.f = nil
 					}
+					j.closed = true
 					j.mu.Unlock()
 					return
 				}
 			}
 		}
+	}
+}
+
+// wait returns once run has ended, after the engine's context was cancelled.
+func (j *journal) wait() {
+	if j != nil {
+		<-j.done
 	}
 }
 
