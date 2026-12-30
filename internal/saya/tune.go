@@ -418,7 +418,7 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause f
 	if err := pause(); err != nil {
 		return rec, err
 	}
-	baseEval, baseEvalErr := e.suiteRun(ctx, m, best, nil)
+	baseEval, baseEvalErr := e.suiteRun(ctx, m, best)
 	rec.Quality = qualityLine(baseEval, baseEvalErr, "the starting settings")
 	bestLabel := ""
 
@@ -536,7 +536,7 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause f
 		keptHeadsUp := "" // what the suite could not ask, when the change was kept anyway
 		if keep {
 			say("Asking the private questions of the best change", planned+1)
-			winEval, winErr := e.suiteRun(ctx, m, best, nil) // pause ran before the confirming rounds; see the start's suite
+			winEval, winErr := e.suiteRun(ctx, m, best) // pause ran before the confirming rounds; see the start's suite
 			rec.Quality += "; " + qualityLine(winEval, winErr, "the best change")
 			refuse, note := qualityGate(baseEval, baseEvalErr, winEval, winErr)
 			if refuse {

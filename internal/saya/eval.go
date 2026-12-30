@@ -102,22 +102,16 @@ func needlePrompt(seed int64, depth, at int, code string) string {
 }
 
 // suiteAsker asks the questions of a running engine process, one at a time.
-// Between questions it calls pause, the same seam the trials call, so that
-// tuning a model at the user's asking lets waiting requests through while
-// the questions are asked. What the questions write is counted for the
-// energy view, as any other answer's is; see noteWrote.
+// The suite keeps the room for its whole run, so that nothing else loads
+// beside its engine process and its measurement is clean; requests that come
+// meanwhile wait until it is done. What the questions write is counted for
+// the energy view, as any other answer's is; see noteWrote.
 type suiteAsker struct {
 	p     *llama.Process
-	pause func() error
 	wrote func(int64)
 }
 
 func (a suiteAsker) Ask(ctx context.Context, prompt string, tokens int) (string, error) {
-	if a.pause != nil {
-		if err := a.pause(); err != nil {
-			return "", err
-		}
-	}
 	q, cancel := context.WithTimeout(ctx, answerLimit)
 	defer cancel()
 	r, err := a.p.Ask(q, prompt, tokens, false)
@@ -132,7 +126,7 @@ func (a suiteAsker) Ask(ctx context.Context, prompt string, tokens int) (string,
 // questions alone and stopped after; nothing of the run is kept but the
 // report. An error means the suite did not run at all, which the record
 // must say instead of passing.
-func (e *Engine) suiteRun(ctx context.Context, m library.Model, rec llama.Recipe, pause func() error) (eval.Result, error) {
+func (e *Engine) suiteRun(ctx context.Context, m library.Model, rec llama.Recipe) (eval.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, suiteBudget)
 	defer cancel()
 	p, err := e.run(ctx, m, rec, filepath.Join(e.Home.Logs(), m.ID+".suite.log"))
@@ -141,7 +135,7 @@ func (e *Engine) suiteRun(ctx context.Context, m library.Model, rec llama.Recipe
 	}
 	defer p.Stop()
 	questions, dropped := suiteFit(rec)
-	res, err := eval.Run(ctx, suiteAsker{p: p, pause: pause, wrote: e.noteWrote}, m.Name, questions)
+	res, err := eval.Run(ctx, suiteAsker{p: p, wrote: e.noteWrote}, m.Name, questions)
 	res.Dropped = dropped
 	return res, err
 }
