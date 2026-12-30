@@ -66,7 +66,10 @@ Acceptance|What proves the prototype is enjoyable?|Which failures block a releas
       host.onclick=e=>{
         const nav=e.target.dataset.nav;
         if(!nav || !x) return;
-        if(["Ask later","You decide","Skip"].includes(nav)) a[x.id]=nav;
+        if(["Ask later","You decide","Skip"].includes(nav)) {
+          if(a[x.id]?.trim() && a[x.id]!==nav && !confirm("Replace the current answer with "+nav+"?"))return;
+          a[x.id]=nav;
+        }
         const rows=questions(i), j=rows.findIndex(y=>y.id===x.id);
         const remaining=[...rows.slice(j+1),...rows.slice(0,j+1)];
         const dest=nav==="Next unanswered" ? remaining.find(y=>!a[y.id] || a[y.id]==="Ask later") : rows[j+(nav==="Back"?-1:1)];

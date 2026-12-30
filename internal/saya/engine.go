@@ -100,6 +100,7 @@ type Engine struct {
 	warm         *warmNote               // the last predictive load try, however it went
 	jobs         map[string]*Job
 	tuning       *tuning
+	starts       sync.WaitGroup // model startup can outlive a cancelled caller
 	tunes        sync.WaitGroup // the tuning under way, with the loads after it; Close waits for it
 	events       []Event
 	strataBase   *strata.Engine
@@ -224,6 +225,9 @@ func (e *Engine) Close() {
 	e.mu.Lock()
 	e.mu.Unlock()
 	e.tunes.Wait()
+	// No new startup can pass the context check under mu after cancellation.
+	// Drain starts before collecting stop callbacks or closing the log directory.
+	e.starts.Wait()
 	e.mu.Lock()
 	var stops []func()
 	for _, r := range e.running {
@@ -841,6 +845,10 @@ func (e *Engine) hold(ctx context.Context, id string) (*running, error) {
 func (e *Engine) holdWith(ctx context.Context, id, class string) (*running, error) {
 	for {
 		e.mu.Lock()
+		if err := e.ctx.Err(); err != nil {
+			e.mu.Unlock()
+			return nil, err
+		}
 		r := e.running[id]
 		if r == nil {
 			if e.struggling {
@@ -854,7 +862,11 @@ func (e *Engine) holdWith(ctx context.Context, id, class string) (*running, erro
 			}
 			r = &running{id: id, name: m.Name, server: server, class: class, state: "loading", ready: make(chan struct{}), gone: make(chan struct{}), unloaded: make(chan struct{}), used: time.Now()}
 			e.running[id] = r
-			go e.start(r, m)
+			e.starts.Add(1)
+			go func() {
+				defer e.starts.Done()
+				e.start(r, m)
+			}()
 		}
 		state, ready, gone := r.state, r.ready, r.gone
 		if state == "ready" {

@@ -36,7 +36,10 @@
       if(action==="register"&&!confirm("Register "+v.id+" with "+v.offers.join(", ")+"? Existing launch settings stay unchanged."))return;
       const result=await send("workshop/"+action,v);
       if(action==="export"){$("workNote").textContent="Kit saved in "+result.folder;return;}
-      S=await send("state",undefined,"GET");drawSide();await acts.workshop();$("workNote").textContent="Registered "+v.id+". Open the module below to create its key.";
+      S=await send("state",undefined,"GET");drawSide();await acts.workshop();
+      $("manifest").value=JSON.stringify(v,null,2);
+      $("preset").value=String(presets.findIndex(p=>p[0]===v.id));
+      $("workNote").textContent="Registered "+v.id+". Open the module below to create its key.";
     }
   });
 })();

@@ -36,5 +36,14 @@ jobs:
           if test -f tools/saya_worker_test.py; then python3 -m unittest discover -s tools -p 'saya_worker_test.py'; fi
       - run: go test -v -timeout 90s ./internal/saya -run 'TestBoardWorkflow|TestWorkspaceOwnerBoundaries'
       - run: go vet ./...
-      - run: go test -timeout 12m ./...
+      - name: Run complete Go suite
+        run: |
+          go test -timeout 12m ./internal/saya -run '^TestTuningDoesNotKeepNoise
+      - run: node --test tools/chat-stream.test.mjs
+ &
+          slow=$!
+          go test -timeout 12m ./... -skip '^TestTuningDoesNotKeepNoise
+      - run: node --test tools/chat-stream.test.mjs
+
+          wait "$slow"
       - run: node --test tools/chat-stream.test.mjs
