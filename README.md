@@ -2,7 +2,7 @@
 
 <p align="center"><b>Run a model on your PC. Chat in Saya’s GTK desktop window or connect your apps to the same model.</b></p>
 
-<p align="center">0.4.4 preview · Linux x86-64 · CachyOS and AppImage</p>
+<p align="center">0.4.5 preview · Linux x86-64 · CachyOS and AppImage</p>
 
 <p align="center">
   <a href="https://github.com/yusukekuny-spec/Saya/releases">Downloads</a> ·
@@ -26,6 +26,8 @@ Quit any running copy of Saya before installing. Choose one format. Both use the
 
 ### CachyOS
 
+**Upgrading from a Chromium shortcut?** Choose **Quit Saya**, then unpin the old shortcut. After installation, launch `/usr/bin/saya` and pin the new window. If two menu entries appear, open the packaged one with `gtk-launch io.github.yusukekuny_spec.Saya`.
+
 **Recommended on CachyOS.** Paste this block into Bash to download the package, verify its checksum, install desktop dependencies and open Saya. Next time, launch **Saya** from the applications menu.
 
 ```bash
@@ -34,14 +36,14 @@ Quit any running copy of Saya before installing. Choose one format. Both use the
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   cd "$work"
-  pkg=saya-cachyos-0.4.4-1-x86_64.pkg.tar.zst
-  curl -fL -o "$pkg" "https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.4-rc.1/saya-cachyos-0.4.4-1-x86_64.pkg.tar.zst"
-  echo "6d21880b418761bfa93c49e3557e03c5b4c2bce1535e08f82b88b507b8e6b310  $pkg" | sha256sum -c -
+  pkg=saya-cachyos-0.4.5-1-x86_64.pkg.tar.zst
+  curl -fL -o "$pkg" "https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.5-rc.1/saya-cachyos-0.4.5-1-x86_64.pkg.tar.zst"
+  echo "8a49b3028f9c9e9af292c91066e8b46198d72328c4ebdbf2be26156c5391b865  $pkg" | sha256sum -c -
   sudo pacman -U "./$pkg"
 ) && /usr/bin/saya
 ```
 
-Prefer to [download the package yourself](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.4-rc.1/saya-cachyos-0.4.4-1-x86_64.pkg.tar.zst)? From your download folder run `sudo pacman -U ./saya-cachyos-0.4.4-1-x86_64.pkg.tar.zst`.
+Prefer to [download the package yourself](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.5-rc.1/saya-cachyos-0.4.5-1-x86_64.pkg.tar.zst)? From your download folder run `sudo pacman -U ./saya-cachyos-0.4.5-1-x86_64.pkg.tar.zst`.
 
 To run at login, quit Saya and run `systemctl --user enable --now saya.service`. To remove the package, stop and disable the service if enabled, then run `sudo pacman -R saya-cachyos`.
 
@@ -49,15 +51,15 @@ To run at login, quit Saya and run `systemctl --user enable --now saya.service`.
 
 Saya uses GTK 4 and an embedded WebKitGTK view. It never launches Chromium. The AppImage requires system Python 3, PyGObject, GTK 4 and WebKitGTK 6.0. On CachyOS install them with `sudo pacman -S --needed python-gobject gtk4 webkitgtk-6.0`. The native package handles these dependencies automatically.
 
-[Download the AppImage](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.4-rc.1/Saya-0.4.4-x86_64.AppImage)
+[Download the AppImage](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.5-rc.1/Saya-0.4.5-x86_64.AppImage)
 
 ```bash
-echo "dca1b38a576eaf9b4950849ad08bfebfa21d2eb6cf77d376829e32fc677df28a  Saya-0.4.4-x86_64.AppImage" | sha256sum -c - &&
-chmod +x Saya-0.4.4-x86_64.AppImage &&
-./Saya-0.4.4-x86_64.AppImage
+echo "90ac7daea0a84c78513686a12d64652a087d1b4e6b0c633bb2b307b681234453  Saya-0.4.5-x86_64.AppImage" | sha256sum -c - &&
+chmod +x Saya-0.4.5-x86_64.AppImage &&
+./Saya-0.4.5-x86_64.AppImage
 ```
 
-If FUSE is unavailable, run `./Saya-0.4.4-x86_64.AppImage --appimage-extract-and-run`.
+If FUSE is unavailable, run `./Saya-0.4.5-x86_64.AppImage --appimage-extract-and-run`.
 
 ### Your first chat
 
