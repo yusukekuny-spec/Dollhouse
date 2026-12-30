@@ -66,6 +66,14 @@ func (e *Engine) registry(w http.ResponseWriter, r *http.Request) {
 		if s.Registry == nil {
 			s.Registry = map[string]manifest{}
 		}
+		prior := s.Registry[b.ID]
+		if len(prior.From)>0 && len(b.From)>0 {
+			for _,name := range b.Offers {
+				if !slices.Contains(prior.Offers,name) {
+					return errors.New("clear existing senders before adding capabilities")
+				}
+			}
+		}
 		s.Registry[b.ID] = manifest{b.Offers, b.From}
 		e.pruneMailLocked(time.Now())
 		return nil

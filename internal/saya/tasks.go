@@ -84,7 +84,9 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem,error) {
   return nil,errors.New("worker action not allowed")
  }
  e.mu.Lock()
- defer e.mu.Unlock()
+ locked:=true
+ defer func(){if locked {e.mu.Unlock()}}()
+ save:=func()error{locked=false;e.mu.Unlock();return e.writeBoard(jobs)}
  if worker!="" {
   m,ok:=e.moduleLocked(worker)
   if !ok || m.KeyHash=="" || m.KeyHash!=hashKey(key){return nil,errors.New("use the current dedicated module key")}
@@ -120,7 +122,7 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem,error) {
    x.State,x.Evidence,x.Review="draft","",""
    jobs=append(jobs,assignment{workItem:x})
   }
-  return nil,e.writeBoard(jobs)
+  return nil,save()
  }
  if len(b.Note)>16384{return nil,errors.New("limit the result to 16 KiB")}
  for i:=range jobs {
@@ -149,7 +151,7 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem,error) {
    review:=workItem{ID:j.QA,Project:p.ID,Revision:p.Revision,Module:"reviewer",Capability:"qa.review",State:"draft",Updated:now,
     Task:"Evaluate this submission independently. Report unmet criteria and observations.\n"+j.Task+"\nSubmitted evidence:\n"+j.Evidence,Criteria:j.Criteria}
    jobs=append(jobs,assignment{workItem:review})
-   return nil,e.writeBoard(jobs)
+   return nil,save()
   case "accept","return":
    if b.Action=="accept" && j.QA!="" && !slices.ContainsFunc(jobs,func(x assignment)bool{return x.ID==j.QA && x.State=="accepted"}){return nil,errors.New("finish the independent QA review first, or return the task for changes")}
    if b.Action=="return"{j.QA=""}
@@ -162,7 +164,7 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem,error) {
   default: return nil,errors.New("unknown task action")
   }
   j.Updated=now
-  return []workItem{j.workItem},e.writeBoard(jobs)
+  return []workItem{j.workItem},save()
  }
  return nil,errors.New("task unavailable")
 }

@@ -696,7 +696,7 @@ document.addEventListener("click", async (e) => {
   if (!b || b.disabled || (document.body.classList.contains("gone") && b.dataset.act !== "skip")) return;
   if (b.tagName === "BUTTON") e.preventDefault();
   fail(null);
-  try { await acts[b.dataset.act](b.dataset.id); } catch (x) { if ($("workspace")?.open) { $("panelStatus").textContent = x.message; return; } fail({ act: b.dataset.act, id: b.dataset.id, text: x.message }); }
+  try { await acts[b.dataset.act](b.dataset.id); } catch (x) { if ($("workspace")?.open) { $("panelStatus").textContent = x.message; $("panelStatus").scrollIntoView({block:"nearest"}); return; } fail({ act: b.dataset.act, id: b.dataset.id, text: x.message }); }
 });
 document.addEventListener("change", (e) => { if (e.target.form?.dataset.form === "settings") e.target.form.requestSubmit(); });
 document.addEventListener("change", (e) => { if (e.target.name === "first") { picked = e.target.value; draw(); } });

@@ -23,3 +23,11 @@ test("workspace scripts load in a single classic script environment",()=>{
  for(const [,file] of read("index.html").matchAll(/<script src="([^"]+)"/g))vm.runInContext(read(file),context,{filename:file});
  for(const action of ["projects","developer","workshop","report","taskAction","reviewProject","copyPrompt"])assert.equal(vm.runInContext("typeof acts."+action,context),"function");
 });
+
+test("planning accepts only declared targets and data fields",()=>{
+ const parse=vm.runInNewContext(read("developer.js").replace("return async(p,show,brief)=>","return parsePlan; return async(p,show,brief)=>")+";Developer",{acts:{}});
+ const choices=[["misa","character.create"]];
+ const x={task:"hero",criteria:"rigged",module:"misa",capability:"character.create"};
+ assert.equal(parse(JSON.stringify([x]),choices).length,1);
+ for(const wrong of [{module:"fyia"},{command:"run"},{criteria:""}])assert.throws(()=>parse(JSON.stringify([{...x,...wrong}]),choices));
+});

@@ -90,7 +90,7 @@
   Object.assign(acts, {
     dismissPanel() { if (leave()) section().close(); },
     async developer() {
-      if(dirty) throw Error("Save your project before opening Developer.");
+      if(dirty) { $("panelStatus").textContent="Save your changes before opening Developer."; $("panelStatus").scrollIntoView(); return; }
       await Developer(project,show,brief());
     },
     async projects() {
@@ -105,7 +105,7 @@
         ${skipped ? "<p>Unreadable project files preserved: "+skipped+"</p>":""}`);
     },
     newGame() { edit({title:"",brief:{},decisions:[],steps:starter.map(task=>({task,owner:"",done:false}))}); },
-    async openProject(id) { edit(await send("projects/"+id,undefined,"GET")); },
+    async openProject(id) { if(!leave()) return; edit(await send("projects/"+id,undefined,"GET")); },
     addStep() { $("steps").insertAdjacentHTML("beforeend",taskRow({task:"",owner:""})); dirty=true; },
     saveProject() { return save(false); },
     archiveProject() { return save(true); },

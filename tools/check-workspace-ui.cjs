@@ -4,7 +4,7 @@ const {webkit}=require('playwright'),fs=require('fs'),assert=require("node:asser
  try{
  const page=await browser.newPage({viewport:{width:1150,height:760}});
  const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.log(e.stack.slice(0,330))});page.setDefaultTimeout(8000);
- const S={ready:true,beginning:false,models:[],jobs:[],modules:[],catalog:[],unfit:[],settings:{},computer:{cards:[],memory:32000,available:24000},builds:[],events:[],leases:[],warnings:[],energy:{}};
+ const S={ready:true,beginning:false,models:[],jobs:[],modules:[],catalog:[],unfit:[],settings:{folders:[],goal:"balanced",no_images:[]},computer:{cards:[],memory:32000,available:24000},builds:[],events:[],leases:[],warnings:[],energy:{}};
  let p=null,jobs=[];
  await page.route('**/*',async route=>{
  let r=route.request(),f=new URL(r.url()).pathname.slice(1)||'index.html';
