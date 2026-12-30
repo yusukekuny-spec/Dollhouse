@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -47,6 +48,9 @@ func main() {
 	}
 }
 
+// The commands, for telling a misplaced one from any other word.
+var commands = []string{"open", "serve", "check", "install", "help"}
+
 func run(args []string) error {
 	command := "open"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -62,6 +66,14 @@ func run(args []string) error {
 			return nil
 		}
 		return err
+	}
+	if rest := f.Args(); len(rest) > 0 {
+		return leftover(command, args, rest)
+	}
+	switch command {
+	case "help":
+		fmt.Print(help)
+		return nil
 	}
 	home, err := saya.DefaultHome()
 	if err != nil {
@@ -93,11 +105,19 @@ func run(args []string) error {
 			fmt.Println("Saya is in your applications menu now. The program is", bin)
 		}
 		return err
-	case "help":
-		fmt.Print(help)
-		return nil
 	}
 	return fmt.Errorf("there is no command %q; try: saya help", command)
+}
+
+// leftover explains the words that are left after the options. A command
+// after the options, as in "saya --port 8499 serve", would otherwise be lost.
+func leftover(command string, args, rest []string) error {
+	if command == "open" && slices.Contains(commands, rest[0]) {
+		line := append([]string{"saya", rest[0]}, args[:len(args)-len(rest)]...)
+		line = append(line, rest[1:]...)
+		return fmt.Errorf("there is no command %q here; put the command first: %s", rest[0], strings.Join(line, " "))
+	}
+	return fmt.Errorf("unexpected argument %q; try: saya help", rest[0])
 }
 
 // listen takes the port that was asked for, or the first free one of Saya's own.
