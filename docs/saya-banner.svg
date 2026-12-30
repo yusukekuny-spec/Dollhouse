@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 215" role="img" aria-label="Saya — Local AI for Linux">
+<rect width="1000" height="215" rx="24" fill="#1d1a21"/>
+<path d="M480 135 C660 140 670 -80 1000 125" fill="none" stroke="#d3a45a" stroke-opacity="0.24" stroke-width="2"/>
+<path d="M480 138 C660 130 670 -52 1000 120" fill="none" stroke="#d3a45a" stroke-opacity="0.275" stroke-width="2"/>
+<path d="M480 141 C660 120 670 -24 1000 115" fill="none" stroke="#d3a45a" stroke-opacity="0.31" stroke-width="2"/>
+<path d="M480 144 C660 110 670 4 1000 110" fill="none" stroke="#d3a45a" stroke-opacity="0.345" stroke-width="2"/>
+<path d="M480 147 C660 100 670 32 1000 105" fill="none" stroke="#d3a45a" stroke-opacity="0.38" stroke-width="2"/>
+<path d="M480 150 C660 90 670 60 1000 100" fill="none" stroke="#d3a45a" stroke-opacity="0.41500000000000004" stroke-width="2"/>
+<path d="M480 153 C660 80 670 88 1000 95" fill="none" stroke="#d3a45a" stroke-opacity="0.45" stroke-width="2"/>
+<path d="M480 156 C660 70 670 116 1000 90" fill="none" stroke="#d3a45a" stroke-opacity="0.485" stroke-width="2"/>
+<path d="M480 159 C660 60 670 144 1000 85" fill="none" stroke="#d3a45a" stroke-opacity="0.52" stroke-width="2"/>
+<path d="M480 162 C660 50 670 172 1000 80" fill="none" stroke="#d3a45a" stroke-opacity="0.555" stroke-width="2"/>
+<path d="M480 165 C660 40 670 200 1000 75" fill="none" stroke="#d3a45a" stroke-opacity="0.5900000000000001" stroke-width="2"/>
+<path d="M480 168 C660 30 670 228 1000 70" fill="none" stroke="#d3a45a" stroke-opacity="0.625" stroke-width="2"/>
+<path d="M480 171 C660 20 670 256 1000 65" fill="none" stroke="#d3a45a" stroke-opacity="0.66" stroke-width="2"/>
+<path d="M480 174 C660 10 670 284 1000 60" fill="none" stroke="#d3a45a" stroke-opacity="0.6950000000000001" stroke-width="2"/>
+<path d="M480 177 C660 0 670 312 1000 55" fill="none" stroke="#d3a45a" stroke-opacity="0.73" stroke-width="2"/>
+<path d="M480 180 C660 -10 670 340 1000 50" fill="none" stroke="#d3a45a" stroke-opacity="0.765" stroke-width="2"/>
+<path d="M480 183 C660 -20 670 368 1000 45" fill="none" stroke="#d3a45a" stroke-opacity="0.8" stroke-width="2"/>
+<path d="M480 186 C660 -30 670 396 1000 40" fill="none" stroke="#d3a45a" stroke-opacity="0.8350000000000001" stroke-width="2"/>
+<g transform="translate(42 35) scale(2.2)"><g transform="rotate(38 32 32)"><rect x="27" y="17" width="10" height="38" rx="5" fill="#d3a45a"/><rect x="24" y="14.5" width="16" height="4" rx="2" fill="#f3ece0"/><rect x="28.5" y="5" width="7" height="9.5" rx="3" fill="#8b7fa0"/><rect x="27" y="25" width="10" height="3" fill="#1d1a21"/></g></g>
+<g font-family="DejaVu Sans,sans-serif"><text x="203" y="119" font-weight="bold" font-size="86" fill="#f3ece0">Saya</text><text x="208" y="166" font-size="24" fill="#dfb97f">Local AI for Linux</text></g></svg>
