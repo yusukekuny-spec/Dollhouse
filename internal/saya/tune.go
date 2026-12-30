@@ -110,14 +110,16 @@ func (e *Engine) tune(ctx context.Context, t *tuning, m library.Model) {
 		rec, err = e.search(ctx, t, m, func() error { return e.breathe(ctx, t, &reload) })
 		return err
 	}()
-	if err != nil && ctx.Err() != nil {
-		err = context.Canceled // whatever failed, it failed because tuning was stopped
-	}
-	t.cancel()
+	defer t.cancel()
 	// What is remembered and the first words about it are decided under mu.
 	// The disk is written once mu is let go, so the engine carries on while it
 	// works; the words the writing earns come after.
 	e.mu.Lock()
+	// CancelTuning takes this same lock. A stop before publication must
+	// discard even a successful final measurement.
+	if ctx.Err() != nil {
+		err = context.Canceled
+	}
 	e.tuning = nil
 	if !errors.Is(err, context.Canceled) {
 		e.tuneMisses = 0
@@ -543,7 +545,10 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause f
 		keptHeadsUp := "" // what the suite could not ask, when the change was kept anyway
 		if keep {
 			say("Asking the private questions of the best change", planned+1)
-			winEval, winErr := e.suiteRun(ctx, m, best) // pause ran before the confirming rounds; see the start's suite
+			if err := pause(); err != nil {
+				return rec, err
+			}
+			winEval, winErr := e.suiteRun(ctx, m, best)
 			rec.Quality += "; " + qualityLine(winEval, winErr, "the best change")
 			refuse, note := qualityGate(baseEval, baseEvalErr, winEval, winErr)
 			if refuse {

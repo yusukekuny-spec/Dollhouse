@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 
 	"dollhouse/engine/internal/eval"
@@ -43,32 +44,63 @@ func shapeWatched(fields map[string]json.RawMessage) bool {
 	return !stream && wantsShape(fields)
 }
 
-// shapeMiss reads one answer against the shape the request asked for, and
-// says in words what was missed. It is empty when the answer keeps the shape.
+// shapeMessage contains the parts of each choice checked before delivery.
+type shapeMessage struct {
+	Content   json.RawMessage `json:"content"`
+	ToolCalls []struct {
+		Function struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		} `json:"function"`
+	} `json:"tool_calls"`
+}
+
 func shapeMiss(fields map[string]json.RawMessage, body []byte) string {
 	var reply struct {
 		Choices []struct {
-			Message struct {
-				Content   json.RawMessage `json:"content"`
-				ToolCalls []struct {
-					Function struct {
-						Arguments json.RawMessage `json:"arguments"`
-					} `json:"function"`
-				} `json:"tool_calls"`
-			} `json:"message"`
+			Message *shapeMessage `json:"message"`
 		} `json:"choices"`
 	}
 	if json.Unmarshal(body, &reply) != nil || len(reply.Choices) == 0 {
 		return "the answer had no shape to read"
 	}
-	msg := reply.Choices[0].Message
-	if raw, ok := fields["response_format"]; ok {
+	for _, candidate := range reply.Choices {
+		if candidate.Message == nil {
+			return "the answer had no message"
+		}
+		if miss := messageMiss(fields, candidate.Message); miss != "" {
+			return miss
+		}
+	}
+	return ""
+}
+
+func messageMiss(fields map[string]json.RawMessage, msg *shapeMessage) string {
+	var choice string
+	var named struct {
+		Function struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	}
+	if json.Unmarshal(fields["tool_choice"], &choice) != nil {
+		json.Unmarshal(fields["tool_choice"], &named)
+	}
+	if (choice == "required" || named.Function.Name != "") && len(msg.ToolCalls) == 0 {
+		return "the answer omitted a required tool call"
+	}
+	if choice == "none" && len(msg.ToolCalls) > 0 {
+		return "the answer included a disabled tool call"
+	}
+	if raw, ok := fields["response_format"]; ok && len(msg.ToolCalls) == 0 {
 		var f struct {
 			Type       string          `json:"type"`
 			SchemaWrap json.RawMessage `json:"json_schema"`
 		}
 		if json.Unmarshal(raw, &f) != nil {
 			return "the request's shape could not be read"
+		}
+		if f.Type != "json_object" && f.Type != "json_schema" {
+			return ""
 		}
 		var content string
 		json.Unmarshal(msg.Content, &content) // a null or absent answer stays empty
@@ -94,13 +126,13 @@ func shapeMiss(fields map[string]json.RawMessage, body []byte) string {
 	// A tool call's arguments must be a JSON object too, whether the engine
 	// sent them as text or already as one.
 	for _, tc := range msg.ToolCalls {
+		if named.Function.Name != "" && tc.Function.Name != named.Function.Name {
+			return "the answer called a different tool than requested"
+		}
 		args := tc.Function.Arguments
 		var text string
 		if json.Unmarshal(args, &text) == nil {
-			if _, ok := eval.ParseObject(text); !ok {
-				return "a tool call's arguments were not a JSON object"
-			}
-			continue
+			args = json.RawMessage(text)
 		}
 		var obj map[string]json.RawMessage
 		if json.Unmarshal(args, &obj) != nil || obj == nil {
@@ -110,15 +142,8 @@ func shapeMiss(fields map[string]json.RawMessage, body []byte) string {
 	return ""
 }
 
-// schemaMiss checks one answer object against one level of a schema, and
-// says in words what was missed. Every key the schema requires must be
-// there; where a required key's own schema describes an object, the answer's
-// object for that key is checked the same way, so a nested miss says what
-// and where. Where a level requires no keys, every key it describes is
-// asked for. A part of the schema that cannot be read, or a value that is
-// not an object where the schema describes one, asks for nothing more: the
-// keys are checked, not the types. The where says where in the answer the
-// check is, and is empty at the top.
+// schemaMiss checks required keys and nested objects, including optional
+// properties when present. This is a subset of JSON Schema.
 func schemaMiss(obj map[string]json.RawMessage, schema json.RawMessage, where string) string {
 	var s struct {
 		Properties map[string]json.RawMessage `json:"properties"`
@@ -127,26 +152,28 @@ func schemaMiss(obj map[string]json.RawMessage, schema json.RawMessage, where st
 	if json.Unmarshal(schema, &s) != nil {
 		return ""
 	}
-	keys := s.Required
-	if len(keys) == 0 {
-		for k := range s.Properties {
-			keys = append(keys, k)
-		}
-	}
-	for _, k := range keys {
-		v, has := obj[k]
-		if !has {
+	for _, k := range s.Required {
+		if _, has := obj[k]; !has {
 			return fmt.Sprintf("the answer's JSON object%s has no %q", where, k)
 		}
-		sub, ok := s.Properties[k]
-		if !ok {
-			continue // the schema says nothing about this key's shape: presence is all
+	}
+	for k, sub := range s.Properties {
+		v, has := obj[k]
+		if !has {
+			continue
 		}
+		var kind struct {
+			Type string `json:"type"`
+		}
+		json.Unmarshal(sub, &kind)
 		var child map[string]json.RawMessage
 		if json.Unmarshal(v, &child) != nil || child == nil {
-			continue // not an object; what kind of value it is is not checked here
+			if kind.Type == "object" {
+				return fmt.Sprintf("the answer's value%s inside %q must be an object", where, k)
+			}
+			continue
 		}
-		if miss := schemaMiss(child, sub, fmt.Sprintf(" inside %q", k)); miss != "" {
+		if miss := schemaMiss(child, sub, fmt.Sprintf("%s inside %q", where, k)); miss != "" {
 			return miss
 		}
 	}
@@ -162,7 +189,8 @@ func readShapeAnswer(body io.Reader) ([]byte, bool) {
 		return b, false
 	}
 	if len(b) > largestShapeAnswer {
-		return b[:largestShapeAnswer], false
+		// The lookahead byte has already left the reader. Relay it too.
+		return b, false
 	}
 	return b, true
 }
@@ -172,13 +200,24 @@ func readShapeAnswer(body io.Reader) ([]byte, bool) {
 // It is bounded: passShape calls it at most once, so a request is never
 // asked more than twice for its shape.
 func (e *Engine) askAgain(ctx context.Context, r *http.Request, run *running, fields map[string]json.RawMessage, miss string) ([]byte, bool) {
-	var msgs []map[string]any
-	if json.Unmarshal(fields["messages"], &msgs) != nil {
+	var msgs []json.RawMessage
+	if json.Unmarshal(fields["messages"], &msgs) != nil || len(msgs) == 0 {
 		return nil, false // no conversation to ask again
 	}
-	msgs = append(msgs, map[string]any{"role": "user", "content": "Your last answer was not what was asked for: " + miss + ". Reply again with only the answer that was asked for, in the shape asked for."})
-	fields["messages"], _ = json.Marshal(msgs)
-	body, _ := json.Marshal(fields)
+	correction, err := json.Marshal(map[string]string{"role": "user", "content": "Your last answer was not what was asked for: " + miss + ". Reply again with only the answer that was asked for, in the shape asked for."})
+	if err != nil {
+		return nil, false
+	}
+	// Retain exact numbers in tool arguments and leave the original request intact.
+	fields = maps.Clone(fields)
+	fields["messages"], err = json.Marshal(append(msgs, correction))
+	if err != nil {
+		return nil, false
+	}
+	body, err := json.Marshal(fields)
+	if err != nil {
+		return nil, false
+	}
 	req, err := http.NewRequestWithContext(ctx, r.Method, run.url+r.URL.RequestURI(), bytes.NewReader(body))
 	if err != nil {
 		return nil, false
@@ -257,10 +296,14 @@ func (e *Engine) passShape(w http.ResponseWriter, r *http.Request, run *running,
 		w.Header().Set("X-Saya-Shape", shape)
 	}
 	w.WriteHeader(resp.StatusCode)
-	w.Write(first)
+	n, err := w.Write(first)
+	if err != nil || n != len(first) {
+		return false
+	}
 	if !read {
-		io.Copy(w, resp.Body) // what is left of an answer too long to read whole
+		_, err = io.Copy(w, resp.Body)
+		return err == nil && len(first) > largestShapeAnswer && resp.StatusCode < 400
 	}
 	e.learn(run, l, first)
-	return read && resp.StatusCode < 400
+	return resp.StatusCode < 400
 }

@@ -49,7 +49,7 @@ func hasCategory(cat string) bool {
 	return false
 }
 
-func TestQualityGateRefusesOnlyAMeasuredWorse(t *testing.T) {
+func TestQualityGateRequiresComparableMeasurements(t *testing.T) {
 	base := eval.Result{Ran: true, Total: 10, Passed: 8}
 	win := eval.Result{Ran: true, Total: 10, Passed: 6}
 	if refuse, note := qualityGate(base, nil, win, nil); !refuse || !strings.Contains(note, "got worse") {
@@ -62,19 +62,21 @@ func TestQualityGateRefusesOnlyAMeasuredWorse(t *testing.T) {
 	if refuse, _ := qualityGate(base, nil, better, nil); refuse {
 		t.Error("better answers are kept")
 	}
-	// A suite that did not run refuses nothing, and says nothing it cannot
-	// back: the record shows it was not measured.
-	if refuse, _ := qualityGate(eval.Result{}, nil, win, nil); refuse {
-		t.Error("an unmeasured start refuses nothing")
+	// An optional suite absent on both sides is distinct from a failed run.
+	if refuse, _ := qualityGate(eval.Result{}, nil, eval.Result{}, nil); refuse {
+		t.Error("disabled evaluation should not block tuning")
 	}
-	if refuse, _ := qualityGate(base, nil, eval.Result{}, nil); refuse {
-		t.Error("an unmeasured change refuses nothing")
+	if refuse, _ := qualityGate(eval.Result{}, nil, win, nil); !refuse {
+		t.Error("missing baseline was accepted")
 	}
-	if refuse, _ := qualityGate(base, errSomething, win, nil); refuse {
-		t.Error("a failed start refuses nothing")
+	if refuse, _ := qualityGate(base, nil, eval.Result{}, nil); !refuse {
+		t.Error("missing candidate was accepted")
 	}
-	if refuse, _ := qualityGate(base, nil, win, errSomething); refuse {
-		t.Error("a failed change refuses nothing")
+	if refuse, _ := qualityGate(base, errSomething, win, nil); !refuse {
+		t.Error("failed baseline was accepted")
+	}
+	if refuse, _ := qualityGate(base, nil, win, errSomething); !refuse {
+		t.Error("failed candidate was accepted")
 	}
 	// A refusal counted over questions that could not be asked says so:
 	// the time running out mid-suite is not a measured worsening of the
@@ -250,5 +252,18 @@ func TestQualityLineSaysWhatDidNotFit(t *testing.T) {
 	one := eval.Result{Ran: true, Total: 19, Passed: 11, Dropped: 1}
 	if got := qualityLine(one, nil, "the start"); !strings.Contains(got, "1 question did not fit the context") {
 		t.Errorf("line = %q", got)
+	}
+}
+
+func TestQualityGatePreservesIndividualAnswers(t *testing.T) {
+	base := eval.Result{Ran: true, Tasks: []eval.TaskResult{{ID: "a", Passed: true}, {ID: "b"}}}
+	for _, rows := range [][]eval.TaskResult{
+		{{ID: "a"}, {ID: "b", Passed: true}},
+		{{ID: "a", Unasked: true}, {ID: "b", Passed: true}},
+		{{ID: "other", Passed: true}},
+	} {
+		if refuse, _ := qualityGate(base, nil, eval.Result{Ran: true, Tasks: rows}, nil); !refuse {
+			t.Errorf("accepted incomplete or regressed result: %+v", rows)
+		}
 	}
 }

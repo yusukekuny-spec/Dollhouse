@@ -101,8 +101,8 @@ func TestShapeMissReadsNestedKeys(t *testing.T) {
 	if miss := shapeMiss(schema, oneReply(`{"user":{"name":"Ada"}}`)); miss != "" {
 		t.Errorf("a nested object keeping its keys keeps the shape: %q", miss)
 	}
-	if miss := shapeMiss(schema, oneReply(`{"user":"not an object"}`)); miss != "" {
-		t.Errorf("a value that is not an object is not a keys miss: %q", miss)
+	if miss := shapeMiss(schema, oneReply(`{"user":"not an object"}`)); miss == "" {
+		t.Errorf("a declared object must reject a string: %q", miss)
 	}
 }
 
@@ -114,9 +114,10 @@ func TestReadShapeAnswerSaysWhetherWhole(t *testing.T) {
 	if !ok || len(b) != len(whole) {
 		t.Errorf("an answer at the most should be whole: ok=%v len=%d", ok, len(b))
 	}
-	b, ok = readShapeAnswer(strings.NewReader(whole + "more"))
-	if ok || len(b) != largestShapeAnswer {
-		t.Errorf("an answer beyond the most is not whole and is kept to the most: ok=%v len=%d", ok, len(b))
+	reader := strings.NewReader(whole + "more")
+	b, ok = readShapeAnswer(reader)
+	if ok || len(b) != largestShapeAnswer+1 || b[len(b)-1] != 'm' || reader.Len() != 3 {
+		t.Errorf("the relay must retain the lookahead byte: ok=%v len=%d", ok, len(b))
 	}
 	if _, ok := readShapeAnswer(brokenReader{}); ok {
 		t.Error("a read that breaks is not whole")
@@ -273,5 +274,30 @@ func TestShapeRelayLeavesStreamingAlone(t *testing.T) {
 	}
 	if n := shapedCalls(t); n != 1 {
 		t.Errorf("the engine was asked %d times, want 1", n)
+	}
+}
+
+func TestShapeOptionalAndRequiredTool(t *testing.T) {
+	fields := map[string]json.RawMessage{"response_format": json.RawMessage(`{"type":"json_schema","json_schema":{"schema":{"properties":{"optional":{"type":"object","required":["key"]}}}}}`)}
+	if miss := shapeMiss(fields, oneReply("{}")); miss != "" {
+		t.Error(miss)
+	}
+	if shapeMiss(fields, oneReply(`{"optional":{}}`)) == "" {
+		t.Error("present optional object must satisfy nested requirements")
+	}
+	fields = map[string]json.RawMessage{"tool_choice": json.RawMessage(`"required"`)}
+	if shapeMiss(fields, oneReply("plain text")) == "" {
+		t.Error("missing required call")
+	}
+}
+
+func TestShapeChecksEveryChoiceAndNamedTool(t *testing.T) {
+	fields := map[string]json.RawMessage{"tool_choice": json.RawMessage(`{"type":"function","function":{"name":"lookup"}}`)}
+	if shapeMiss(fields, []byte(`{"choices":[{"message":{"tool_calls":[{"function":{"name":"other","arguments":{}}}]}}]}`)) == "" {
+		t.Error("wrong function was accepted")
+	}
+	fields = map[string]json.RawMessage{"response_format": json.RawMessage(`{"type":"json_object"}`)}
+	if shapeMiss(fields, []byte(`{"choices":[{"message":{"content":"{}"}},{"message":{"content":"bad"}}]}`)) == "" {
+		t.Error("invalid second choice was accepted")
 	}
 }

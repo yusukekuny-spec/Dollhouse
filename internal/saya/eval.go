@@ -195,7 +195,7 @@ func comparedPercents(base, win eval.Result) (float64, float64) {
 		}
 	}
 	if both == 0 {
-		return 0, 0 // nothing in common to compare: refuse nothing
+		return 0, 0 // nothing in common to compare: the gate handles this separately
 	}
 	return 100 * float64(basePassed) / float64(both), 100 * float64(winPassed) / float64(both)
 }
@@ -245,16 +245,13 @@ func fitClause(n int) string {
 	return fmt.Sprintf("%d %s did not fit the context", n, q)
 }
 
-// qualityGate says whether a change that is faster must still be refused:
-// the suite asked the change the same questions it asked the start, and the
-// answers got worse. A suite that did not run on either side refuses
-// nothing — it says it could not measure, which the record shows. When
-// questions could not be asked on either side, because the time ran out
-// mid-suite, the gate says so whether the change is refused or kept: a
-// percentage counted over questions never asked is not the whole story, and
-// a change kept on fewer answers is worth naming.
+// qualityGate compares common answers and preserves individual successes.
+// Two absent suites mean the optional evaluation was disabled.
 func qualityGate(base eval.Result, baseErr error, win eval.Result, winErr error) (refuse bool, note string) {
-	if baseErr != nil || winErr != nil || !base.Ran || !win.Ran {
+	if baseErr != nil || winErr != nil || base.Ran != win.Ran {
+		return true, "The private suite could not be compared, so nothing was changed"
+	}
+	if !base.Ran {
 		return false, ""
 	}
 	miss := base.Unasked + win.Unasked
@@ -265,6 +262,28 @@ func qualityGate(base eval.Result, baseErr error, win eval.Result, winErr error)
 			note += "; " + unaskedClause(miss) + " inside the time allowed"
 		}
 		return true, note
+	}
+	if len(base.Tasks) > 0 || len(win.Tasks) > 0 {
+		answers := make(map[string]bool)
+		for _, row := range win.Tasks {
+			if !row.Unasked {
+				answers[row.ID] = row.Passed
+			}
+		}
+		common := false
+		for _, row := range base.Tasks {
+			if row.Unasked {
+				continue
+			}
+			passed, ok := answers[row.ID]
+			common = common || ok
+			if row.Passed && !passed {
+				return true, "The change did not confirm every previously correct answer, so nothing was changed"
+			}
+		}
+		if !common {
+			return true, "The private suite had no answers in common, so nothing was changed"
+		}
 	}
 	if miss > 0 {
 		note = "the change was kept although " + unaskedClause(miss) + " inside the time allowed"
