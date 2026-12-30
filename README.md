@@ -2,7 +2,7 @@
 
 <p align="center"><b>Run a model on your PC. Chat in Saya’s GTK desktop window or connect your apps to the same model.</b></p>
 
-<p align="center">0.4.5 preview · Linux x86-64 · CachyOS and AppImage</p>
+<p align="center">0.4.6 preview · Linux x86-64 · CachyOS and AppImage</p>
 
 <p align="center">
   <a href="https://github.com/yusukekuny-spec/Saya/releases">Downloads</a> ·
@@ -36,14 +36,14 @@ Quit any running copy of Saya before installing. Choose one format. Both use the
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   cd "$work"
-  pkg=saya-cachyos-0.4.5-1-x86_64.pkg.tar.zst
-  curl -fL -o "$pkg" "https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.5-rc.1/saya-cachyos-0.4.5-1-x86_64.pkg.tar.zst"
-  echo "8a49b3028f9c9e9af292c91066e8b46198d72328c4ebdbf2be26156c5391b865  $pkg" | sha256sum -c -
+  pkg=saya-cachyos-0.4.6-1-x86_64.pkg.tar.zst
+  curl -fL -o "$pkg" "https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.6-rc.1/saya-cachyos-0.4.6-1-x86_64.pkg.tar.zst"
+  echo "27abec943a2a3cf01f557318248e4be089e1ec0ce082f5612846d422121743c7  $pkg" | sha256sum -c -
   sudo pacman -U "./$pkg"
 ) && /usr/bin/saya
 ```
 
-Prefer to [download the package yourself](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.5-rc.1/saya-cachyos-0.4.5-1-x86_64.pkg.tar.zst)? From your download folder run `sudo pacman -U ./saya-cachyos-0.4.5-1-x86_64.pkg.tar.zst`.
+Prefer to [download the package yourself](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.6-rc.1/saya-cachyos-0.4.6-1-x86_64.pkg.tar.zst)? From your download folder run `sudo pacman -U ./saya-cachyos-0.4.6-1-x86_64.pkg.tar.zst`.
 
 To run at login, quit Saya and run `systemctl --user enable --now saya.service`. To remove the package, stop and disable the service if enabled, then run `sudo pacman -R saya-cachyos`.
 
@@ -51,21 +51,30 @@ To run at login, quit Saya and run `systemctl --user enable --now saya.service`.
 
 Saya uses GTK 4 and an embedded WebKitGTK view. It never launches Chromium. The AppImage requires system Python 3, PyGObject, GTK 4 and WebKitGTK 6.0. On CachyOS install them with `sudo pacman -S --needed python-gobject gtk4 webkitgtk-6.0`. The native package handles these dependencies automatically.
 
-[Download the AppImage](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.5-rc.1/Saya-0.4.5-x86_64.AppImage)
+[Download the AppImage](https://github.com/yusukekuny-spec/Saya/releases/download/v0.4.6-rc.1/Saya-0.4.6-x86_64.AppImage)
 
 ```bash
-echo "90ac7daea0a84c78513686a12d64652a087d1b4e6b0c633bb2b307b681234453  Saya-0.4.5-x86_64.AppImage" | sha256sum -c - &&
-chmod +x Saya-0.4.5-x86_64.AppImage &&
-./Saya-0.4.5-x86_64.AppImage
+echo "05f532db5e65bc1bf34417d6467ade03bf9ff45d997933b83da6602724300865  Saya-0.4.6-x86_64.AppImage" | sha256sum -c - &&
+chmod +x Saya-0.4.6-x86_64.AppImage &&
+./Saya-0.4.6-x86_64.AppImage
 ```
 
-If FUSE is unavailable, run `./Saya-0.4.5-x86_64.AppImage --appimage-extract-and-run`.
+If FUSE is unavailable, run `./Saya-0.4.6-x86_64.AppImage --appimage-extract-and-run`.
 
 ### Your first chat
 
 1. Review the suggested model, engine and download size. Both packages fetch engines and weights during setup. Caldera builds locally and needs Git and a C++ compiler.
 2. Choose **Set everything up**. If interrupted, reopen Saya to resume. Already have weights? Go to **Settings → More folders with models** and add one folder per line.
-3. Open **Chat** and ask a question. Closing the window keeps Saya running for your apps. Choose **Quit Saya** to stop it.
+3. Open **Chat** and ask a question.
+
+### KDE Plasma system tray
+
+- **Close (×)** hides the desktop window once the tray icon registers. Your model stays loaded.
+- **Click the Saya icon** to hide or restore the window. You can also launch Saya again to bring the window back.
+- **Right-click** for **Show Saya**, **Hide to tray** or **Quit Saya**. Quitting stops running models and modules started by Saya. From a terminal, use `/usr/bin/saya quit` on CachyOS.
+- If the icon is in the tray overflow, open Plasma’s system tray settings and set Saya to **Always shown**.
+
+Without a registered tray, closing a desktop session requests shutdown. A separately started `saya serve` session stays headless until you explicitly quit.
 
 > **Preview status** · These packages have not been runtime-tested. The [Radeon engine recommendations](docs/TECHNICAL.md#models-and-hardware) are defaults awaiting hardware verification.
 
