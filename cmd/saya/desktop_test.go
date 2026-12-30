@@ -78,7 +78,7 @@ func TestInstallNeverGoesBack(t *testing.T) {
 	}{
 		{"nothing installed", nil, added, true},
 		{"a newer one installed", []byte("program\x00saya-version=99.0.0;\x00"), kept, false},
-		{"the same version installed", []byte("other build\x00saya-version=" + saya.Version + ";\x00"), kept, false},
+		{"the same version, another build", []byte("other build\x00saya-version=" + saya.Version + ";\x00"), differs, false},
 		{"the very same file installed", mine, kept, false},
 		{"an older one installed", []byte("program\x00saya-version=0.1.0;\x00"), updated, true},
 		{"one from before the stamp", []byte("an old Saya"), updated, true},

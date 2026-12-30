@@ -84,6 +84,8 @@ func run(args []string) error {
 		case err != nil:
 		case how == kept:
 			fmt.Println("The same or a newer Saya is installed already, so it was kept. The program is", bin)
+		case how == differs:
+			fmt.Println("Another build of Saya " + saya.Version + " is installed already, so it was kept. The program is " + bin)
 		case how == updated:
 			fmt.Println("Saya was updated to " + saya.Version + ". The program is " + bin)
 		default:

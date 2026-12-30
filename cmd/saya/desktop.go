@@ -31,6 +31,10 @@ func moveIn(home saya.Home, args []string) {
 		fmt.Fprintln(os.Stderr, "Saya could not be added to the applications menu:", err)
 		return
 	}
+	if how == differs { // a build of the same version: run it, but leave the installed one alone
+		fmt.Println("This Saya differs from the installed one at " + bin + " but is not newer, so this file runs and the installed one is kept.")
+		return
+	}
 	if how == updated { // an older Saya may still run
 		quitRunning(home)
 	}
@@ -50,7 +54,8 @@ type installed string
 const (
 	added   installed = "added"   // there was no Saya in the user's programs
 	updated installed = "updated" // an older version was replaced
-	kept    installed = "kept"    // the installed copy is the same or newer, so it stays
+	kept    installed = "kept"    // the installed copy is the same file or newer, so it stays and runs
+	differs installed = "differs" // the installed copy has this version but other bytes, so it stays and this file runs
 	inPlace installed = ""        // this is the installed copy
 )
 
@@ -99,7 +104,8 @@ func newer(a, b string) bool {
 
 // install copies the program to the user's own programs and adds a menu entry.
 // It replaces an installed copy only with a newer version, so that opening an
-// old download never goes back to an older Saya.
+// old download never goes back to an older Saya. Another build of the same
+// version is not installed either, but it runs from where it is.
 func install() (bin string, how installed, err error) {
 	h, err := os.UserHomeDir()
 	if err != nil {
@@ -123,8 +129,14 @@ func install() (bin string, how installed, err error) {
 		switch {
 		case rerr != nil:
 			how = added
-		case !bytes.Equal(old, b) && newer(versionIn(stamp), versionIn(old)):
+		case bytes.Equal(old, b):
+			return bin, kept, nil
+		case newer(versionIn(stamp), versionIn(old)):
 			how = updated
+		case !newer(versionIn(old), versionIn(stamp)):
+			// Another build of the same version, such as one made from changed
+			// sources: running the installed copy would hide the change.
+			return bin, differs, nil
 		default:
 			// The same or a newer Saya is installed already: open that one, and
 			// leave its menu entry and icon as they are.
