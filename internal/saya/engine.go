@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"dollhouse/engine/internal/adapter/strata"
@@ -1075,7 +1078,7 @@ func (e *Engine) sane(m library.Model, p *llama.Process) error {
 			return errTooSlow
 		}
 		if err != nil {
-			if e.ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			if e.ctx.Err() != nil || errors.Is(err, context.Canceled) || !lostEngine(err) {
 				return err
 			}
 			// The engine runs on this computer, so a broken connection to it
@@ -1131,6 +1134,23 @@ func (e *Engine) startFile(r *running, m library.Model) (llama.Recipe, *llama.Pr
 		}
 	}
 	return recipe, proc, err
+}
+
+// lostEngine says whether an error is a broken connection to an engine on
+// this computer: refused, reset, or cut off in the middle of a reply. Any
+// other error keeps the kind it already has.
+func lostEngine(err error) bool {
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" && op.Addr != nil {
+		host, _, err := net.SplitHostPort(op.Addr.String())
+		if ip := net.ParseIP(host); err == nil && (host == "localhost" || ip != nil && ip.IsLoopback()) {
+			return true
+		}
+	}
+	return false
 }
 
 // launch makes room and starts a model once. The caller holds the room.

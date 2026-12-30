@@ -2,9 +2,17 @@ package saya
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"dollhouse/engine/internal/fault"
 )
 
 // Memory promised to a module counts against a load ahead, card by card: the
@@ -97,5 +105,29 @@ func TestRestartSkipsABusyModel(t *testing.T) {
 	e.mu.Unlock()
 	if state != "ready" || !noted {
 		t.Fatalf("the busy model should stay loaded (%q) with a note saying why (noted: %v)", state, noted)
+	}
+}
+
+// Only a broken connection to the engine on this computer is called the
+// engine stopping; other errors keep the kind they had.
+func TestLostEngineKnowsABrokenConnection(t *testing.T) {
+	loop := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8080}
+	far := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 8080}
+	for _, c := range []struct {
+		err  error
+		lost bool
+	}{
+		{&net.OpError{Op: "dial", Net: "tcp", Addr: loop, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, true},
+		{&net.OpError{Op: "read", Net: "tcp", Addr: loop, Err: os.NewSyscallError("read", syscall.ECONNRESET)}, true},
+		{fmt.Errorf("reading the reply: %w", io.EOF), true},
+		{fmt.Errorf("reading the reply: %w", io.ErrUnexpectedEOF), true},
+		{&net.OpError{Op: "dial", Net: "tcp", Addr: loop, Err: errors.New("no route")}, true},
+		{&net.OpError{Op: "dial", Net: "tcp", Addr: far, Err: errors.New("no route")}, false},
+		{errors.New("the engine said: bad request"), false},
+		{fault.Newf(fault.Network, "the download failed"), false},
+	} {
+		if got := lostEngine(c.err); got != c.lost {
+			t.Errorf("lostEngine(%v) = %v, want %v", c.err, got, c.lost)
+		}
 	}
 }
