@@ -39,11 +39,52 @@ func (i Info) Weights() uint64 { return i.Size - min(i.TableBytes, i.Size) }
 const (
 	maxString = 64 << 20
 	maxCount  = 1 << 24
+	maxName   = 64 << 10 // a key or a tensor's name; GGUF itself allows 65535 bytes
+	// maxKept is how much of a file's description is kept in memory. A crafted
+	// file could otherwise make Saya keep gigabytes of it.
+	maxKept = 64 << 20
 )
 
+// The kinds of tensor that Read counts apart.
+const (
+	plain = iota
+	expertKind
+	tableKind
+)
+
+// A tensor is kept as its kind and offset only, not its name.
 type tensor struct {
-	name   string
 	offset uint64
+	kind   uint8
+}
+
+// tensorBytes is what one kept tensor costs, for maxKept.
+const tensorBytes = 16
+
+func kindOf(name string) uint8 {
+	switch {
+	case expert.MatchString(name):
+		return expertKind
+	case strings.HasPrefix(name, "per_layer_token_embd"):
+		return tableKind
+	}
+	return plain
+}
+
+// wanted says whether Read uses a key's value. The values of other keys are
+// read past and not kept.
+func wanted(key string) bool {
+	switch key {
+	case "general.architecture", "general.name", "general.alignment":
+		return true
+	}
+	// These come after the model's architecture, which may not be known yet.
+	for _, end := range []string{".block_count", ".context_length", ".expert_count", ".nextn_predict_layers", ".pooling_type"} {
+		if strings.HasSuffix(key, end) {
+			return true
+		}
+	}
+	return false
 }
 
 type reader struct {
@@ -80,16 +121,20 @@ func (r *reader) u64() uint64 {
 	return binary.LittleEndian.Uint64(b[:])
 }
 
-func (r *reader) length() uint64 {
+func (r *reader) length() uint64 { return r.lengthUpTo(maxString) }
+
+func (r *reader) lengthUpTo(most uint64) uint64 {
 	n := r.u64()
-	if r.err == nil && n > maxString {
+	if r.err == nil && n > most {
 		r.err = errors.New("the file is damaged (a text is too long)")
 	}
 	return n
 }
 
-func (r *reader) str() string {
-	n := r.length()
+func (r *reader) str() string { return r.strUpTo(maxString) }
+
+func (r *reader) strUpTo(most uint64) string {
+	n := r.lengthUpTo(most)
 	if r.err != nil {
 		return ""
 	}
@@ -100,10 +145,15 @@ func (r *reader) str() string {
 
 var widths = map[uint32]uint64{0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 
-// value returns a whole number or a text; anything else is skipped.
-func (r *reader) value(kind uint32) any {
+// value returns a whole number or a text; anything else is skipped. A text
+// that is not kept is read past without being held in memory.
+func (r *reader) value(kind uint32, keep bool) any {
 	switch kind {
 	case 8:
+		if !keep {
+			r.skip(r.length())
+			return nil
+		}
 		return r.str()
 	case 9:
 		item, count := r.u32(), r.u64()
@@ -172,14 +222,24 @@ func readPart(path string) (part, error) {
 	if tensors > maxCount || values > maxCount {
 		return p, errors.New("the file is damaged (its counts make no sense)")
 	}
+	tooLarge := fmt.Errorf("the file is damaged (its description is larger than %d MiB)", maxKept>>20)
+	var kept uint64
 	for i := uint64(0); i < values && r.err == nil; i++ {
-		key := r.str()
-		if v := r.value(r.u32()); v != nil {
+		key := r.strUpTo(maxName)
+		keep := wanted(key)
+		if v := r.value(r.u32(), keep); v != nil && keep {
 			p.values[key] = v
+			kept += uint64(len(key)) + 16
+			if t, ok := v.(string); ok {
+				kept += uint64(len(t))
+			}
+			if kept > maxKept {
+				return p, tooLarge
+			}
 		}
 	}
 	for i := uint64(0); i < tensors && r.err == nil; i++ {
-		t := tensor{name: r.str()}
+		t := tensor{kind: kindOf(r.strUpTo(maxName))}
 		dims := r.u32()
 		if dims > 8 {
 			return p, errors.New("the file is damaged (a tensor has too many sides)")
@@ -187,6 +247,9 @@ func readPart(path string) (part, error) {
 		r.skip(uint64(dims)*8 + 4)
 		t.offset = r.u64()
 		p.tensors = append(p.tensors, t)
+		if kept += tensorBytes; kept > maxKept {
+			return p, tooLarge
+		}
 	}
 	if r.err != nil {
 		return p, fmt.Errorf("the model file could not be read, it may be incomplete: %w", r.err)
@@ -196,19 +259,29 @@ func readPart(path string) (part, error) {
 	if align == 0 {
 		align = 32
 	}
+	if align > 1<<30 {
+		return p, errors.New("the file is damaged (its alignment makes no sense)")
+	}
 	p.data = (r.n + align - 1) / align * align
+	// An offset past the end of the file would also wrap around when added
+	// to where the weights begin.
+	for _, t := range p.tensors {
+		if p.data > p.size || t.offset > p.size-p.data {
+			return p, errors.New("the model file is incomplete")
+		}
+	}
 	return p, nil
 }
 
 // each gives every tensor's bytes, from where the next one begins.
-func (p part) each(f func(name string, bytes uint64)) error {
+func (p part) each(f func(kind uint8, bytes uint64)) error {
 	for i, t := range p.tensors {
 		end := p.size
 		if i+1 < len(p.tensors) {
 			end = p.data + p.tensors[i+1].offset
 		}
 		if start := p.data + t.offset; end >= start && end <= p.size {
-			f(t.name, end-start)
+			f(t.kind, end-start)
 		} else {
 			return errors.New("the model file is incomplete")
 		}
@@ -261,11 +334,11 @@ func Read(path string) (Info, error) {
 			info.MTP = number("nextn_predict_layers") > 0
 			_, info.Embedding = p.values[info.Arch+".pooling_type"]
 		}
-		err = p.each(func(name string, bytes uint64) {
-			switch {
-			case expert.MatchString(name):
+		err = p.each(func(kind uint8, bytes uint64) {
+			switch kind {
+			case expertKind:
 				info.ExpertBytes += bytes
-			case strings.HasPrefix(name, "per_layer_token_embd"):
+			case tableKind:
 				info.TableBytes += bytes
 			}
 		})
