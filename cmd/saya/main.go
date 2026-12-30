@@ -32,6 +32,7 @@ const help = `Saya runs AI models as fast as this computer can, and shares it wi
   saya serve       start Saya without a window
   saya check       show what Saya sees on this computer
   saya install     add Saya to the applications menu without starting it
+  saya version     show which Saya this is
 
 Options for "saya" and "saya serve":
   --port N         use another port than 8411
@@ -49,9 +50,12 @@ func main() {
 }
 
 // The commands, for telling a misplaced one from any other word.
-var commands = []string{"open", "serve", "check", "install", "help"}
+var commands = []string{"open", "serve", "check", "install", "version", "help"}
 
 func run(args []string) error {
+	if len(args) > 0 && (args[0] == "--version" || args[0] == "-version") {
+		args[0] = "version"
+	}
 	command := "open"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		command, args = args[0], args[1:]
@@ -73,6 +77,9 @@ func run(args []string) error {
 	switch command {
 	case "help":
 		fmt.Print(help)
+		return nil
+	case "version":
+		fmt.Println("Saya " + saya.Version)
 		return nil
 	}
 	home, err := saya.DefaultHome()

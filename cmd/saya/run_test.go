@@ -3,7 +3,10 @@ package main
 import (
 	"io"
 	"os"
+	"strings"
 	"testing"
+
+	"dollhouse/engine/internal/saya"
 )
 
 // stdout runs f and gives what it printed.
@@ -39,5 +42,18 @@ func TestOptionsBeforeTheCommand(t *testing.T) {
 		if err == nil || err.Error() != c.want {
 			t.Errorf("run(%q) = %v, want %s", c.args, err, c.want)
 		}
+	}
+}
+
+func TestVersionCommand(t *testing.T) {
+	for _, args := range [][]string{{"version"}, {"--version"}, {"-version"}} {
+		var err error
+		out := stdout(t, func() { err = run(args) })
+		if err != nil || out != "Saya "+saya.Version+"\n" {
+			t.Errorf("run(%q) printed %q, %v", args, out, err)
+		}
+	}
+	if !strings.Contains(help, "saya version") {
+		t.Error("help does not list saya version")
 	}
 }
