@@ -31,9 +31,14 @@
   }
   function edit(p) {
     project = p;
+    p.interview ||= {};
+    p.interview.answers ||= {};
+    p.interview.skip ||= [];
+    p.interview.depth ||= "Quick";
     show(p.id ? "Manager · Game project" : "Develop a game", `
       <div class="acts">${btn("projects","All projects")}${btn("saveProject","Save project","","go")}${p.id ? btn("archiveProject",p.archived?"Restore":"Archive"):""}</div>
       <div class="field"><label for="projectTitle">Working title</label><input id="projectTitle" maxlength="75" value="${esc(p.title)}"></div>
+      <section class="sheet pad" id="piya"></section>
       <p>Save with just a title. Return to fill in the rest at any time.</p>
       ${fields.map(([k,label,hint])=>`<div class="field"><label for="brief-${k}">${label}</label><textarea id="brief-${k}" maxlength="8000" placeholder="${hint}">${esc(p.brief[k])}</textarea></div>`).join("")}
       <h3>Decisions</h3><p>Saved decisions stay in the history. Add a correction to supersede one.</p>
@@ -44,6 +49,7 @@
       <h3>Review with a local model</h3><p>Review sends the current brief, decisions and milestones to the selected local model. Responses are suggestions. Copy anything useful to your notes before leaving.</p>
       <div class="acts"><select id="reviewModel" aria-label="Review model"><option value="">Choose a local model</option>${S.models.filter(m=>!m.error && !m.server && m.kind!=="program" && !m.info?.embedding).map(m=>`<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select>${btn("reviewProject","Review")}</div>
       <pre id="projectReview"></pre>`);
+    Piya.mount(p.interview,()=>{dirty=true;});
     $("steps").onclick = e => {
       if (e.target.hasAttribute("data-remove") && !busy) {
         e.target.closest(".milestone").remove(); dirty = true;
@@ -61,7 +67,7 @@
   function brief() {
     const p = values();
     return ["# "+p.title,...fields.map(([k,label])=>"## "+label+"\n"+(p.brief[k]||"Undecided")),
-      "## Decisions",...p.decisions.map(t=>"- "+t),"## Milestones",...p.steps.map(x=>"- ["+(x.done?"x":" ")+"] "+x.task+" ("+(x.owner||"Unassigned")+")")].join("\n\n");
+      Piya.prompt(p.interview),"## Decisions",...p.decisions.map(t=>"- "+t),"## Milestones",...p.steps.map(x=>"- ["+(x.done?"x":" ")+"] "+x.task+" ("+(x.owner||"Unassigned")+")")].join("\n\n");
   }
   async function save(archive) {
     if (busy) return;
@@ -99,6 +105,10 @@
     addStep() { $("steps").insertAdjacentHTML("beforeend",taskRow({task:"",owner:""})); dirty=true; },
     saveProject() { return save(false); },
     archiveProject() { return save(true); },
+    async copyPrompt() {
+      await navigator.clipboard.writeText("Prepare a dependency-ordered prototype plan. Respect decisions and exclusions. Flag conflicts and ask before filling gaps. List module needs and acceptance checks.\n\n"+brief());
+      $("panelStatus").textContent="Developer prompt copied.";
+    },
     async copyBrief() { await navigator.clipboard.writeText(brief()); $("panelStatus").textContent="Brief copied as Markdown."; },
     async reviewProject() {
       const model = $("reviewModel").value;

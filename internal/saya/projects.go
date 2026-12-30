@@ -20,7 +20,15 @@ type milestone struct {
 	Done bool `json:"done"`
 }
 
+type interview struct {
+	Depth string `json:"depth"`
+	Cursor string `json:"cursor"`
+	Skip []string `json:"skip"`
+	Answers map[string]string `json:"answers"`
+}
+
 type gameProject struct {
+	Interview interview `json:"interview"`
 	ID string `json:"id"`
 	Revision int `json:"revision"`
 	Title string `json:"title"`
@@ -100,6 +108,7 @@ func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			p.Brief, p.Decisions, p.Steps = nil, nil, nil
+			p.Interview = interview{}
 			items = append(items, p)
 		}
 		sort.Slice(items, func(i,j int) bool { return items[i].Updated.After(items[j].Updated) })
@@ -114,6 +123,16 @@ func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 	if e.readOnly || p.Title == "" || len(p.Title) > 300 || len(p.Steps)>100 || len(p.Brief)>32 || p.Brief == nil || len(p.Decisions)>500 {
 		fail(w, 400, "Check the title, brief and project limits.")
 		return
+	}
+	if len(p.Interview.Answers) > 400 || len(p.Interview.Skip) > 20 {
+		fail(w, 400, "Interview exceeds 400 answers or 20 sections.")
+		return
+	}
+	for _, answer := range p.Interview.Answers {
+		if len(answer) > 2000 {
+			fail(w, 400, "Shorten the interview answer.")
+			return
+		}
 	}
 	for _, x := range p.Steps {
 		if strings.TrimSpace(x.Task)=="" || len(x.Task)>2000 || len(x.Owner)>256 {

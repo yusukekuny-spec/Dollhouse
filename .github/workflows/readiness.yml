@@ -1,0 +1,28 @@
+name: Readiness
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['internal/**', 'tools/saya_worker*', '.github/workflows/readiness.yml', 'tools/check-workspace*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Check workspace
+        run: |
+          for f in internal/saya/ui/*.js; do node --check --input-type=module < "$f"; done
+          if test -f tools/check-workspace.mjs; then node --test tools/check-workspace.mjs; fi
+          if test -f tools/saya_worker_test.py; then python3 -m unittest discover -s tools -p 'saya_worker_test.py'; fi
+      - run: go vet ./...
+      - run: go test -timeout 12m ./...
+      - run: node --test tools/chat-stream.test.mjs
