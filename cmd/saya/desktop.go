@@ -37,6 +37,7 @@ func moveIn(home saya.Home, args []string) {
 	}
 	if how == updated { // an older Saya may still run
 		quitRunning(home)
+		os.Setenv("SAYA_UPDATED", "1") // so the new one waits for the old one's lock
 	}
 	if self, err := os.Executable(); err == nil && self != bin {
 		env := append(os.Environ(), "SAYA_STAY=1")

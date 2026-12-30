@@ -148,7 +148,12 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 		return err
 	}
 	defer lock.Close()
-	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+	take := func() bool { return syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil }
+	var wait time.Duration
+	if afterUpdate() { // the Saya that was replaced may still be unloading its models
+		wait = 2 * time.Minute
+	}
+	if !waitForLock(take, wait, 200*time.Millisecond, func() { fmt.Println("Waiting for the earlier Saya to finish…") }) {
 		if window {
 			if at := windowOfRunning(home, 10*time.Second); at != "" {
 				// Without a browser, as on a server, the address is enough.
@@ -224,6 +229,32 @@ func serve(home saya.Home, port int, network bool, from string, window bool) err
 	e.Close()
 	main.Close()
 	return err
+}
+
+// afterUpdate says whether this Saya was started in place of an older one.
+func afterUpdate() bool {
+	v := os.Getenv("SAYA_UPDATED")
+	os.Unsetenv("SAYA_UPDATED") // not for the programs Saya starts
+	return v != ""
+}
+
+// waitForLock takes the lock, or keeps trying for a while when wait is more
+// than nothing, and says once that it waits.
+func waitForLock(take func() bool, wait, every time.Duration, say func()) bool {
+	if take() {
+		return true
+	}
+	if wait <= 0 {
+		return false
+	}
+	say()
+	for end := time.Now().Add(wait); time.Now().Before(end); {
+		time.Sleep(every)
+		if take() {
+			return true
+		}
+	}
+	return false
 }
 
 // showWindow opens the window at link, or says where to open it by hand
