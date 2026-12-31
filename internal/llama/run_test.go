@@ -25,6 +25,21 @@ func TestArgumentsForHelpers(t *testing.T) {
 	}
 }
 
+// llama-server writes the text of every answer at its debug level, so it runs
+// at its normal level unless SAYA_DEBUG asks for more (review lane 5, M3).
+func TestEnginesKeepNoAnswersUnlessDebugging(t *testing.T) {
+	m := library.Model{ID: "m", Path: "/m.gguf"}
+	if a := (Recipe{Context: 8192}).Arguments(m, 9, nil); slices.Contains(a, "-lv") || slices.Contains(a, "-v") || slices.Contains(a, "--verbose") {
+		t.Errorf("llama-server writes debug messages: %s", strings.Join(a, " "))
+	}
+	was := Debug
+	Debug = true
+	defer func() { Debug = was }()
+	if a := (Recipe{Context: 8192}).Arguments(m, 9, nil); !strings.Contains(strings.Join(a, " "), "-lv 4") {
+		t.Errorf("SAYA_DEBUG does not turn on the debug messages: %s", strings.Join(a, " "))
+	}
+}
+
 func TestUsersVulkanSettingsAreLeftOut(t *testing.T) {
 	t.Setenv("GGML_VK_VISIBLE_DEVICES", "1")
 	t.Setenv("LLAMA_ARG_CTX_SIZE", "4")

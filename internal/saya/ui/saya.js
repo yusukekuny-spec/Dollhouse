@@ -283,7 +283,7 @@ function sayaFrame() {
     models: `<div id="busy"></div><section><h2>On this computer</h2><div id="mine"></div></section>
       <section><h2>Get a model</h2><p>Saya picks the best version for your computer.</p><div class="sheet rows" id="catalog"></div></section>
       <section><h2>Use your own files</h2><p>Put GGUF files or .basalt packs into Saya's models folder.</p><div class="acts">${btn("folder", "Open the folder")}${btn("rescan", "Look again")}</div></section>`,
-    talk: `<div id="keepnote"></div><section><p class="soft" style="margin-bottom:16px">Nothing you write here leaves this computer, and nothing is kept.</p><div class="field" style="max-width:420px;margin-bottom:20px"><label for="t-model">Model</label><select id="t-model"></select></div><div class="talk" id="said"></div><div id="t-new" style="margin-bottom:12px"></div>
+    talk: `<div id="keepnote"></div><section><p class="soft" style="margin-bottom:16px">Nothing you write here leaves this computer. Saya does not save this chat: it is gone when you start a new chat or close the window.</p><div class="field" style="max-width:420px;margin-bottom:20px"><label for="t-model">Model</label><select id="t-model"></select></div><div class="talk" id="said"></div><div id="t-new" style="margin-bottom:12px"></div>
       <form class="write" data-form="talk"><textarea id="t-text" aria-label="Your message" placeholder="Write a message"></textarea><span id="t-send"></span></form></section>`,
     settings: settingsFrame(),
   }[view];

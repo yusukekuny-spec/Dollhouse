@@ -55,11 +55,21 @@ type Share struct {
 	Reserve int // MiB
 }
 
+// Debug has llama-server write its debug messages too. They hold the text
+// of every answer, so SAYA_DEBUG=1 turns them on only to find a fault. The
+// lines Saya reads while a model loads (buffer sizes, "listening", running
+// out of memory, an unknown kind of model) are info and error messages,
+// which llama-server writes at its normal level.
+var Debug = os.Getenv("SAYA_DEBUG") != ""
+
 // Arguments are llama-server's options.
 func (r Recipe) Arguments(m library.Model, port int, cards []Share) []string {
 	a := []string{"-m", m.Path, "--alias", m.ID, "--host", "127.0.0.1", "--port", strconv.Itoa(port),
-		"--offline", "--no-ui", "--jinja", "-lv", "4", "-c", strconv.Itoa(r.Context), "-np", strconv.Itoa(max(r.Slots, 1))}
+		"--offline", "--no-ui", "--jinja", "-c", strconv.Itoa(r.Context), "-np", strconv.Itoa(max(r.Slots, 1))}
 	add := func(s ...string) { a = append(a, s...) }
+	if Debug {
+		add("-lv", "4")
+	}
 	if r.Slots > 1 {
 		add("-kvu") // the conversations share one pool of memory
 	}

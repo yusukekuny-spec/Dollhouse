@@ -225,6 +225,10 @@ By default `--network` listens on all interfaces. To restrict the TLS listener t
 | A client gets HTTP 401 | Verify the module key and the address on its tab. |
 | A client gets HTTP 429 | Reduce concurrent requests and retry after the indicated delay. Each module may have eight model requests under way, and Saya holds at most 128 MiB of request bodies for one module and 512 MiB for all of them together; a single request may be up to 64 MiB. |
 
+### Engine logs
+
+While a model starts, Saya keeps what llama.cpp writes in the model's log under `~/.local/share/saya/logs/`. Once the model runs, Saya keeps nothing that an engine writes about requests, except the reason when one fails. To find a fault that needs llama.cpp's debug messages, start Saya with `SAYA_DEBUG=1`. Those messages hold the text of answers, so delete the logs when you are done.
+
 ### Local engine connection checks
 
 Before sending model requests over a new connection to a managed engine, Saya checks the Linux account that owns the connected loopback socket. The check needs access to the TCP socket information under `/proc/self/net`. If that information is unavailable, Saya declines the request. This check cannot distinguish processes running under the same account. Other AI programs that Saya starts get the same check, once before Saya counts them as ready and on every connection after that, in a separate connection pool.
