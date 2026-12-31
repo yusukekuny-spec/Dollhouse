@@ -170,7 +170,7 @@ For a distributable build, follow the prerequisites in [scripts/package.sh](../s
 
 ## Run without a desktop
 
-Use `saya serve` for headless operation. To create module keys, open the interface once. On a remote host, first forward the listening port with `ssh -L 8411:127.0.0.1:8411 user@host`. Ensure the service is already active if it should own the server. Otherwise the server runs inside your SSH session. Run `~/.local/bin/saya` in that SSH session and open the printed one-time address locally within 30 seconds.
+Use `saya serve` for headless operation. To create module keys, open the interface once. On a remote host, first forward the listening port with `ssh -L 8411:127.0.0.1:8411 user@host`. Ensure the service is already active if it should own the server. Otherwise the server runs inside your SSH session. Then run `saya` in that SSH session (`~/.local/bin/saya` for a user installation). Without a desktop it starts no window and prints a one-time address instead. Open that address locally within 30 seconds.
 
 <details>
 <summary>Start Saya as a systemd user service</summary>
@@ -216,6 +216,7 @@ By default `--network` listens on all interfaces. To restrict the TLS listener t
 
 | Symptom | First step |
 | --- | --- |
+| Saya opens in a web browser instead of its own window | Saya's window needs Python 3, PyGObject, GTK 4 and WebKitGTK 6.0. Install them, quit Saya and open it again. Run `saya` from a terminal to see why the window did not open. |
 | Double-clicking does nothing | Extract the archive, check the file's execute permission, then run `./Saya` from its folder to see errors. |
 | `saya` is missing from the terminal | Use `~/.local/bin/saya` or add `~/.local/bin` to your `PATH`. |
 | An AMD card is missing | Run `saya check` and check your account's access to `/dev/kfd` and `/dev/dri`. Group requirements vary by distribution. |

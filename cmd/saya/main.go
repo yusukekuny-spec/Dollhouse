@@ -3,8 +3,8 @@ package main
 
 import (
 	"context"
-	_ "embed"
 	"crypto/tls"
+	_ "embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -234,8 +234,8 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 	if !waitForLock(take, wait, 200*time.Millisecond, func() { fmt.Println("Waiting for the earlier Saya to finish…") }) {
 		if window {
 			if at := windowOfRunning(home, 10*time.Second); at != "" {
-				// Without a browser, as on a server, the address is enough.
-				showWindow(os.Stdout, func(link string) error { return open(home, link, "attached") }, at, at)
+				// Without a desktop, as on a server, the address is enough.
+				showWindow(os.Stdout, desktopOpener(home, "attached"), at, at)
 				return nil
 			}
 			return errNoAnswer
@@ -339,8 +339,8 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 	fmt.Println("Saya is running at", address)
 	if window {
 		at := e.WindowAddress()
-		// The launcher's code works for 30 seconds, and then the file has no use.
-		showWindow(os.Stdout, func(link string) error { return open(home, link, "desktop") }, at, at+news())
+		// The window's code works for 30 seconds, and then the address has no use.
+		showWindow(os.Stdout, desktopOpener(home, "desktop"), at, at+news())
 	} else {
 		fmt.Printf("To open the window, run %q without arguments.\n", os.Args[0])
 	}
@@ -383,26 +383,65 @@ func waitForLock(take func() bool, wait, every time.Duration, say func()) bool {
 	return false
 }
 
-// showWindow opens the window at link, or says where to open it by hand
-// when no browser can be opened, as on a computer without a screen.
-func showWindow(w io.Writer, show func(string) error, at, link string) {
-	if show(link) != nil {
-		fmt.Fprintln(w, "Open this address in a browser within 30 seconds:", at)
-		fmt.Fprintln(w, "It works once. Run saya again for a new one.")
+// opener is how Saya shows its window: the window itself, or the web browser
+// when the window does not come up, and a notification that says so.
+type opener struct {
+	desktop bool // false over SSH or on a server, where nothing can be shown
+	window  func(link string) error
+	browser func(link string) error
+	notify  func(title, text string)
+}
+
+func desktopOpener(home saya.Home, mode string) opener {
+	return opener{
+		desktop: hasDesktop(os.Getenv),
+		window:  func(link string) error { return open(home, link, mode) },
+		browser: func(link string) error { return inBrowser(home, link) },
+		notify:  notify,
 	}
+}
+
+// showWindow opens the window at link. Without a desktop it says where to open
+// it by hand. When the window does not come up, the address opens in the web
+// browser instead, and is printed too, in case no browser opens either.
+func showWindow(w io.Writer, o opener, at, link string) {
+	if o.desktop {
+		err := o.window(link)
+		if err == nil {
+			return
+		}
+		fmt.Fprintf(w, "Saya's window did not open: %v.\n", err)
+		// The notification never holds the address: other accounts can read
+		// the command line of the program that shows it.
+		if o.browser(link) == nil {
+			fmt.Fprintln(w, "Saya opened in your web browser instead.")
+			o.notify("Saya opened in your web browser", "Its own window could not open on this desktop.")
+		} else {
+			o.notify("Saya's window could not open", "Run saya in a terminal to get an address that opens it in a web browser.")
+		}
+	}
+	fmt.Fprintln(w, "Open this address in a browser within 30 seconds:", at)
+	fmt.Fprintln(w, "It works once. Run saya again for a new one.")
 }
 
 //go:embed window.py
 var windowSource string
 
-// Send the single-use login link through a private pipe, never through argv.
-func windowCommand() *exec.Cmd {
+// windowCommand starts the private GTK window. It is a variable for tests.
+var windowCommand = func() *exec.Cmd {
 	cmd := exec.Command("/usr/bin/python3", "-I", "-c", windowSource)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Stderr = os.Stderr
 	return cmd
 }
 
+// windowWait is how long the window may take to come up. It is a variable for tests.
+var windowWait = 5 * time.Second
+
+// open starts the window at address and returns once it is on the screen, or
+// with an error when it does not come up. The single-use address goes through
+// a private pipe, never through argv, and the window answers through another
+// one, whose number it finds in SAYA_READY_FD.
 func open(home saya.Home, address, mode string) error {
 	bin, err := os.Executable()
 	if err != nil {
@@ -414,13 +453,121 @@ func open(home saya.Home, address, mode string) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	ready, signal, err := os.Pipe()
+	if err != nil {
+		in.Close()
+		return err
+	}
+	cmd.ExtraFiles = []*os.File{signal} // the window's fd 3
+	cmd.Env = append(cmd.Environ(), "SAYA_READY_FD=3")
+	err = cmd.Start()
+	signal.Close()
+	if err != nil {
+		ready.Close()
+		in.Close()
+		return err
+	}
+	io.WriteString(in, address) // a window that has ended already says so below
+	in.Close()
+	return waitForWindow(cmd, ready, windowWait)
+}
+
+// waitForWindow waits until the window says that it is on the screen, ends,
+// or takes longer than wait.
+func waitForWindow(cmd *exec.Cmd, ready *os.File, wait time.Duration) error {
+	shown := make(chan bool, 1)
+	go func() {
+		b := make([]byte, 1)
+		n, _ := ready.Read(b)
+		ready.Close()
+		shown <- n == 1
+	}()
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	timeout := time.NewTimer(wait)
+	defer timeout.Stop()
+	for {
+		select {
+		case ok := <-shown:
+			if ok {
+				return nil
+			}
+			shown = nil // it closed the pipe without a word, so its end says how it went
+		case err := <-ended:
+			if shown != nil {
+				select { // what it wrote before it ended is still in the pipe
+				case ok := <-shown:
+					if ok {
+						return nil
+					}
+				case <-time.After(time.Second):
+				}
+			}
+			if err != nil {
+				return fmt.Errorf("the window ended at once (%v)", err)
+			}
+			// A second window hands over to the one that is open already
+			// and ends without a word; that one comes to the front.
+			return nil
+		case <-timeout.C:
+			// A window that came up later would take the one-time code
+			// from the browser, so it is stopped.
+			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			return fmt.Errorf("the window did not come up within %v", wait)
+		}
+	}
+}
+
+// inBrowser opens address in the default web browser. The browser gets the
+// launcher page in Saya's folder, which only the user can read, rather than
+// the address, because every account can read a program's command line.
+func inBrowser(home saya.Home, address string) error {
+	page, err := home.WriteLauncher(address)
+	if err != nil {
+		return err
+	}
+	return show(page)
+}
+
+// show opens a file or address with the desktop's default program.
+func show(target string) error {
+	err := errors.New("no program that opens files was found")
+	for _, c := range [][]string{{"xdg-open", target}, {"gio", "open", target}} {
+		if _, look := exec.LookPath(c[0]); look != nil {
+			continue
+		}
+		cmd := exec.Command(c[0], c[1:]...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		cmd.Stderr = os.Stderr
+		if err = briefly(cmd, 10*time.Second); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+// notify shows a desktop notification, when the desktop has a way to.
+func notify(title, text string) {
+	if _, err := exec.LookPath("notify-send"); err == nil {
+		briefly(exec.Command("notify-send", title, text), 3*time.Second)
+	}
+}
+
+// briefly runs cmd and waits for it for a while. A program that is still
+// running then, such as a browser that xdg-open started in its place, counts
+// as started.
+func briefly(cmd *exec.Cmd, wait time.Duration) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	go cmd.Wait()
-	_, err = io.WriteString(in, address)
-	return err
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	select {
+	case err := <-ended:
+		return err
+	case <-time.After(wait):
+		return nil
+	}
 }
 
 // lockTaken says whether a Saya runs with this folder. It holds the lock for

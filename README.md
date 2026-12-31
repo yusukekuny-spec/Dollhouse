@@ -79,7 +79,7 @@ To run at login, quit Saya and run `systemctl --user enable --now saya.service`.
 
 In your file manager, open **Properties → Permissions**, allow execution, then double-click Saya.
 
-Requires Python 3, PyGObject, GTK 4 and WebKitGTK 6.0.
+Requires Python 3, PyGObject, GTK 4 and WebKitGTK 6.0 for its own window. Without them, Saya opens in your web browser instead.
 
 <details>
 <summary>Verify and run from a terminal, or troubleshoot startup</summary>

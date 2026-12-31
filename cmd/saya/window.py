@@ -4,6 +4,14 @@ import sys
 import subprocess
 from urllib.parse import urlsplit
 
+# Saya waits on this pipe until the window is on the screen, and opens a web
+# browser instead when it does not come up.
+ready = os.environ.pop("SAYA_READY_FD", None)
+try:
+    os.set_inheritable(int(ready), False)  # not for WebKit's own processes
+except (TypeError, ValueError, OSError):
+    ready = None
+
 try:
     import gi
     gi.require_version("Gtk", "4.0")
@@ -179,6 +187,18 @@ def close_window(win):
     return True
 
 
+def shown(*_):
+    """Tells Saya, once, that the window is on the screen."""
+    global ready
+    if ready is not None:
+        try:
+            os.write(int(ready), b"1")
+            os.close(int(ready))
+        except OSError:
+            pass
+        ready = None
+
+
 def activate(app):
     if app.get_windows():
         app.get_windows()[0].present()
@@ -196,6 +216,7 @@ def activate(app):
     except (GLib.Error, TypeError, ValueError) as err:
         print("Tray unavailable:", err, file=sys.stderr)
     win.connect("close-request", close_window)
+    win.connect("map", shown)
     # The engine removes its control file on shutdown, including in-app Quit.
     def check_engine():
         if not control.query_exists(None):
