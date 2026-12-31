@@ -147,6 +147,10 @@ func scrub(s string) string {
 	return namedLeaks.ReplaceAllString(s, "${1}[hidden]")
 }
 
+// Notice adds a note for the user to the activity list and the log, for news
+// from outside the engine, such as a new network authority.
+func (e *Engine) Notice(text string) { e.note("note", "%s", text) }
+
 // Log is where Saya's own log is written, for the web servers' error lines.
 // An engine made by Look writes no log.
 func (e *Engine) Log() io.Writer {

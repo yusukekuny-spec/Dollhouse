@@ -104,3 +104,15 @@ func TestScrubSessionQuery(t *testing.T) {
 		}
 	}
 }
+
+// News from outside the engine, such as a new network authority, reaches the
+// activity list as a note.
+func TestNoticeReachesTheActivityList(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	e.Notice("Saya made a new network authority.")
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if n := len(e.events); n == 0 || e.events[n-1].Kind != "note" || e.events[n-1].Text != "Saya made a new network authority." {
+		t.Errorf("the notice is not the last event: %+v", e.events)
+	}
+}

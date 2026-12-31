@@ -56,18 +56,18 @@ func TestOtherComputersGetEncryption(t *testing.T) {
 
 func TestCertificateIsKeptAndAuthorityStays(t *testing.T) {
 	dir := t.TempDir()
-	cert, key, err := Certificate(dir)
+	cert, key, err := Certificate(dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	first, _ := os.ReadFile(cert)
 	authority, _ := os.ReadFile(filepath.Join(dir, AuthorityFile))
-	Certificate(dir)
+	Certificate(dir, nil)
 	if again, _ := os.ReadFile(cert); string(again) != string(first) {
 		t.Error("a good certificate was replaced")
 	}
 	os.Remove(key)
-	Certificate(dir)
+	Certificate(dir, nil)
 	if again, _ := os.ReadFile(cert); string(again) == string(first) {
 		t.Error("the certificate was not made again")
 	}

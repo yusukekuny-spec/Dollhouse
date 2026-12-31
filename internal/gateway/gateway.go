@@ -184,7 +184,9 @@ func Run(ctx context.Context, store state.Store, listen string, logger *log.Logg
 	if IsLocal(listen) {
 		go func() { done <- srv.Serve(l) }()
 	} else {
-		certs := &certificates{dir: store.Path("tls")}
+		certs := &certificates{dir: store.Path("tls"), replaced: func(why string) {
+			logger.Printf("made a new authority because the old one %s; other computers must trust %s again", why, AuthorityFile)
+		}}
 		if _, err := certs.get(nil); err != nil {
 			l.Close()
 			return err

@@ -792,7 +792,7 @@ func (a *App) connect(_ context.Context, args []string) error {
 	if gateway.IsLocal(st.Listen) {
 		a.say("Only apps on this computer can connect. To allow others, run: engine setup --network")
 	} else {
-		if _, _, err := gateway.Certificate(a.Store.Path("tls")); err != nil {
+		if _, _, err := gateway.Certificate(a.Store.Path("tls"), func(why string) { a.say("A new authority was made because the old one %s.", why) }); err != nil {
 			return err
 		}
 		a.say("The other computer must first trust this file: %s", filepath.Join(a.Store.Path("tls"), gateway.AuthorityFile))

@@ -283,7 +283,11 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 			return err
 		}
 		defer remote.Close()
-		certPath, keyPath, err := gateway.Certificate(home.TLS())
+		authorityFile := filepath.Join(home.TLS(), gateway.AuthorityFile)
+		replaced := func(why string) {
+			e.Notice(fmt.Sprintf("Saya made a new network authority because the old one %s. Computers that trust %s must be given the new file; computers that check the server's key need nothing.", why, authorityFile))
+		}
+		certPath, keyPath, err := gateway.Certificate(home.TLS(), replaced)
 		if err != nil {
 			return err
 		}
@@ -303,7 +307,7 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 		}
 		// The certificate is renewed while Saya runs, for a new address or before it ends.
 		outside := &http.Server{Addr: addr, Handler: e.ForModules(), ErrorLog: logs, ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10,
-			TLSConfig: &tls.Config{GetCertificate: gateway.Renewing(home.TLS()), MinVersion: tls.VersionTLS12}}
+			TLSConfig: &tls.Config{GetCertificate: gateway.Renewing(home.TLS(), replaced), MinVersion: tls.VersionTLS12}}
 		go func() { ended <- outside.ServeTLS(remote, "", "") }()
 		defer outside.Close()
 		logs.Printf("Network listener ready at %s", remote.Addr())
@@ -317,7 +321,7 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 			}
 			fmt.Printf("Modules on other computers: https://%s\n", net.JoinHostPort(ip.String(), fmt.Sprint(port+1)))
 		}
-		fmt.Printf("They must trust %s, or check that the server's key is %s\n", filepath.Join(home.TLS(), gateway.AuthorityFile), pin)
+		fmt.Printf("They should check that the server's key is %s, or trust %s\n", pin, authorityFile)
 	}
 	go func() { ended <- main.Serve(listener) }()
 	defer main.Close()
