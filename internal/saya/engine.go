@@ -348,6 +348,8 @@ func (e *Engine) noteLocked(kind, format string, a ...any) {
 }
 
 func (e *Engine) addLocked(ev Event) {
+	// Hidden here, so that neither the log nor "Copy details" carries a token.
+	ev.Text, ev.Detail = scrub(ev.Text), scrub(ev.Detail)
 	e.journal.add(ev)
 	e.events = append(e.events, ev)
 	if len(e.events) > 200 {

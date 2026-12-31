@@ -116,3 +116,32 @@ func TestNoticeReachesTheActivityList(t *testing.T) {
 		t.Errorf("the notice is not the last event: %+v", e.events)
 	}
 }
+
+// Bare tokens of the usual services are hidden too, in the log and in the
+// activity list that "Copy details" copies, and ordinary words stay.
+func TestScrubHidesBareTokens(t *testing.T) {
+	for in, want := range map[string]string{
+		"Using hf_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 for downloads":                                      "Using [hidden] for downloads",
+		"OpenAI key sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789":                                          "OpenAI key [hidden]",
+		"GitHub ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789":                                                  "GitHub [hidden]",
+		"github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz":                                        "[hidden]",
+		"Slack xoxb-1234567890-abcdefghijkl":                                                               "Slack [hidden]",
+		"AWS AKIAIOSFODNN7EXAMPLE used":                                                                    "AWS [hidden] used",
+		"Authorization: Basic dXNlcjpwYXNzd29yZA==":                                                        "Authorization: Basic [hidden]",
+		"fetch https://me:hunter2@example.com/x failed":                                                    "fetch https://me:[hidden]@example.com/x failed",
+		"jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U": "jwt [hidden]",
+		"The disk-space check and basic setup passed":                                                      "The disk-space check and basic setup passed",
+		"Ask Bob: Basic training starts at nine":                                                           "Ask Bob: Basic training starts at nine",
+	} {
+		if got := scrub(in); got != want {
+			t.Errorf("scrub(%q) = %q, want %q", in, got, want)
+		}
+	}
+	e := newEngine(t, rx7900xtx)
+	e.problem("Fyia ended: using hf_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789", errors.New("sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 refused"))
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if ev := e.events[len(e.events)-1]; strings.Contains(ev.Text+ev.Detail, "AbCdEf") {
+		t.Errorf("a token reached the activity list: %+v", ev)
+	}
+}

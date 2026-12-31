@@ -137,14 +137,25 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 var (
 	sayaKeys   = regexp.MustCompile(`saya-[a-z2-7]{32}`)
-	namedLeaks = regexp.MustCompile(`(?i)([?&](?:t|c)=|bearer\s+|x-api-key:\s*|\b[\w-]*?(?:key|token|code|session|secret|password)=)[^\s&"',;)]+`)
+	namedLeaks = regexp.MustCompile(`(?i)([?&](?:t|c)=|bearer\s+|x-api-key:\s*|authorization:\s*basic\s+|\b[\w-]*?(?:key|token|code|session|secret|password)=)[^\s&"',;)]+`)
+	// "Basic" and something that looks like base64, not an ordinary word.
+	basicLeaks = regexp.MustCompile(`\b(Basic\s+)(?:[A-Za-z0-9+/]*[0-9+/][A-Za-z0-9+/]*|[A-Za-z0-9+/]+=)={0,2}`)
+	// A password in an address, as in https://me:secret@example.com.
+	addressLeaks = regexp.MustCompile(`(://[^\s/:@]+:)[^\s/@]+@`)
+	// Bare tokens of the usual services: Hugging Face, OpenAI and Anthropic,
+	// GitHub, Slack, AWS access keys and JSON web tokens.
+	bareTokens = regexp.MustCompile(`\b(?:hf_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[A-Z0-9]{16}\b|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)`)
 )
 
-// scrub blanks module keys and anything given as a key, token, code, session
-// or password, so that the log can be shared when asking for help.
+// scrub blanks module keys, anything given as a key, token, code, session or
+// password, and bare tokens of the usual services, so that the log and the
+// activity list can be shared when asking for help.
 func scrub(s string) string {
 	s = sayaKeys.ReplaceAllString(s, "saya-[hidden]")
-	return namedLeaks.ReplaceAllString(s, "${1}[hidden]")
+	s = namedLeaks.ReplaceAllString(s, "${1}[hidden]")
+	s = basicLeaks.ReplaceAllString(s, "${1}[hidden]")
+	s = addressLeaks.ReplaceAllString(s, "${1}[hidden]@")
+	return bareTokens.ReplaceAllString(s, "[hidden]")
 }
 
 // Notice adds a note for the user to the activity list and the log, for news
