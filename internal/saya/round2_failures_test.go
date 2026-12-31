@@ -12,6 +12,7 @@ import (
 	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
+	mt "dollhouse/engine/internal/machine/machinetest"
 )
 
 // A pack engine that dies while it answers the test questions is an engine
@@ -122,5 +123,31 @@ func TestLoadThatWorkedIsNotReportedAsFailed(t *testing.T) {
 	e.mu.Unlock()
 	if err != nil && loaded {
 		t.Errorf("the model is loaded and ready, yet Load says: %v", err)
+	}
+}
+
+// On a computer whose first suitable llama.cpp build cannot run, the build
+// is set aside and the second one is used: setup succeeds, and so does the
+// next one (round 2's failure path 4, L1-M7, L4-M7).
+func TestSetupSucceedsWhenOnlyTheSecondBuildRuns(t *testing.T) {
+	c := mt.Computer{RAMGiB: 64, DiskGB: 900, Driver: "595.10", NVIDIA: []mt.NVIDIA{{Name: "NVIDIA GeForce RTX 4090", CUDA: "8.9", MiB: 24564}}}
+	e := newEngine(t, c)
+	if s := e.suitable(); len(s) != 2 || s[1] != "vulkan" {
+		t.Fatalf("suitable: %v", s)
+	}
+	p := e.Runtime.Program(e.suitable()[0])
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	script := "#!/bin/sh\necho 'llama-server: error while loading shared libraries: libcudart.so.13: cannot open shared object file' >&2\nexit 127\n"
+	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !e.Ready() {
+		t.Fatal("not ready")
+	}
+	if err := e.Setup(""); err != nil {
+		t.Errorf("setup fails although the Vulkan build runs (build in use: %q): %v", e.build(), err)
+	}
+	if err := e.Setup(""); err != nil {
+		t.Errorf("the next setup fails again: %v", err)
 	}
 }

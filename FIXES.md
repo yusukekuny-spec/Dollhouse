@@ -173,7 +173,7 @@ Five reviewers read the branch at `ad0d5b0` as an administrator, a quality check
 6. **Caldera's Python packages** are installed by version, not by hash. Pinning them needs a lock file built against Caldera's repository.
 7. **An old certificate authority without name limits** is reused so other computers keep trusting it. Replacing it means trusting Saya again on each of them.
 8. **A bind address for `--network`, and failing instead of moving when 8411 is taken in `serve` mode.** Both change the command line.
-9. **Setup failing every second time** when only the second llama.cpp build runs (still shown by `TestSetupSucceedsWhenOnlyTheSecondBuildRuns`).
+9. **Setup failing every second time** when only the second llama.cpp build runs. Fixed in the second review (F-08): `TestSetupSucceedsWhenOnlyTheSecondBuildRuns` now passes and runs with the other tests in `round2_failures_test.go`.
 10. **Clean-up:** unused exported functions (`Engine.Hello`, `Engine.SaveProfile`, `Engine.Check`, much of `internal/benchmark/hardware.go` and `caldera.go`), splitting `engine.go` and writing down its lock order, reading two whole programs into memory on each double click, and the authorship of the import commit.
 
 Not done in round 3: the three extra tests suggested in `docs/adversarial-tests/test-validity.md` (the quality reviewer checked that they pass); fsync of the control file in window.go.

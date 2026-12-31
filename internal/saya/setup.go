@@ -151,6 +151,12 @@ func (e *Engine) Setup(from string) error {
 		}
 		before += b.Size()
 	}
+	if first != nil && ctx.Err() == nil && !carriesOn(first) && e.build() != "" {
+		// The best build does not run here and was set aside, but another
+		// build does: that is a working setup. A download that failed is
+		// different, and the setup carries on with it next time.
+		first = nil
+	}
 	if packs && ctx.Err() == nil {
 		log := filepath.Join(e.Home.Logs(), c.Engine+".setup.log")
 		err = e.Packs.Install(ctx, c.Engine, computer, c.Card, from, log, func(s string, n uint64) { step(s); e.progress(j, before+n) })
