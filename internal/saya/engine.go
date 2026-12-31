@@ -1168,6 +1168,14 @@ func (e *Engine) startFile(r *running, m library.Model) (llama.Recipe, *llama.Pr
 		recipe = e.plain(m)
 		proc, err = e.launch(e.ctx, m, recipe, r)
 	}
+	if err != nil && guesses(recipe) && e.ctx.Err() == nil {
+		// A request's kind can add a helper for guessing ahead, which takes
+		// memory and must suit the model: a load that fails with it is tried
+		// once without it.
+		e.note("problem", "%s did not start while guessing ahead (%v). Trying without it.", m.Name, err)
+		recipe.Draft, recipe.DraftN = "", 0
+		proc, err = e.launch(e.ctx, m, recipe, r)
+	}
 	if err != nil && recipe.Context > 8192 && e.ctx.Err() == nil {
 		first := err
 		recipe.Context = max(8192, recipe.Context/4)
@@ -1203,9 +1211,27 @@ func lostEngine(err error) bool {
 	return false
 }
 
+// guesses says whether a recipe names a way to guess ahead, such as a helper model.
+func guesses(r llama.Recipe) bool {
+	return r.Draft != "" && r.Draft != "off" && r.Draft != llama.DraftOwn
+}
+
+// needMiB is the memory a model takes when it loads with a recipe: its
+// weights and a tenth more, the engine's own room, and the helper model for
+// guessing ahead when one is loaded beside a GGUF file.
+func needMiB(m library.Model, rec llama.Recipe) int {
+	need := int(m.Info.Weights()>>20)*11/10 + 1024
+	if rec.Draft == "dflash2" && m.Draft != "" && !m.Pack {
+		if st, err := os.Stat(m.Draft); err == nil {
+			need += int(st.Size() >> 20)
+		}
+	}
+	return need
+}
+
 // launch makes room and starts a model once. The caller holds the room.
 func (e *Engine) launch(ctx context.Context, m library.Model, recipe llama.Recipe, r *running) (*llama.Process, error) {
-	need := int(m.Info.Weights()>>20)*11/10 + 1024
+	need := needMiB(m, recipe)
 	for {
 		if err := e.refreshCards(ctx, m.Pack || m.Runner != ""); err != nil {
 			return nil, err
@@ -1493,6 +1519,13 @@ func (e *Engine) recipe(m library.Model) (r llama.Recipe, tuned bool) {
 	if pin := e.pin(m.ID); ok && (pin == "" || rec.Best.Build == pin) && e.installed(rec.Best.Build) {
 		best := rec.Best
 		best.Context, best.Slots, best.Images = r.Context, r.Slots, r.Images
+		if best.Draft == "" && len(rec.Trials) > 0 {
+			// A tuning that ran to the end lists its trials, and it tried every
+			// way this file can guess ahead: an empty choice means it kept none.
+			// A record from a tuning that stopped early lists none and decided
+			// nothing. The file keeps the empty value, so older Saya reads it too.
+			best.Draft = llama.DraftOwn
+		}
 		return best, true
 	}
 	return r, false

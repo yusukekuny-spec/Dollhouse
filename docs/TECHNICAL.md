@@ -45,6 +45,8 @@ Saya keeps each previously passed check. A failed evaluation, no comparable answ
 
 Tuning compares settings for a selected engine. It does not benchmark every engine and model combination during setup.
 
+A module's requests can make a model guess ahead, sometimes with a small draft helper model loaded beside it. When tuning tried the draft helpers on a model and kept none, a request does not add one later. The helper's memory counts toward what the model needs, and a model that fails to start while guessing ahead is started once more without it.
+
 When applications compete for memory, Saya can unload a model or reload it with a smaller memory budget. This can delay the next reply. A module can reserve memory for its own work using a time-limited lease.
 
 ## Connect an application

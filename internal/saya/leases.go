@@ -348,6 +348,5 @@ func (e *Engine) roomToGrowLocked(r *running) bool {
 	for i, d := range e.devices {
 		left += d.Free - e.owedLocked(i)
 	}
-	need := int(r.model.Info.Weights()>>20)*11/10 + 1024
-	return len(e.devices) > 0 && left+mine >= need
+	return len(e.devices) > 0 && left+mine >= needMiB(r.model, r.recipe)
 }

@@ -220,8 +220,11 @@ func applySpec(r *llama.Recipe, m library.Model, class string, c SpecChoice) {
 		return // tuning measured that guessing does not pay, or deployment chose it
 	}
 	method := r.Draft // a method the recipe already chose stands
-	if method == "" {
-		method = specMethod(m) // otherwise the file's own way to guess
+	switch method {
+	case "":
+		method = specMethod(m) // nothing decided: the file's own way to guess
+	case llama.DraftOwn:
+		method = "" // tuning kept the engine's own way and refused every helper
 	}
 	if method == "" {
 		if m.Pack && c.DraftN > 0 {

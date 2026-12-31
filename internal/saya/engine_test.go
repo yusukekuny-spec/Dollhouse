@@ -16,6 +16,7 @@ import (
 	"dollhouse/engine/internal/adapter"
 	"dollhouse/engine/internal/adapter/strata/stratatest"
 	"dollhouse/engine/internal/library"
+	"dollhouse/engine/internal/llama"
 	mt "dollhouse/engine/internal/machine/machinetest"
 )
 
@@ -345,7 +346,11 @@ func TestTuningKeepsWhatIsFaster(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer again.Close()
-			if r, tuned := again.recipe(m); !tuned || r.Draft != want {
+			read := want // a finished tuning that kept no way to guess ahead is read as the engine's own way
+			if read == "" {
+				read = llama.DraftOwn
+			}
+			if r, tuned := again.recipe(m); !tuned || r.Draft != read {
 				t.Errorf("after a restart: %v %+v", tuned, r)
 			}
 		})

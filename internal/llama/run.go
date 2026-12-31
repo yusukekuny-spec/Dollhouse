@@ -37,13 +37,17 @@ type Recipe struct {
 	Threads  int    `json:"threads,omitempty"`
 	Batch    int    `json:"batch,omitempty"`     // pieces of a prompt read at once
 	Cache    string `json:"cache,omitempty"`     // precision of the conversation memory
-	Draft    string `json:"draft,omitempty"`     // "mtp", "dflash2", "dmtp" or "off"
+	Draft    string `json:"draft,omitempty"`     // "mtp", "dflash2", "dmtp", "off" or DraftOwn
 	DraftN   int    `json:"draft_n,omitempty"`   // words guessed ahead
 	Margin   int    `json:"margin,omitempty"`    // MiB kept free on each card
 	MoECache bool   `json:"moe_cache,omitempty"` // keep the busiest experts on the card
 	Flash    bool   `json:"flash,omitempty"`     // flash attention: quicker and leaner for long conversations
 	Images   bool   `json:"images,omitempty"`
 }
+
+// DraftOwn is a Draft that was decided: the engine guesses ahead its own way,
+// with no helper model added. An empty Draft means that nothing was decided.
+const DraftOwn = "own"
 
 // Share is one card a model may use, and how much of it is promised to others.
 type Share struct {

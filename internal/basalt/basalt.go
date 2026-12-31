@@ -532,7 +532,7 @@ func Arguments(rec llama.Recipe, m library.Model, port, gpu, reserve int, keyFil
 		add("--kv", "int8") // half the memory of the default for the same answers
 	}
 	switch rec.Draft {
-	case "":
+	case "", llama.DraftOwn:
 	case "off":
 		add("--spec", "0")
 	default:
