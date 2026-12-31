@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // file builds a GGUF file in memory.
@@ -129,6 +130,59 @@ func TestBadTensorRangesAndAlignment(t *testing.T) {
 			[]tensorSpec{{"a", 0}, {"b", tc.offset}}, 64)
 		if _, err := Read(path); err == nil {
 			t.Errorf("accepted invalid layout %+v", tc)
+		}
+	}
+}
+
+// A damaged list count is refused at once, not read on to the end of the
+// file: a 2 GiB (sparse) file damaged in its first bytes would otherwise be
+// read whole, which on a real 30 to 60 GB model costs minutes of disk time
+// on every scan (L1-L1).
+func TestDamagedCountIsNotReadToTheEnd(t *testing.T) {
+	f := &file{b: []byte("GGUF")}
+	f.u32(3)
+	f.u64(0)
+	f.u64(1)
+	f.str("tokenizer.ggml.scores")
+	f.u32(9)
+	f.u32(6)       // a list of float32
+	f.u64(1 << 59) // damaged: far more than the file holds
+	p := filepath.Join(t.TempDir(), "damaged.gguf")
+	if err := os.WriteFile(p, f.b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(p, 2<<30); err != nil {
+		t.Skip("no sparse files here")
+	}
+	start := time.Now()
+	_, err := Read(p)
+	if err == nil {
+		t.Fatal("a damaged file was accepted")
+	}
+	if took := time.Since(start); took > 500*time.Millisecond {
+		t.Errorf("a file damaged in its first 64 bytes took %v to refuse: the reader went through the whole 2 GiB", took)
+	}
+}
+
+// A text or a list of texts longer than what is left of the file is refused
+// before anything is set aside for it.
+func TestTextLongerThanTheFileIsRefused(t *testing.T) {
+	for name, value := range map[string]func(f *file){
+		"a text": func(f *file) { f.u32(8); f.u64(32 << 20) },
+		"a list": func(f *file) { f.u32(9); f.u32(8); f.u64(1 << 20) },
+	} {
+		f := &file{b: []byte("GGUF")}
+		f.u32(3)
+		f.u64(0)
+		f.u64(1)
+		f.str("general.name")
+		value(f)
+		p := filepath.Join(t.TempDir(), "damaged.gguf")
+		if err := os.WriteFile(p, append(f.b, make([]byte, 1024)...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Read(p); err == nil || !strings.Contains(err.Error(), "larger than the file") {
+			t.Errorf("%s longer than the file: %v", name, err)
 		}
 	}
 }
