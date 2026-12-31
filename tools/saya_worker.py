@@ -153,11 +153,24 @@ def command(adapter, repo, source, game):
     raise ValueError("Choose a Misa image or a Sadi clip.")
 
 
-def run_misa(argv):
+# What the local tools get from this environment: enough to run and download,
+# never Saya's, OpenAI's or Hugging Face's keys. --pass names any more.
+PASSED = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TZ", "TMPDIR", "TERM",
+          "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
+          "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+          "http_proxy", "https_proxy", "no_proxy", "all_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")
+
+
+def adapter_env(more=()):
+    return {k: v for k, v in os.environ.items()
+            if k in PASSED or k in more or k.startswith(("LC_", "XDG_"))}
+
+
+def run_misa(argv, env=None):
     """Runs Misa, prints what it made as suggested evidence, and says plainly why it stopped."""
     result = {}
     # Misa's text for people goes to standard error, which stays on the terminal.
-    with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True, errors="replace") as proc:
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True, errors="replace", env=env) as proc:
         for line in proc.stdout:
             try:
                 event = json.loads(line)
@@ -188,10 +201,10 @@ def run_misa(argv):
     raise ValueError("Misa stopped with exit code %d. %s" % (code, why or "Its own messages above say why."))
 
 
-def run_sadi(argv):
+def run_sadi(argv, env=None):
     """Runs Sadi, shows its output, and prints the scene it wrote into the game."""
     scene = ""
-    with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True, errors="replace") as proc:
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True, errors="replace", env=env) as proc:
         for line in proc.stdout:
             print(line, end="")
             if line.strip().startswith("scene:"):
@@ -230,7 +243,7 @@ print(json.dumps(result, indent=2))
 """
 
 
-def inspect_scene(repo, project):
+def inspect_scene(repo, project, env=None):
     """Reads the open scene tree through Fyia's editor client, run by Fyia's own Python."""
     server = (Path(repo)/"server").resolve(strict=True)
     python = server/".venv"/"bin"/"python"
@@ -238,7 +251,7 @@ def inspect_scene(repo, project):
     if not python.is_file():
         raise ValueError("Fyia's own Python environment is missing (server/.venv in the Fyia folder). "
                          "Run ./fyia.sh status --project %s in the Fyia folder once, then try again." % game)
-    if subprocess.run([str(python), "-I", "-c", FYIA_INSPECT, str(server), str(game)]).returncode != 0:
+    if subprocess.run([str(python), "-I", "-c", FYIA_INSPECT, str(server), str(game)], env=env).returncode != 0:
         raise ValueError("Fyia could not inspect the scene. Its message above says why.")
 
 
@@ -254,6 +267,8 @@ def main():
     parser.add_argument("--adapter", choices=["fyia", "misa", "sadi"])
     parser.add_argument("--json", action="store_true", help="list: print the tasks as JSON")
     parser.add_argument("--note-file", help="submit, fail: read the evidence from this file")
+    parser.add_argument("--pass", dest="passed", action="append", default=[], metavar="NAME",
+                        help="run: also give the tool this setting, such as HF_TOKEN")
     args = parser.parse_args()
     endpoint(args.url)
     key = os.environ.pop("SAYA_KEY", "") or getpass.getpass("Module key: ")
@@ -295,12 +310,13 @@ def main():
     print(describe(task))
     if input("Use this local tool? It may download dependencies and write assets into %s. Type RUN: " % game) != "RUN":
         return
+    env = adapter_env(args.passed)
     if args.adapter == "fyia":
-        inspect_scene(args.repo, game)
+        inspect_scene(args.repo, game, env)
     elif args.adapter == "misa":
-        run_misa(argv)
+        run_misa(argv, env)
     else:
-        run_sadi(argv)
+        run_sadi(argv, env)
     print("Inspect the output. Use submit or fail to report evidence separately.")
 
 

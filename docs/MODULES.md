@@ -48,6 +48,8 @@ python3 saya_worker.py run TASK_ID --adapter misa --repo ~/Projects/Misa --input
 python3 saya_worker.py run TASK_ID --adapter sadi --repo ~/Projects/Sadi --input ~/Videos/scene.mp4 --game ~/Projects/MyGame
 ```
 
+The local tools get only the settings they need to run and download, such as `PATH`, `HOME`, the language and display settings, and proxy and certificate settings. Keys never pass on their own: not your module key, not `OPENAI_*` and not `HF_TOKEN`. When a tool needs one, name it with `--pass`, for example `--pass HF_TOKEN`.
+
 ## Worker protocol
 
 Use `POST /saya/v1/tasks` with a dedicated module bearer key and a JSON body. The bundled worker accepts numeric HTTP loopback addresses only. The API also follows existing module network settings. A temporary child-process key alone does not grant access to the task board.

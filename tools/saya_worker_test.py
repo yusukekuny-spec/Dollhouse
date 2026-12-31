@@ -193,6 +193,25 @@ class AdapterTests(Served):
         self.assertEqual((sadi/"argv.txt").read_text().split("\n"), [str(self.picture.resolve()), "--game", str(self.game.resolve())])
         self.assertIn("Cutscene in the game: %s/sadi/clip.tscn" % self.game.resolve(), out.stdout)
 
+    def test_tools_get_no_keys(self):
+        self.assigned("sadi", "cinematic.create")
+        sadi = self.root/"sadi"
+        sadi.mkdir()
+        (sadi/"sadi.py").write_text("import os, pathlib, json\n"
+                                    "pathlib.Path(__file__).with_name('env.json').write_text(json.dumps(dict(os.environ)))\n")
+        os.environ.update(OPENAI_API_KEY="sk-user", HF_TOKEN="hf_user", SAYA_MODULE="sadi")
+        try:
+            out = self.run_adapter("sadi", sadi, "--input", str(self.picture), "--pass", "HF_TOKEN")
+        finally:
+            for k in ("OPENAI_API_KEY", "HF_TOKEN", "SAYA_MODULE"):
+                os.environ.pop(k, None)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        env = json.loads((sadi/"env.json").read_text())
+        for k in ("OPENAI_API_KEY", "SAYA_KEY", "SAYA_MODULE"):
+            self.assertNotIn(k, env)
+        self.assertEqual(env.get("HF_TOKEN"), "hf_user")
+        self.assertIn("PATH", env)
+
     def fake_fyia(self, body):
         package = self.root/"fyia"/"server"/"fyia_mcp"
         package.mkdir(parents=True)
