@@ -20,7 +20,7 @@ Saya considers the GPU, driver, available graphics memory and system RAM when re
 | Supported NVIDIA RTX 50 cards | Basalt | Basalt |
 | CPU or hardware without a compatible specialized engine | llama.cpp | llama.cpp |
 
-**File formats.** Caldera and Basalt use `.basalt` packs. llama.cpp uses GGUF. Strata manages its own downloads.
+**File formats.** Caldera and Basalt use `.basalt` packs. llama.cpp uses GGUF. Strata manages its own downloads. When the model download of Strata's first start fails, Saya tries again next time rather than deciding that Strata does not run on the computer.
 
 **AMD setup.** Only the separately built tar archives targeting `gfx1100` and `gfx1030` include Caldera for the RX 7900 XTX and RX 6900 XT respectively. The AppImage, CachyOS package, a plain Go build or another GPU target may require a local Caldera build with Git and a C++ compiler. Runtime libraries and model weights can still require large downloads. Caldera and AMD's libraries are set up for one graphics chip. After a card with another chip goes in, Saya sets them up again for the new card.
 

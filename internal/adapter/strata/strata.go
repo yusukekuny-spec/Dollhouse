@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -428,7 +429,7 @@ func (e *Engine) Start(ctx context.Context, p adapter.Paths, c adapter.Config, f
 			return end, ctx.Err()
 		}
 		// Its first start downloads the model, so the cause may be the network or the drive.
-		return end, fault.Or(fault.Sort(fmt.Errorf("Strata did not start: %s", cmp.Or(tail.LastLine(), err.Error()))), fault.Engine)
+		return end, fault.Or(fault.Sort(fmt.Errorf("Strata did not start: %s", cmp.Or(tail.LastLine(), err.Error()))), startCause(tail.String()))
 	}
 	// Strata also ends without an error when it has no engine for the card, so
 	// only its server's own answer counts.
@@ -436,6 +437,29 @@ func (e *Engine) Start(ctx context.Context, p adapter.Paths, c adapter.Config, f
 		return end, fault.Newf(fault.Engine, "Strata finished but its server does not answer. It said: %s", tail.LastLine())
 	}
 	return end, nil
+}
+
+// Strata's first start downloads the model, and it says what went wrong in
+// the words of its download code, which fault.FromText mostly does not know.
+// Only the shapes of a failed download are read here, so that a program that
+// stopped for another reason is still an engine fault.
+var (
+	brokenDownload = regexp.MustCompile(`(?i)checksum mismatch|hash mismatch|download is corrupt`)
+	lostDownload   = regexp.MustCompile(`(?i)read timed out|connect(ion)? timed out|incompleteread|connectionpool|connection (error|aborted|broken)|urlopen error|\[ssl|certificate verify failed|http error 5\d\d|service unavailable|bad gateway|gateway time-?out|download(ing)? (failed|interrupted|error)|could not (download|fetch)`)
+)
+
+// startCause sorts what Strata said when it did not start: a download that
+// failed or brought a damaged file, or else the engine itself.
+func startCause(said string) fault.Cause {
+	switch {
+	case fault.FromText(said) != "":
+		return fault.FromText(said)
+	case brokenDownload.MatchString(said):
+		return fault.Fingerprint
+	case lostDownload.MatchString(said):
+		return fault.Network
+	}
+	return fault.Engine
 }
 
 func (e *Engine) Stop(ctx context.Context, p adapter.Paths) error {
