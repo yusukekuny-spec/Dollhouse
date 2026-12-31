@@ -95,6 +95,8 @@ type Engine struct {
 	ramBase      int            // system memory, in MiB, other programs used before the first system lease
 	looked       time.Time      // when the whole computer was last looked at; see glance
 	doubt        bool           // that look lost a working card, and the next one decides
+	specDirty    bool           // what requests taught about guessing ahead is not on the disk yet
+	specSaved    time.Time      // when it was last written; see saveSpec
 	links        map[string]*link
 	prefixes     map[string]*prefixTrack // stable-prefix accounting, by module and model; see prefix.go
 	drew         energy                  // what the cards drew and the models wrote; see energy.go
@@ -253,7 +255,8 @@ func (e *Engine) Close() {
 		go func() { defer wg.Done(); s() }()
 	}
 	wg.Wait()
-	e.journal.wait() // the last events are in the log before Close returns
+	e.saveSpec(time.Now(), true) // what the last answers taught
+	e.journal.wait()             // the last events are in the log before Close returns
 }
 
 func (e *Engine) lastModel() string {
@@ -1654,6 +1657,7 @@ const moduleQuiet = 5 * time.Minute
 // housekeeping runs every few seconds.
 func (e *Engine) housekeeping() {
 	now := time.Now()
+	e.saveSpec(now, false)         // what the answers taught, at most every 30 seconds
 	st := stallsNow(pressureNow()) // reading the kernel's files must not hold the lock
 	cards := powerReading()        // nor reading the cards' sensors
 	watts := 0.0

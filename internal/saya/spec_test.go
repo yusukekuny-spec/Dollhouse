@@ -205,6 +205,7 @@ func TestRememberSpecSurvivesARestart(t *testing.T) {
 	if chat1.At.IsZero() {
 		t.Error("the learning has no time")
 	}
+	e.saveSpec(time.Now(), true) // as Close does
 	s, err := e.Home.load()
 	if err != nil {
 		t.Fatal(err)
@@ -500,5 +501,48 @@ func TestOwnWayGivesTheEngineNoDrafter(t *testing.T) {
 		if slices.Contains(a, "--drafter") || slices.Contains(a, "--spec") {
 			t.Errorf("Draft %q gives %v", d, a)
 		}
+	}
+}
+
+// specOnDisk is what saya.json holds about one model and kind of request.
+func specOnDisk(t *testing.T, e *Engine, model, class string) SpecChoice {
+	t.Helper()
+	b, err := os.ReadFile(e.Home.file())
+	if os.IsNotExist(err) {
+		return SpecChoice{} // nothing was written yet
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := parseState(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.Spec[specKey(model, class)]
+}
+
+// What the answers teach about guessing ahead is kept in memory and written
+// by housekeeping at most every 30 seconds, and when Saya closes, never while
+// an answer holds its turn (L4-M4).
+func TestLearnedAnswersAreWrittenByHousekeeping(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	for range 5 {
+		e.rememberSpec("some-model", "chat", 0.7) // what learn does after one answer
+		if n := specOnDisk(t, e, "some-model", "chat").Samples; n > 0 {
+			t.Fatalf("saya.json was written inside the request: it holds %d answers", n)
+		}
+	}
+	e.saveSpec(time.Now(), false)
+	if n := specOnDisk(t, e, "some-model", "chat").Samples; n != 5 {
+		t.Errorf("housekeeping wrote %d of the 5 answers", n)
+	}
+	e.rememberSpec("some-model", "chat", 0.7)
+	e.saveSpec(time.Now(), false) // less than 30 seconds later
+	if n := specOnDisk(t, e, "some-model", "chat").Samples; n != 5 {
+		t.Errorf("housekeeping wrote again within 30 seconds: %d answers", n)
+	}
+	e.Close()
+	if n := specOnDisk(t, e, "some-model", "chat").Samples; n != 6 {
+		t.Errorf("after Close saya.json holds %d answers, want 6", n)
 	}
 }

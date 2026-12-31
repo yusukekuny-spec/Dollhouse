@@ -276,11 +276,30 @@ func (e *Engine) rememberSpec(id, class string, accept float64) {
 	}
 	specAdjust(&c, class)
 	e.state.Spec[key] = c
+	e.specDirty = true // written by housekeeping, not while the answer waits
 	e.mu.Unlock()
-	// The fold above is already in the state, so keeping is only a write of it:
-	// no copy is carried across the unlock, and a change landing in between is
-	// kept too rather than overwritten.
-	_ = e.persist()
+}
+
+// specSaveEvery is how often, at most, what the answers taught about guessing
+// ahead is written to the disk. A write rewrites the whole state with two
+// syncs, which no answer should wait for.
+const specSaveEvery = 30 * time.Second
+
+// saveSpec writes what the answers taught since the last write, once it is
+// time, or at once with force, as when Saya closes. A write that fails is
+// tried again the next time.
+func (e *Engine) saveSpec(now time.Time, force bool) {
+	e.mu.Lock()
+	due := e.specDirty && (force || now.Sub(e.specSaved) >= specSaveEvery)
+	if due {
+		e.specDirty, e.specSaved = false, now
+	}
+	e.mu.Unlock()
+	if due && e.persist() != nil {
+		e.mu.Lock()
+		e.specDirty = true
+		e.mu.Unlock()
+	}
 }
 
 // specAdjust turns the learned acceptance into a decision: poor acceptance
