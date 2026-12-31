@@ -91,7 +91,8 @@ func (e *Engine) Setup(from string) error {
 	packs := c.Engine != "" && !e.Packs.Installed(c.Engine)
 	var builds []llama.Build
 	var total uint64
-	for _, id := range e.suitable() {
+	suits := e.suitable()
+	for _, id := range suits {
 		b, ok := llama.BuildByID(id)
 		switch {
 		case !ok:
@@ -104,6 +105,13 @@ func (e *Engine) Setup(from string) error {
 			builds = append(builds, b)
 			total += b.Size()
 		}
+	}
+	if b, ok := llama.BuildByID("cuda13"); ok && packs && c.Engine == basalt.Basalt && computer.OS.Arch == b.Arch &&
+		!slices.Contains(suits, b.ID) && !e.Runtime.Installed(b.ID) {
+		// Basalt takes NVIDIA's libraries from the CUDA 13 build, also when
+		// llama.cpp itself uses another build here.
+		builds = append(builds, b)
+		total += b.Size()
 	}
 	if packs {
 		total += basalt.Size(c.Engine, computer, c.Card)
@@ -125,7 +133,7 @@ func (e *Engine) Setup(from string) error {
 		step("Getting llama.cpp for " + b.Name)
 		e.Runtime.Restore(b.ID) // set aside earlier, and worth another try
 		err = e.Runtime.Install(ctx, b, from, func(n uint64) { e.progress(j, before+n) })
-		if err == nil {
+		if err == nil && slices.Contains(suits, b.ID) { // one only there for Basalt's libraries is not run
 			if _, err = e.Runtime.Devices(ctx, b.ID); err != nil && ctx.Err() == nil { // does it run at all?
 				e.Runtime.SetAside(b.ID)
 			}

@@ -221,6 +221,13 @@ func (r Runtime) Install(ctx context.Context, id string, m machine.Machine, card
 			return err
 		}
 	}
+	if id == Basalt {
+		// Without NVIDIA's libraries its check would fail, and Basalt would
+		// count as not running here when only a download is missing.
+		if err := r.libraries(m.OS.Arch); err != nil {
+			return err
+		}
+	}
 	if err := bring(uv[m.OS.Arch], "uv", r.uv(), "Getting Python"); err != nil {
 		return err
 	}
@@ -258,6 +265,21 @@ func (r Runtime) Install(ctx context.Context, id string, m machine.Machine, card
 		return err
 	}
 	return fault.Sort(os.WriteFile(r.marker(id), nil, 0o644))
+}
+
+// libraries says whether NVIDIA's cuBLAS 13, which Basalt needs, is in place.
+// On Intel and AMD processors it comes with llama.cpp's CUDA 13 build, which
+// setup installs first; on ARM the system's own CUDA brings it.
+func (r Runtime) libraries(arch string) error {
+	if arch != "amd64" {
+		return nil
+	}
+	list, _ := os.ReadDir(r.Libraries)
+	if r.Libraries != "" && slices.ContainsFunc(list, func(f os.DirEntry) bool { return strings.HasPrefix(f.Name(), "libcublas.so.13") }) {
+		return nil
+	}
+	return fault.Say(fault.Network, "Basalt is waiting for NVIDIA's libraries, which come with llama.cpp's CUDA 13 build. Check the internet connection, then press Try again. Saya also tries again at the next setup.",
+		errors.New("Basalt is waiting for NVIDIA's cuBLAS 13, which comes with llama.cpp's CUDA 13 build and is not downloaded yet"))
 }
 
 // unpack puts the folder that holds "inner" at dest.

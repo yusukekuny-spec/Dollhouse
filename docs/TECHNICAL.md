@@ -24,6 +24,8 @@ Saya considers the GPU, driver, available graphics memory and system RAM when re
 
 **AMD setup.** Only the separately built tar archives targeting `gfx1100` and `gfx1030` include Caldera for the RX 7900 XTX and RX 6900 XT respectively. The AppImage, CachyOS package, a plain Go build or another GPU target may require a local Caldera build with Git and a C++ compiler. Runtime libraries and model weights can still require large downloads.
 
+**NVIDIA setup.** Basalt uses NVIDIA's cuBLAS 13 libraries from llama.cpp's CUDA 13 build, so setup gets that build first (about 630 MB), also when llama.cpp itself uses another build on the computer. If that download fails, Basalt waits for it and the next setup tries again; Saya does not decide that Basalt cannot run there.
+
 **Memory.** A model that fits with a short conversation may need more memory as the conversation grows or more modules connect. Start with **Balanced** and check memory use on **Home** before increasing context or concurrency.
 
 Saya leaves drivers, GPU clocks and voltages unchanged. See the [hardware notes](../docs/hardware.md) for the two Radeon configurations and sensor availability.

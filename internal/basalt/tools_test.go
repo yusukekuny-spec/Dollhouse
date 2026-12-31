@@ -43,3 +43,25 @@ func TestCheckSaysWhenTheCardMayNotBeUsed(t *testing.T) {
 		t.Errorf("%v (%s)", err, fault.Of(err))
 	}
 }
+
+// Basalt waits for NVIDIA's libraries before anything is downloaded: their
+// absence is a download still to come, not an engine that does not run here.
+func TestBasaltWaitsForNVIDIALibraries(t *testing.T) {
+	dir := t.TempDir()
+	libs := filepath.Join(dir, "cuda13")
+	r := Runtime{Dir: dir, Libraries: libs}
+	m := machine.Machine{OS: machine.OS{Arch: "amd64", Glibc: "2.41"}, CPU: machine.CPU{AVX2: true},
+		Cards: []machine.Card{{Vendor: machine.NVIDIA, Name: "NVIDIA GeForce RTX 5090", Memory: 32 << 30}}}
+	err := r.Install(t.Context(), Basalt, m, 0, "", filepath.Join(dir, "log"), func(string, uint64) { t.Error("it started downloading") })
+	if fault.Of(err) == fault.Engine || fault.Of(err) == "" || !strings.Contains(fault.PlainOf(err), "CUDA 13") {
+		t.Errorf("without cuBLAS 13 Basalt's setup ends with %v (%s): %s", err, fault.Of(err), fault.PlainOf(err))
+	}
+	os.MkdirAll(libs, 0o755)
+	os.WriteFile(filepath.Join(libs, "libcublas.so.13"), nil, 0o644)
+	if err := r.libraries("amd64"); err != nil {
+		t.Errorf("with cuBLAS 13 in place: %v", err)
+	}
+	if err := (Runtime{Dir: dir}).libraries("arm64"); err != nil {
+		t.Errorf("on ARM the system's CUDA brings the libraries: %v", err)
+	}
+}

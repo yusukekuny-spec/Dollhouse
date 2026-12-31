@@ -597,3 +597,72 @@ func TestStartFailureOfANewEngineIsTheEngines(t *testing.T) {
 		t.Error("Caldera, which never loaded a model here, is not kept as not working after it stopped at start")
 	}
 }
+
+// Basalt takes NVIDIA's cuBLAS 13 from llama.cpp's CUDA 13 build. When that
+// build could not be had, Basalt waits for the download: it is not kept as
+// not running here, and the next setup tries again (L1-H3). The check below
+// is a stand-in for Basalt's own, since no card is present.
+func TestFailedCUDADownloadLeavesBasaltWaiting(t *testing.T) {
+	rtx5090 := mt.Computer{RAMGiB: 64, DiskGB: 900, Driver: "595.10", NVIDIA: []mt.NVIDIA{{Name: "NVIDIA GeForce RTX 5090", CUDA: "12.0", MiB: 32607}}}
+	e := newEngine(t, rtx5090)
+	if c := e.choice(); c.Engine != "basalt" {
+		t.Fatalf("Basalt is not chosen: %+v", c)
+	}
+	if s := e.suitable(); s[0] != "cuda13" {
+		t.Fatalf("suitable: %v", s)
+	}
+	dir := e.Packs.Folder("basalt")
+	os.Remove(filepath.Join(dir, "saya-ready")) // Basalt is not set up yet; its files are in place
+	os.Remove(filepath.Join(dir, "bin", "basalt"))
+	// Basalt's doctor, as the real one behaves: cuBLAS 13 must be in the library folder.
+	doctor := "#!/bin/sh\nif [ -e \"${LD_LIBRARY_PATH%%:*}/libcublas.so.13\" ]; then echo '{\"checks\":[{\"id\":\"cublas\",\"status\":\"ok\"}]}'; else echo '{\"checks\":[{\"id\":\"cublas\",\"status\":\"fail\",\"message\":\"cuBLAS 13 did not load\"}]}'; exit 1; fi\n"
+	os.WriteFile(filepath.Join(dir, "bin", "basalt"), []byte(doctor), 0o755)
+	uv := filepath.Join(e.Home.Engines(), "uv-0.11.32")
+	os.MkdirAll(uv, 0o755)
+	os.WriteFile(filepath.Join(uv, "uv"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	// The CUDA 13 build cannot be had: the folder given holds no files, as a download that failed.
+	err := e.Setup(t.TempDir())
+	if err == nil || !carriesOn(err) {
+		t.Errorf("setup ends with %v (%s), which is not carried on with next time", err, fault.Of(err))
+	}
+	e.mu.Lock()
+	why := e.packFaultLocked()
+	e.mu.Unlock()
+	if why != "" {
+		t.Errorf("after the CUDA 13 build could not be had, Basalt is kept as not working here: %s", why)
+	}
+	// Once the libraries are there, the next setup finishes Basalt.
+	libs := e.Runtime.Folder("cuda13")
+	os.MkdirAll(libs, 0o755)
+	os.WriteFile(filepath.Join(libs, "libcublas.so.13"), nil, 0o644)
+	os.Symlink(filepath.Join(e.Home.Engines(), llama.Version, "vulkan", "llama-server"), filepath.Join(libs, "llama-server"))
+	if err := e.Setup(""); err != nil {
+		t.Errorf("the next setup, with the libraries in place: %v", err)
+	}
+	if !e.Packs.Installed("basalt") {
+		t.Error("Basalt is not set up once its libraries are there")
+	}
+}
+
+// With an older NVIDIA card beside it, llama.cpp uses its CUDA 12 build, and
+// setup still gets the CUDA 13 build for Basalt's libraries.
+func TestBasaltGetsItsLibrariesBesideCUDA12(t *testing.T) {
+	c := mt.Computer{RAMGiB: 64, DiskGB: 900, Driver: "595.10", NVIDIA: []mt.NVIDIA{
+		{Name: "NVIDIA GeForce RTX 5090", CUDA: "12.0", MiB: 32607}, {Name: "NVIDIA GeForce GTX 1080", CUDA: "6.1", MiB: 8192}}}
+	e := newEngine(t, c)
+	if s := e.suitable(); s[0] != "cuda12" || e.choice().Engine != "basalt" {
+		t.Fatalf("suitable %v, choice %+v", e.suitable(), e.choice())
+	}
+	os.Remove(filepath.Join(e.Packs.Folder("basalt"), "saya-ready"))
+	from := t.TempDir() // no files: the downloads fail, and setup says which
+	e.Setup(from)
+	e.mu.Lock()
+	var said []string
+	for _, ev := range e.events {
+		said = append(said, ev.Text)
+	}
+	e.mu.Unlock()
+	if !slices.ContainsFunc(said, func(s string) bool { return strings.Contains(s, "NVIDIA CUDA 13 is left out") }) {
+		t.Errorf("setup did not try to get the CUDA 13 build for Basalt: %q", said)
+	}
+}
