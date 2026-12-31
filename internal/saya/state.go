@@ -91,14 +91,14 @@ type Record struct {
 // State is everything that survives a restart.
 type State struct {
 	Registry map[string]manifest `json:"registry,omitempty"`
-	Pins map[string]string `json:"pins,omitempty"`
-	Schema   int               `json:"schema"`
-	Settings Settings          `json:"settings"`
-	Modules  []Module          `json:"modules"`
-	Servers  []Server          `json:"servers"`
-	Tuned    map[string]Record `json:"tuned"`
-	Proven   map[string]bool   `json:"proven"` // packs that answered properly here
-	Strata   bool              `json:"strata"` // Strata holds Qwen 4 on this computer
+	Pins     map[string]string   `json:"pins,omitempty"`
+	Schema   int                 `json:"schema"`
+	Settings Settings            `json:"settings"`
+	Modules  []Module            `json:"modules"`
+	Servers  []Server            `json:"servers"`
+	Tuned    map[string]Record   `json:"tuned"`
+	Proven   map[string]bool     `json:"proven"` // packs that answered properly here
+	Strata   bool                `json:"strata"` // Strata holds Qwen 4 on this computer
 	// Unfit lists the model files that failed here, and PackFault says why Basalt
 	// or Caldera does not work here. Both are kept by computer and engine version,
 	// so that a new card, driver or engine gets a fresh try.

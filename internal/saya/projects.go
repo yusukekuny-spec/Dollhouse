@@ -15,28 +15,28 @@ import (
 )
 
 type milestone struct {
-	Task string `json:"task"`
+	Task  string `json:"task"`
 	Owner string `json:"owner"`
-	Done bool `json:"done"`
+	Done  bool   `json:"done"`
 }
 
 type interview struct {
-	Depth string `json:"depth"`
-	Cursor string `json:"cursor"`
-	Skip []string `json:"skip"`
+	Depth   string            `json:"depth"`
+	Cursor  string            `json:"cursor"`
+	Skip    []string          `json:"skip"`
 	Answers map[string]string `json:"answers"`
 }
 
 type gameProject struct {
-	Interview interview `json:"interview"`
-	ID string `json:"id"`
-	Revision int `json:"revision"`
-	Title string `json:"title"`
-	Brief map[string]string `json:"brief"`
-	Decisions []string `json:"decisions"`
-	Steps []milestone `json:"steps"`
-	Updated time.Time `json:"updated"`
-	Archived bool `json:"archived"`
+	Interview interview         `json:"interview"`
+	ID        string            `json:"id"`
+	Revision  int               `json:"revision"`
+	Title     string            `json:"title"`
+	Brief     map[string]string `json:"brief"`
+	Decisions []string          `json:"decisions"`
+	Steps     []milestone       `json:"steps"`
+	Updated   time.Time         `json:"updated"`
+	Archived  bool              `json:"archived"`
 }
 
 var projectID = regexp.MustCompile("^[0-9a-f]{32}$")
@@ -111,8 +111,8 @@ func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 			p.Interview = interview{}
 			items = append(items, p)
 		}
-		sort.Slice(items, func(i,j int) bool { return items[i].Updated.After(items[j].Updated) })
-		reply(w, 200, map[string]any{"items":items, "skipped":skipped})
+		sort.Slice(items, func(i, j int) bool { return items[i].Updated.After(items[j].Updated) })
+		reply(w, 200, map[string]any{"items": items, "skipped": skipped})
 		return
 	}
 	p, ok := read[gameProject](w, r)
@@ -120,7 +120,7 @@ func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.Title = strings.TrimSpace(p.Title)
-	if e.readOnly || p.Title == "" || len(p.Title) > 300 || len(p.Steps)>100 || len(p.Brief)>32 || p.Brief == nil || len(p.Decisions)>500 {
+	if e.readOnly || p.Title == "" || len(p.Title) > 300 || len(p.Steps) > 100 || len(p.Brief) > 32 || p.Brief == nil || len(p.Decisions) > 500 {
 		fail(w, 400, "Check the title, brief and project limits.")
 		return
 	}
@@ -135,13 +135,13 @@ func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, x := range p.Steps {
-		if strings.TrimSpace(x.Task)=="" || len(x.Task)>2000 || len(x.Owner)>256 {
+		if strings.TrimSpace(x.Task) == "" || len(x.Task) > 2000 || len(x.Owner) > 256 {
 			fail(w, 400, "Each milestone needs a short description.")
 			return
 		}
 	}
 	for _, x := range p.Brief {
-		if len(x)>32768 {
+		if len(x) > 32768 {
 			fail(w, 400, "Shorten the brief to 32 KiB per field.")
 			return
 		}
