@@ -87,6 +87,46 @@ class ReviewTests(Served):
         self.assertIn("written by the worker under review", saved["notes"]["worker_evidence"])
 
 
+class EvidenceTests(Served):
+    EVIDENCE = "Scene: res://scenes/dock.tscn\nPlaytest: boarded the ship 3/3 times\nWarnings: none\n"
+
+    def test_multiline_evidence_from_standard_input_is_kept(self):
+        out = self.run_cli("submit", "abc", stdin=self.EVIDENCE)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(FakeSaya.seen[-1]["note"], self.EVIDENCE.strip())
+        self.assertIn("Sending %d bytes of evidence, of at most 16,384." % len(self.EVIDENCE.strip()), out.stderr)
+
+    def test_evidence_from_a_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            note = Path(d) / "evidence.md"
+            note.write_text("Rig: captain.glb\n\nWeights checked at 90 degrees\n", encoding="utf-8")
+            out = self.run_cli("fail", "abc", "--note-file", str(note))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(FakeSaya.seen[-1], {"action": "fail", "id": "abc", "note": "Rig: captain.glb\n\nWeights checked at 90 degrees"})
+
+    def test_evidence_over_the_limit_is_not_sent(self):
+        out = self.run_cli("submit", "abc", stdin="é" * 9000)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("18,000 bytes", out.stderr)
+        self.assertEqual(FakeSaya.seen, [])
+
+    @unittest.skipUnless(hasattr(os, "openpty"), "needs a terminal")
+    def test_typed_evidence_ends_at_an_empty_line(self):
+        main, side = os.openpty()
+        try:
+            proc = subprocess.Popen([sys.executable, "-I", str(WORKER), "submit", "abc", "--url", self.url],
+                                    stdin=side, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    env={**os.environ, "SAYA_KEY": "saya-test"})
+            os.write(main, b"first line\nsecond line\n\nnot evidence\n")
+            out, err = proc.communicate(timeout=30)
+        finally:
+            os.close(main)
+            os.close(side)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(FakeSaya.seen[-1]["note"], "first line\nsecond line")
+        self.assertIn("End it with an empty line", err)
+
+
 class AnswerTests(Served):
     def test_an_unexpected_answer_gives_one_plain_line(self):
         FakeSaya.answers = [(200, "application/json", json.dumps({"items": [{"id": "abc", "state": "running"}]}))]

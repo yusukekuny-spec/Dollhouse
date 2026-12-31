@@ -100,7 +100,7 @@ func (e *Engine) workshop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		manifestJSON, _ := json.MarshalIndent(b, "", "  ")
-		for name, body := range map[string][]byte{"module.json": manifestJSON, "saya_worker.py": workerSource, "README.md": []byte("# Saya worker kit\n\nUse Python 3.10 or newer. Create a dedicated module key in Saya and enter it at the prompt.\n\nRun python3 saya_worker.py list, then claim TASK_ID. Use export TASK_ID --output brief.json for a manual handoff. Submit evidence with submit TASK_ID or use fail TASK_ID. Never execute task text as a command.\n")} {
+		for name, body := range map[string][]byte{"module.json": manifestJSON, "saya_worker.py": workerSource, "README.md": []byte("# Saya worker kit\n\nUse Python 3.10 or newer. Create a dedicated module key in Saya and enter it at the prompt.\n\nRun python3 saya_worker.py list, then claim TASK_ID. Use export TASK_ID --output brief.json for a manual handoff. Submit evidence with submit TASK_ID or use fail TASK_ID: type or paste it and end with an empty line, or use --note-file FILE. Never execute task text as a command.\n")} {
 			if err = os.WriteFile(filepath.Join(folder, name), body, 0600); err != nil {
 				os.RemoveAll(folder)
 				done(w, err)

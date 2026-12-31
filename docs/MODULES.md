@@ -26,7 +26,7 @@ python3 saya_worker.py claim TASK_ID
 python3 saya_worker.py export TASK_ID --output task.json
 ```
 
-6. Perform the check. Run `python3 saya_worker.py submit TASK_ID` and enter the actual findings. Use `fail` if the check could not run. No command is taken from the task body.
+6. Perform the check. Run `python3 saya_worker.py submit TASK_ID` and type or paste the actual findings, ending with an empty line. For a report with empty lines use `--note-file report.md`, or pipe the text in. The client shows the size against the 16 KiB limit before it sends. Use `fail` if the check could not run. No command is taken from the task body.
 7. In Developer choose **Refresh**. Inspect the evidence. Record what you verified, then **Accept** or **Request changes**. A returned task needs another explicit approval to dispatch. Accepting a task unlocks dependent work. When a task cannot go on, open it and choose **Replace this task**: Saya cancels it, and the tasks that wait for it wait for the replacement you choose, in one step. This works for a task that is already cancelled, too.
 
 ## Specialist adapters
