@@ -568,6 +568,9 @@ function showFault() {
 function sure(title, text, yes) {
   const d = $("ask");
   d.innerHTML = `<h2>${esc(title)}</h2><p>${esc(text)}</p><form method="dialog" class="acts"><button class="b go" value="yes">${esc(yes)}</button><button class="b" value="no">Cancel</button></form>`;
+  // Escape closes the dialog without an answer and leaves returnValue as it
+  // was, so the last "yes" must not still be there.
+  d.returnValue = "";
   d.showModal();
   return new Promise((done) => d.addEventListener("close", () => done(d.returnValue === "yes"), { once: true }));
 }
