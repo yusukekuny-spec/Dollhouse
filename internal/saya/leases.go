@@ -123,8 +123,8 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 			go e.Load(moved[len(moved)-1])
 		}
 	}()
-	for {
-		if vram > 0 {
+	for fresh := true; ; fresh = false {
+		if vram > 0 && !fresh { // the cards were read just above the first time
 			if err := e.refreshDevices(ctx); err != nil {
 				return nil, err
 			}

@@ -227,6 +227,9 @@ func newEngine(t *testing.T, c mt.Computer) *Engine {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("SAYA_TEST_DIR", dir)
+	// Under the race checker each stand-in engine would wait a second when it
+	// ends, which made the race suite miss its own time limits.
+	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 	home := Home(filepath.Join(dir, "home"))
 	e, err := New(home, c.Source(t))
 	if err != nil {
