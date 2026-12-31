@@ -217,6 +217,7 @@ By default `--network` listens on all interfaces. To restrict the TLS listener t
 | Symptom | First step |
 | --- | --- |
 | Saya opens in a web browser instead of its own window | Saya's window needs Python 3, PyGObject, GTK 4 and WebKitGTK 6.0. Install them, quit Saya and open it again. Run `saya` from a terminal to see why the window did not open. |
+| A page says that Saya could not start | Follow its steps. Saya opens this page and shows a notification when it cannot start after a double click. The page stays in `~/.local/share/saya/problem.html` until Saya starts again. |
 | Double-clicking does nothing | Extract the archive, check the file's execute permission, then run `./Saya` from its folder to see errors. |
 | `saya` is missing from the terminal | Use `~/.local/bin/saya` or add `~/.local/bin` to your `PATH`. |
 | An AMD card is missing | Run `saya check` and check your account's access to `/dev/kfd` and `/dev/dri`. Group requirements vary by distribution. |

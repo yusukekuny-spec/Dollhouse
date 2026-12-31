@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -231,14 +230,20 @@ func quitRunning(home saya.Home) {
 	}
 }
 
-// showProblem opens a page that says what went wrong.
+// showProblem opens a page that says what went wrong. After a double click
+// there is no terminal that shows the error. Without a desktop the terminal
+// is all, so the page is only written.
 func showProblem(home saya.Home, problem error) {
 	page := problemPage(problem, home.Logs())
 	path := filepath.Join(string(home), "problem.html")
 	if os.MkdirAll(string(home), 0o700) != nil || os.WriteFile(path, []byte(page), 0o600) != nil {
 		return
 	}
-	_ = exec.Command("notify-send", "Saya could not start", problem.Error()).Run()
+	if !hasDesktop(os.Getenv) {
+		return
+	}
+	notify("Saya could not start", sentence(problem.Error())+" What to do next is in "+path)
+	show(path)
 }
 
 // problemPage says in plain words why Saya did not start and what to do, and
@@ -264,17 +269,21 @@ func problemPage(problem error, logs string) string {
 		what = "Something went wrong while Saya was starting."
 		next = "Open Saya again. If this keeps happening, copy the text below and send it to whoever helps you with Saya."
 	}
-	raw := problem.Error()
-	if r := []rune(raw); len(r) > 0 {
-		raw = strings.ToUpper(string(r[0])) + string(r[1:])
-	}
 	page := "<!doctype html><meta charset=utf-8><title>Saya could not start</title><style>body{font:18px/1.5 system-ui,sans-serif;max-width:36em;margin:4em auto;padding:0 1em;color-scheme:light dark}" +
 		"code,pre{font:15px/1.45 ui-monospace,monospace;background:#8882;padding:2px 6px;border-radius:6px;user-select:all}pre{padding:10px 14px;white-space:pre-wrap;overflow-wrap:anywhere}h2{font-size:18px;margin-top:2em}</style>" +
 		"<h1>Saya could not start</h1><p>" + html.EscapeString(what) + "</p><p>" + html.EscapeString(next) + "</p>"
 	if errors.Is(problem, errNoAnswer) {
 		page += "<pre>pkill -ix saya</pre>"
 	}
-	return page + "<h2>What happened, for support</h2><pre>" + html.EscapeString(strings.TrimSuffix(raw, ".")+".") + "\nSaya " + saya.Version + "\nLogs: " + html.EscapeString(logs) + "</pre>"
+	return page + "<h2>What happened, for support</h2><pre>" + html.EscapeString(sentence(problem.Error())) + "\nSaya " + saya.Version + "\nLogs: " + html.EscapeString(logs) + "</pre>"
+}
+
+// sentence starts a message with a capital letter and ends it with a full stop.
+func sentence(s string) string {
+	if r := []rune(s); len(r) > 0 {
+		s = strings.ToUpper(string(r[0])) + string(r[1:])
+	}
+	return strings.TrimSuffix(s, ".") + "."
 }
 
 // news is what the new window should say about the first start: that Saya is
