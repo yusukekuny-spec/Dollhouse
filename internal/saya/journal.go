@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
 
 // journalLimit is how large saya.log grows before it becomes saya.log.1.
@@ -130,6 +131,80 @@ func (j *journal) run(ctx context.Context) {
 func (j *journal) wait() {
 	if j != nil {
 		<-j.done
+	}
+}
+
+// programLogLimit is how large a program's log grows before it becomes .1.
+var programLogLimit int64 = 5 << 20
+
+// programLog is where a program that Saya starts writes: a pipe whose output
+// goes to file, which becomes file.1 past programLogLimit, replacing the one
+// before, as the journal does. The file starts afresh with each start.
+// copied is closed once the program, and all it started, let go of the pipe.
+func programLog(file string) (w *os.File, copied <-chan struct{}, err error) {
+	out := &rotating{path: file, limit: programLogLimit}
+	if err := out.open(); err != nil {
+		return nil, nil, err
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		out.close()
+		return nil, nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		io.Copy(out, r)
+		r.Close()
+		out.close()
+		close(done)
+	}()
+	return w, done, nil
+}
+
+// landed waits a moment for a program's last output to reach its log, but
+// not for programs it left running.
+func landed(copied <-chan struct{}) {
+	select {
+	case <-copied:
+	case <-time.After(time.Second):
+	}
+}
+
+// rotating is a log file that becomes path.1 past limit. Output that cannot
+// be written is dropped, so that a program never stops for its log.
+type rotating struct {
+	path  string
+	limit int64
+	f     *os.File
+	size  int64
+}
+
+func (r *rotating) open() error {
+	f, err := os.OpenFile(r.path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	r.f, r.size = f, 0
+	return nil
+}
+
+func (r *rotating) Write(p []byte) (int, error) {
+	if r.f != nil && r.size > 0 && r.size+int64(len(p)) > r.limit {
+		r.close()
+		os.Rename(r.path, r.path+".1")
+	}
+	if r.f == nil && r.open() != nil {
+		return len(p), nil
+	}
+	n, _ := r.f.Write(p)
+	r.size += int64(n)
+	return len(p), nil
+}
+
+func (r *rotating) close() {
+	if r.f != nil {
+		r.f.Close()
+		r.f = nil
 	}
 }
 

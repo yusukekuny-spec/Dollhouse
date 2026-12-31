@@ -228,6 +228,7 @@ Before sending model requests over a new connection to a managed engine, Saya ch
 | `~/.local/share/icons/hicolor/scalable/apps/saya.svg` | Icon |
 | `~/.local/share/saya/` | Settings, backups, downloaded models, engines, logs and TLS files |
 | `~/.local/share/saya/logs/saya.log` | Application log. Saya keys, tokens, passwords and the usual service tokens (such as `hf_`, `sk-` and GitHub tokens) are hidden here and in **Copy details**. |
+| `~/.local/share/saya/logs/ID.program.log` | Output of a module or other AI program that Saya started, written afresh at each start. Past 5 MiB it becomes `ID.program.log.1`, replacing the copy before. |
 
 An absolute `XDG_DATA_HOME` replaces `~/.local/share` for user data, menu entries and icons. `SAYA_HOME` takes precedence for the Saya data directory only. To uninstall, stop the service if enabled, quit Saya and remove the executable, menu entry, icon and any user service file. **Keep the data directory if you want to retain your models and settings.**
 

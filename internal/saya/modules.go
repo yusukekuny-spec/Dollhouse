@@ -336,7 +336,7 @@ func shell(command, folder string) *exec.Cmd {
 
 // spawn starts a program that belongs to Saya and ends with it.
 func (e *Engine) spawn(cmd *exec.Cmd, name string) (stop func(), done <-chan struct{}, err error) {
-	log, err := os.Create(e.logFile(name))
+	log, copied, err := programLog(e.logFile(name))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -346,7 +346,7 @@ func (e *Engine) spawn(cmd *exec.Cmd, name string) (stop func(), done <-chan str
 		return nil, nil, err
 	}
 	d := make(chan struct{})
-	go func() { cmd.Wait(); close(d) }()
+	go func() { cmd.Wait(); landed(copied); close(d) }()
 	pid := cmd.Process.Pid
 	return func() {
 		syscall.Kill(-pid, syscall.SIGTERM) // the whole group: the shell and what it started
@@ -359,10 +359,13 @@ func (e *Engine) spawn(cmd *exec.Cmd, name string) (stop func(), done <-chan str
 	}, d, nil
 }
 
+// lastLine is the last line a program wrote, read from the end of its log, or
+// of the old copy when the log has just become .1.
 func lastLine(file string) string {
-	b, _ := os.ReadFile(file)
-	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	last := strings.TrimSpace(lines[len(lines)-1])
+	last := tailLine(file)
+	if last == "" {
+		last = tailLine(file + ".1")
+	}
 	if last == "" {
 		return "it said nothing"
 	}
@@ -370,6 +373,24 @@ func lastLine(file string) string {
 		last = last[:300]
 	}
 	return last
+}
+
+// tailLine reads only the last 64 KiB of file.
+func tailLine(file string) string {
+	f, err := os.Open(file)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	from := max(fi.Size()-64<<10, 0)
+	b := make([]byte, fi.Size()-from)
+	n, _ := f.ReadAt(b, from)
+	lines := strings.Split(strings.TrimSpace(string(b[:n])), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
 }
 
 // local never follows a redirect: the address a module gave was checked by
