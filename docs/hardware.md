@@ -26,11 +26,13 @@ undervolt or change how a card is driven.
   what lives on the cards and what lives in system memory (`moe` block).
 - **16 cores, 32 threads** (Ryzen 9 5950X): the CPU does real work here —
   prompt processing when a model spills, packing, and the engines themselves.
-  When a model spills, tuning tries thread counts and spare room on the card
-  and keeps what measures faster.
+  When a llama.cpp model file spills, tuning tries thread counts and spare
+  room on the card and keeps what measures faster. A Caldera pack is tuned
+  only for how far it guesses ahead and, when it spills, for spare room on
+  the card; thread counts and batch sizes are not tuning steps for packs.
 - **Long context** is worth trying here first: the long-context energy mode
-  exists for it, and the batch sizes tuning measures (1024 and 2048) are
-  tried on this machine, not assumed. Context sizes are deliberately not
+  exists for it, and for llama.cpp model files the batch sizes tuning
+  measures (1024 and 2048) are tried on this machine, not assumed. Context sizes are deliberately not
   tuned — they trade memory and quality for speed that timing alone cannot
   see.
 - **Watch the host transfers.** A model that runs partly from system memory
@@ -63,7 +65,7 @@ undervolt or change how a card is driven.
   stalls and refuse new model loads while critical stalls persist, so a busy
   desktop is never traded for a benchmark.
 - **6 cores, 12 threads** (Ryzen 5 5500): fewer threads than this machine;
-  tuning measures the thread counts that suit it.
+  for llama.cpp model files tuning measures the thread counts that suit it.
 
 ## Between the two computers
 

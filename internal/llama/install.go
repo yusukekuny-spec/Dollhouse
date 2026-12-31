@@ -527,7 +527,7 @@ func (r Runtime) Devices(ctx context.Context, build string) ([]Device, error) {
 	list := parseDevices(string(out))
 	if strings.HasPrefix(build, "vulkan") && len(list) == 0 {
 		// Without the Vulkan loader or driver, llama.cpp quietly falls back to the processor.
-		const say = "The Vulkan driver is missing (install vulkan-radeon and vulkan-icd-loader)."
+		const say = "The Vulkan driver is missing. Install your card's Vulkan driver and the Vulkan loader (on Arch and CachyOS: vulkan-radeon, vulkan-intel or nvidia-utils, plus vulkan-icd-loader; on Debian, Ubuntu and Fedora: mesa-vulkan-drivers)."
 		return nil, fault.Say(fault.Tools, say, fmt.Errorf("llama.cpp (%s) finds no graphics card: %s", build, strings.TrimSuffix(say, ".")))
 	}
 	return list, nil

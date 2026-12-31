@@ -41,7 +41,7 @@ func TestVulkanWithoutADriver(t *testing.T) {
 	os.MkdirAll(r.Folder("vulkan"), 0o755)
 	os.WriteFile(r.Program("vulkan"), []byte("#!/bin/sh\necho 'Available devices:'\necho '  (none)'\n"), 0o755)
 	_, err := r.Devices(t.Context(), "vulkan")
-	if fault.Of(err) != fault.Tools || fault.PlainOf(err) != "The Vulkan driver is missing (install vulkan-radeon and vulkan-icd-loader)." {
+	if fault.Of(err) != fault.Tools || fault.PlainOf(err) != "The Vulkan driver is missing. Install your card's Vulkan driver and the Vulkan loader (on Arch and CachyOS: vulkan-radeon, vulkan-intel or nvidia-utils, plus vulkan-icd-loader; on Debian, Ubuntu and Fedora: mesa-vulkan-drivers)." {
 		t.Errorf("%v", err)
 	}
 }

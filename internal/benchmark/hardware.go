@@ -24,10 +24,22 @@ func execRun(ctx context.Context, name string, args []string, dir string) (strin
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	cmd.Env = append(cleanEnv(os.Environ()), "LC_ALL=C")
 	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.Output()
 	return string(out), err
+}
+
+// cleanEnv leaves out the user's own llama.cpp and Vulkan settings, such as
+// GGML_VK_VISIBLE_DEVICES, which would silently change what is measured.
+func cleanEnv(env []string) []string {
+	var out []string
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "LLAMA_") && !strings.HasPrefix(kv, "GGML_VK_") {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 func (r Run) or() Run {

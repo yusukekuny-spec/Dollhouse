@@ -795,6 +795,15 @@ func (e *Engine) ramLeftLocked() int {
 	return left
 }
 
+// cpuLeftLocked is system memory in MiB that a model on the processor may
+// take: what is not spoken for, but no more than is really free, so that
+// memory other programs use makes Saya unload its idle models first.
+func (e *Engine) cpuLeftLocked() int {
+	total := int(e.computer.Memory.Usable() >> 20)
+	free := int(min(e.computer.Memory.Available, e.computer.Memory.Total)>>20) - min(systemSpare, total/4)
+	return min(e.ramLeftLocked(), free)
+}
+
 // idleLocked picks the loaded model that was used longest ago. With waiting set, models that
 // are answering count too.
 func (e *Engine) idleLocked(except string, onCard int, waiting bool) *running {
@@ -1338,7 +1347,7 @@ func (e *Engine) launch(ctx context.Context, m library.Model, recipe llama.Recip
 			return nil, err
 		}
 		e.mu.Lock()
-		left := e.ramLeftLocked()
+		left := e.cpuLeftLocked()
 		if len(e.devices) > 0 {
 			left = -cardSpare
 			for i, d := range e.devices {
