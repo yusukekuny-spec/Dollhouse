@@ -103,7 +103,7 @@ On CachyOS install them with `sudo pacman -S --needed python-gobject gtk4 webkit
 ### Your first chat
 
 1. Review the suggested model, engine and download size. Both packages fetch engines and weights during setup. Caldera builds locally and needs Git and a C++ compiler.
-2. Choose **Set everything up**. If interrupted, reopen Saya to resume. Already have weights? Go to **Settings → More folders with models** and add one folder per line.
+2. Choose **Set everything up**. If interrupted, reopen Saya to resume. Already have weights? Go to **Settings → Advanced → More folders with models** and add one folder per line.
 3. Open **Chat** and ask a question.
 
 ### KDE Plasma system tray

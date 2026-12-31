@@ -4,7 +4,7 @@
 
 ## Already have model files?
 
-In **Models → Use your own files**, choose **Open the folder**, copy your `.gguf` or `.basalt` files there, then choose **Look again**. To leave large files where they are, add their directories under **Settings → More folders with models**, one per line.
+In **Models → Use your own files**, choose **Open the folder**, copy your `.gguf` or `.basalt` files there, then choose **Look again**. To leave large files where they are, add their directories under **Settings → Advanced → More folders with models**, one per line.
 
 Saya re-reads GGUF metadata before launching llama.cpp or comparing builds. If a model's recorded description has changed, choose **Look again** before retrying. Selected draft and vision helpers must also contain readable GGUF metadata. These checks do not verify the origin or the contents of the weights. Use model files from sources you trust.
 
@@ -22,7 +22,7 @@ Saya considers the GPU, driver, available graphics memory and system RAM when re
 
 **File formats.** Caldera and Basalt use `.basalt` packs. llama.cpp uses GGUF. Strata manages its own downloads. When the model download of Strata's first start fails, Saya tries again next time rather than deciding that Strata does not run on the computer.
 
-**AMD setup.** Only the separately built tar archives targeting `gfx1100` and `gfx1030` include Caldera for the RX 7900 XTX and RX 6900 XT respectively. The AppImage, CachyOS package, a plain Go build or another GPU target may require a local Caldera build with Git and a C++ compiler. Runtime libraries and model weights can still require large downloads. Caldera and AMD's libraries are set up for one graphics chip. After a card with another chip goes in, Saya sets them up again for the new card. On a Ryzen AI Max, memory set aside for graphics in the BIOS (8 GB or more, and more than the driver may borrow from Linux) counts as the graphics chip's own memory.
+**AMD setup.** The published downloads, the AppImage and the CachyOS package, do not contain Caldera. On a Radeon card Saya builds Caldera on the computer the first time, which needs Git and a C++ compiler and can take up to an hour. A tar archive with Caldera built in for `gfx1100` and `gfx1030` can be made with `scripts/package.sh`, but no release publishes one at present. Runtime libraries and model weights still need large downloads. Caldera and AMD's libraries are set up for one graphics chip. After a card with another chip goes in, Saya sets them up again for the new card. On a Ryzen AI Max, memory set aside for graphics in the BIOS (8 GB or more, and more than the driver may borrow from Linux) counts as the graphics chip's own memory.
 
 **NVIDIA setup.** Basalt uses NVIDIA's cuBLAS 13 libraries from llama.cpp's CUDA 13 build, so setup gets that build first (about 630 MB), also when llama.cpp itself uses another build on the computer. If that download fails, Basalt waits for it and the next setup tries again; Saya does not decide that Basalt cannot run there.
 
@@ -166,7 +166,7 @@ SAYA_STAY=1 ./saya
 | `./saya serve --port 8455` | Listen on a specified port |
 | `./saya --from FOLDER` | Use locally staged llama.cpp downloads with their original filenames |
 
-For a distributable build, follow the prerequisites in [scripts/package.sh](../scripts/package.sh). With Caldera built at the pinned commit for both GPU targets, run `scripts/package.sh /path/to/caldera "gfx1030 gfx1100" dist`. The script writes `Saya.tar.gz` and its SHA-256 checksum to `dist/`.
+For a distributable build, follow the prerequisites in [scripts/package.sh](../scripts/package.sh). With Caldera built at the pinned commit for both GPU targets, run `scripts/package.sh /path/to/caldera "gfx1030 gfx1100" dist`. The script writes `Saya.tar.gz` and its SHA-256 checksum to `dist/`. No release publishes this archive at present: releases ship the AppImage and the CachyOS package.
 
 ## Run without a desktop
 
@@ -202,7 +202,7 @@ For a server that should run at boot and after logout, enable lingering for your
 
 Run `systemctl --user daemon-reload` followed by `systemctl --user enable --now saya.service`. To change the data directory, add `Environment=SAYA_HOME=/absolute/path` under `[Service]` before enabling it.
 
-**Updating a service installation:** run `./Saya install` from the extracted package, then `systemctl --user restart saya.service`. Avoid double-clicking an update on a service host. A clean exit from **Quit Saya** will leave this service stopped until you start it again.
+**Updating a service installation:** run the new build with `install`, for example `./Saya-VERSION-x86_64.AppImage install`, then `systemctl --user restart saya.service`. Avoid double-clicking an update on a service host. A clean exit from **Quit Saya** will leave this service stopped until you start it again.
 
 </details>
 
@@ -218,7 +218,7 @@ By default `--network` listens on all interfaces. To restrict the TLS listener t
 | --- | --- |
 | Saya opens in a web browser instead of its own window | Saya's window needs Python 3, PyGObject, GTK 4 and WebKitGTK 6.0. Install them, quit Saya and open it again. Run `saya` from a terminal to see why the window did not open. |
 | A page says that Saya could not start | Follow its steps. Saya opens this page and shows a notification when it cannot start after a double click. The page stays in `~/.local/share/saya/problem.html` until Saya starts again. |
-| Double-clicking does nothing | Extract the archive, check the file's execute permission, then run `./Saya` from its folder to see errors. |
+| Double-clicking does nothing | Check that the file may run (**Properties → Permissions** in the file manager), then run it from a terminal, for example `./Saya-VERSION-x86_64.AppImage`, to see errors. |
 | `saya` is missing from the terminal | Use `~/.local/bin/saya` or add `~/.local/bin` to your `PATH`. |
 | An AMD card is missing | Run `saya check` and check your account's access to `/dev/kfd` and `/dev/dri`. Group requirements vary by distribution. |
 | A download or model load fails | Open **Home → What happened**, check disk space and review the engine log. |
@@ -238,8 +238,8 @@ Before sending model requests over a new connection to a managed engine, Saya ch
 | Default location | Contents |
 | --- | --- |
 | `~/.local/bin/saya` | Installed executable |
-| `~/.local/share/applications/saya.desktop` | Applications-menu entry |
-| `~/.local/share/icons/hicolor/scalable/apps/saya.svg` | Icon |
+| `~/.local/share/applications/io.github.yusukekuny_spec.Saya.desktop` | Applications-menu entry (`saya.desktop` before 0.4.5) |
+| `~/.local/share/icons/hicolor/scalable/apps/io.github.yusukekuny_spec.Saya.svg` | Icon (`saya.svg` before 0.4.5) |
 | `~/.local/share/saya/` | Settings, backups, downloaded models, engines, logs and TLS files |
 | `~/.local/share/saya/logs/saya.log` | Application log. Saya keys, tokens, passwords and the usual service tokens (such as `hf_`, `sk-` and GitHub tokens) are hidden here and in **Copy details**. |
 | `~/.local/share/saya/logs/ID.program.log` | Output of a module or other AI program that Saya started, written afresh at each start. Past 5 MiB it becomes `ID.program.log.1`, replacing the copy before. |
