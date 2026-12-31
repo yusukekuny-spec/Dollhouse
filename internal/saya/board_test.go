@@ -423,3 +423,84 @@ func TestSupersedeRelinksWaitingTasks(t *testing.T) {
 		}
 	}
 }
+
+// Once an independent review was asked for, "Request changes" keeps that
+// requirement: the open review is cancelled as superseded, and the
+// resubmission cannot be accepted until a new review of it is accepted.
+func TestReturnedTaskKeepsItsQAGate(t *testing.T) {
+	r := newBoardRig(t)
+	key := r.register("demo", "sample.check")
+	reviewer := r.register("reviewer", "qa.review")
+	p := r.project("Corsairs")
+	r.do(p, "plan", map[string]any{"items": []any{boardItem("demo", "sample.check", "Rig the captain")}})
+	id := r.list(p)[0].ID
+	step := func(who, action, task, note string) (int, string) {
+		t.Helper()
+		switch who {
+		case "owner":
+			c, _, o := r.tasks(p, action, map[string]any{"id": task, "note": note})
+			return c, o
+		case "reviewer":
+			return r.worker(reviewer, map[string]any{"action": action, "id": task, "note": note})
+		}
+		return r.worker(key, map[string]any{"action": action, "id": task, "note": note})
+	}
+	ok := func(who, action, task, note string) {
+		t.Helper()
+		if c, o := step(who, action, task, note); c != 200 {
+			t.Fatalf("%s %s: %d %s", who, action, c, o)
+		}
+	}
+	reviews := func() (open, superseded []workItem) {
+		for _, x := range r.list(p) {
+			if x.Capability == "qa.review" && openTask(assignment{workItem: x}) {
+				open = append(open, x)
+			} else if x.Capability == "qa.review" && strings.HasPrefix(x.Review, "Superseded") {
+				superseded = append(superseded, x)
+			}
+		}
+		return
+	}
+	ok("owner", "dispatch", id, "")
+	ok("w", "claim", id, "")
+	ok("w", "submit", id, "rig.glb exported")
+	ok("owner", "qa", id, "")
+	if c, o := step("owner", "accept", id, "looks fine"); c == 200 {
+		t.Fatalf("accept before QA should be refused: %s", o)
+	}
+	ok("owner", "return", id, "fix the shoulder weights")
+	if open, gone := reviews(); len(open) != 0 || len(gone) != 1 {
+		t.Fatalf("after a return: %d open and %d superseded reviews", len(open), len(gone))
+	}
+	ok("owner", "dispatch", id, "")
+	ok("w", "claim", id, "")
+	ok("w", "submit", id, "weights fixed")
+	c, o := step("owner", "accept", id, "trust me")
+	if code, why := refusal(t, c, o); code != 409 || why != "qa_pending" {
+		t.Fatalf("accept of the resubmission without a review: %d %q", code, why)
+	}
+	ok("owner", "qa", id, "")
+	open, _ := reviews()
+	if len(open) != 1 {
+		t.Fatalf("%d open reviews", len(open))
+	}
+	review := open[0].ID
+	ok("owner", "dispatch", review, "")
+	ok("reviewer", "claim", review, "")
+	ok("reviewer", "submit", review, "weights hold at 90 degrees")
+	ok("owner", "accept", review, "read the review")
+	ok("owner", "accept", id, "reviewed")
+
+	// Cancelling a task cancels its open review too.
+	r.do(p, "plan", map[string]any{"items": []any{boardItem("demo", "sample.check", "Rig the mate")}})
+	rows := r.list(p)
+	mate := rows[len(rows)-1].ID
+	ok("owner", "dispatch", mate, "")
+	ok("w", "claim", mate, "")
+	ok("w", "submit", mate, "mate.glb")
+	ok("owner", "qa", mate, "")
+	ok("owner", "cancel", mate, "")
+	if open, _ := reviews(); len(open) != 0 {
+		t.Errorf("a cancelled task left %d open reviews", len(open))
+	}
+}

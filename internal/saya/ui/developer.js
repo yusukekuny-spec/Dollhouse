@@ -53,6 +53,7 @@ const Developer = (() => {
         ${btn("taskAction","Replace","supersede/"+x.id)}</details>`:"";
       const canSend=routes[x.module]?.offers?.includes(x.capability)&&module(x.module)?.has_key;
       const action=(a,t)=>btn("taskAction",t,a+"/"+x.id);
+      const live=items.some(j=>j.id===x.qa&&j.state!=="cancelled");
       return `<details class="sheet pad"><summary>${esc(x.state)} · ${line(x)}</summary>
         <p>${esc(x.module)} · ${esc(x.capability)} · ${esc(x.id)} · revision ${x.revision}</p>
         <pre>${esc(x.task)}</pre><b>Acceptance criteria</b><pre>${esc(x.criteria)}</pre>
@@ -61,7 +62,7 @@ const Developer = (() => {
         ${x.review?"<b>Owner review</b><pre>"+esc(x.review)+"</pre>":""}
         ${x.state==="review"?`<textarea id="qa-${x.id}" placeholder="What did you verify? Record any gaps."></textarea>`:""}
         <div class="acts">${["draft","changes","failed"].includes(x.state) && !blocked.length ? canSend?action("dispatch","Approve and send"):"Configure a key and capability in Workshop first.":""}
-        ${x.state==="review"?action("accept","Accept")+action("return","Request changes")+(x.qa?"QA task "+esc(x.qa):x.module!=="reviewer"?action("qa","Draft independent QA"):""):""}
+        ${x.state==="review"?action("accept","Accept")+action("return","Request changes")+(live?"QA task "+esc(x.qa):x.module!=="reviewer"?(x.qa_required?"This submission needs its own independent review before you accept it. ":"")+action("qa","Draft independent QA"):""):""}
         ${["queued","running"].includes(x.state)?action("requeue","Take back"):""}
         ${closed.includes(x.state)?"":action("cancel","Cancel task")}</div>${replace}</details>`;
     };

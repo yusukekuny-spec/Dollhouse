@@ -13,7 +13,7 @@ Start with a trusted worker on the same machine and small, inspectable tasks. Ke
 | A model-generated plan could request arbitrary actions | Parse a strict list of allowed target and capability pairs. Store drafts, require separate approval. |
 | An unmatched milestone owner could silently become the selected target | Reject unknown owners and leave personal milestones out of automatic drafting. |
 | Workers need to survive a restart with only their own assignments | Persist work separately, bind assignment to the current dedicated key, check capability on each operation. |
-| A submitted result could be confused with verified work | Check dependencies on dispatch and reserve acceptance for the owner. A separate QA worker can be required. |
+| A submitted result could be confused with verified work | Check dependencies on dispatch and reserve acceptance for the owner. Once the owner drafts an independent review for a task, the task keeps needing one: returning or cancelling it cancels the open review as superseded, and the next submission needs a new accepted review. No setting makes a review mandatory before the owner asks for the first one. |
 | Old recall tests asserted permanent rejection | Check session-only rejection, fresh attempts after restart and useful diagnostics. |
 | Tuning could retain noise or start a model while shutdown was in progress | Compare the slowest candidate with the fastest baseline and wait for outstanding model starts during shutdown. |
 

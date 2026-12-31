@@ -28,6 +28,9 @@ type workItem struct {
 	QA         string    `json:"qa"`
 	Review     string    `json:"review"`
 	Updated    time.Time `json:"updated"`
+	// QARequired stays once an independent review was asked for: every new
+	// submission then needs its own accepted review.
+	QARequired bool `json:"qa_required,omitempty"`
 }
 type assignment struct {
 	workItem
@@ -209,7 +212,7 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 					return nil, refuse(400, "invalid", "A prerequisite must be an open or accepted task of the same project.")
 				}
 			}
-			x.QA = ""
+			x.QA, x.QARequired = "", false
 			x.ID, x.Project, x.Revision, x.Updated = newID(), p.ID, p.Revision, now
 			x.State, x.Evidence, x.Review = "draft", "", ""
 			jobs = append(jobs, assignment{workItem: x})
@@ -261,33 +264,35 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 				j.State = "failed"
 			}
 		case "qa":
-			if j.State != "review" || j.Module == "reviewer" || j.QA != "" {
+			live := slices.ContainsFunc(jobs, func(x assignment) bool { return x.ID == j.QA && x.State != "cancelled" })
+			if j.State != "review" || j.Module == "reviewer" || live {
 				return nil, refuse(409, "review_unavailable", "An independent review can be drafted once, for a submitted task that is not itself a review.")
 			}
 			if n := countOpen(jobs); n >= openLimit {
 				return nil, refuse(507, "capacity", fmt.Sprintf("This workspace has %d open tasks and holds at most %d. Accept or cancel some before you draft a review.", n, openLimit))
 			}
-			j.QA = newID()
+			j.QA, j.QARequired = newID(), true
 			review := workItem{ID: j.QA, Project: p.ID, Revision: p.Revision, Module: "reviewer", Capability: "qa.review", State: "draft", Updated: now,
 				Task: "Evaluate this submission independently. Report unmet criteria and observations.\n" + j.Task + "\nSubmitted evidence:\n" + j.Evidence, Criteria: j.Criteria}
 			jobs = append(jobs, assignment{workItem: review})
 			return nil, saveWithin(boardRoom)
 		case "accept", "return":
-			if b.Action == "accept" && j.QA != "" && !slices.ContainsFunc(jobs, func(x assignment) bool { return x.ID == j.QA && x.State == "accepted" }) {
-				return nil, refuse(409, "qa_pending", "Accept the independent review first, or return the task for changes.")
-			}
-			if b.Action == "return" {
-				j.QA = ""
-			}
 			if j.State != "review" {
 				return nil, refuse(409, "not_submitted", "This task has no submission to review.")
 			}
 			if strings.TrimSpace(b.Note) == "" {
 				return nil, refuse(400, "missing_note", "Record what you checked before you accept or return the task.")
 			}
+			if b.Action == "accept" && (j.QARequired || j.QA != "") && !slices.ContainsFunc(jobs, func(x assignment) bool { return x.ID == j.QA && x.State == "accepted" }) {
+				if j.QA == "" {
+					return nil, refuse(409, "qa_pending", "This task needs an independent review of its new submission. Draft one, and accept it, first.")
+				}
+				return nil, refuse(409, "qa_pending", "Accept the independent review first, or return the task for changes.")
+			}
 			j.Review, j.State = b.Note, "accepted"
 			if b.Action == "return" {
 				j.State = "changes"
+				dropReview(jobs, j, "the task under review was returned for changes", now)
 			}
 		case "requeue":
 			// A crashed worker or a new key leaves a task that nobody can finish.
@@ -306,6 +311,7 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 				return nil, refuse(409, "closed", "This task is already "+j.State+".")
 			}
 			j.State = "cancelled"
+			dropReview(jobs, j, "the task under review was cancelled", now)
 		default:
 			return nil, refuse(400, "unknown_action", "Saya does not know this task action.")
 		}
@@ -374,7 +380,20 @@ func supersede(jobs []assignment, i int, with string, now time.Time) error {
 		x.After, x.Updated = after, now
 	}
 	old.State, old.Updated = "cancelled", now
+	dropReview(jobs, old, "the task under review was replaced", now)
 	return nil
+}
+
+// dropReview lets go of a task's review once the submission it checks is
+// gone: an open review is cancelled as superseded, and a task that needed a
+// review needs a new one for its next submission.
+func dropReview(jobs []assignment, j *assignment, why string, now time.Time) {
+	for i := range jobs {
+		if x := &jobs[i]; x.ID == j.QA && x.Project == j.Project && openTask(*x) {
+			x.State, x.Review, x.Updated = "cancelled", "Superseded: "+why+".", now
+		}
+	}
+	j.QA = ""
 }
 
 // workerMay says why a module may not touch a task, or nothing when it may.
