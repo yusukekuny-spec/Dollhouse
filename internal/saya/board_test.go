@@ -3,9 +3,11 @@ package saya
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -739,5 +741,75 @@ func TestDamagedProjectHasACopyToGoBackTo(t *testing.T) {
 	r.mustOwner("projects", back)
 	if b, err := projectParse(path+".bak", p.ID); err != nil || b.Revision != 1 {
 		t.Errorf("backup after the next save: %+v %v", b, err)
+	}
+}
+
+// Decisions are append-only, so the limit on them is high, each one is kept
+// short, and a project too large to save says so in plain words.
+func TestDecisionHistoryStaysCorrectable(t *testing.T) {
+	r := newBoardRig(t)
+	p := r.project("Corsairs")
+	for i := 0; i < 500; i++ {
+		p.Decisions = append(p.Decisions, fmt.Sprintf("decision %d", i))
+	}
+	var saved gameProject
+	json.Unmarshal([]byte(r.mustOwner("projects", p)), &saved)
+	saved.Decisions = append(saved.Decisions, "Correction: decision 3 is superseded")
+	json.Unmarshal([]byte(r.mustOwner("projects", saved)), &saved)
+	long := saved
+	long.Decisions = append(slices.Clone(saved.Decisions), strings.Repeat("x", decisionBytes+1))
+	if code, out := r.owner("projects", long); code != 400 || !strings.Contains(out, "4 KiB") {
+		t.Errorf("a decision over 4 KiB: %d %s", code, out)
+	}
+	big := saved
+	big.Brief = map[string]string{}
+	for i := 0; i < 32; i++ {
+		big.Brief[fmt.Sprint(i)] = strings.Repeat("y", 32768)
+	}
+	big.Interview.Answers = map[string]string{}
+	for i := 0; i < 400; i++ {
+		big.Interview.Answers[fmt.Sprint(i)] = strings.Repeat("z", 2000)
+	}
+	big.Decisions = append(slices.Clone(saved.Decisions), slices.Repeat([]string{strings.Repeat("w", 1500)}, 600)...)
+	if code, out := r.owner("projects", big); code != 413 || !strings.Contains(out, "more than 2 MiB") {
+		t.Errorf("a project over 2 MiB: %d %.200s", code, out)
+	}
+}
+
+// An independent review can go to any module that offers qa.review, other
+// than the one that did the work, and a module called reviewer can have its
+// own work reviewed.
+func TestReviewGoesToTheChosenReviewer(t *testing.T) {
+	r := newBoardRig(t)
+	key := r.register("reviewer", "sample.check") // a worker that happens to be called reviewer
+	r.register("qa-godot", "qa.review")
+	r.register("qa-art", "qa.review")
+	p := r.project("Corsairs")
+	r.do(p, "plan", map[string]any{"items": []any{boardItem("reviewer", "sample.check", "Build the dock")}})
+	id := r.list(p)[0].ID
+	r.do(p, "dispatch", map[string]any{"id": id})
+	r.must(r.worker(key, map[string]any{"action": "claim", "id": id}))
+	r.must(r.worker(key, map[string]any{"action": "submit", "id": id, "note": "dock.tscn"}))
+	for _, bad := range []string{"reviewer", "demo-missing"} {
+		if code, _, out := r.tasks(p, "qa", map[string]any{"id": id, "reviewer": bad}); code != 400 {
+			t.Errorf("review by %s: %d %s", bad, code, out)
+		}
+	}
+	r.do(p, "qa", map[string]any{"id": id, "reviewer": "qa-godot"})
+	var review workItem
+	for _, x := range r.list(p) {
+		if x.ReviewOf == id {
+			review = x
+		}
+	}
+	if review.Module != "qa-godot" {
+		t.Errorf("the review went to %q", review.Module)
+	}
+	code, _, out := r.tasks(p, "qa", map[string]any{"id": review.ID})
+	if c, why := refusal(t, code, out); c != 409 || why != "review_unavailable" {
+		t.Errorf("a review of a review: %d %q", c, why)
+	}
+	if got, _ := chooseReviewer(r.e.state.Registry, "", "fyia"); got != "qa-art" {
+		t.Errorf("with no choice the first reviewer by name is used, got %q", got)
 	}
 }

@@ -88,6 +88,14 @@ class ReviewTests(Served):
 
 
 class AnswerTests(Served):
+    def test_an_unexpected_answer_gives_one_plain_line(self):
+        FakeSaya.answers = [(200, "application/json", json.dumps({"items": [{"id": "abc", "state": "running"}]}))]
+        with tempfile.TemporaryDirectory() as d:
+            out = self.run_cli("run", "abc", "--adapter", "misa", "--repo", d, "--input", d)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertNotIn("Traceback", out.stderr)
+        self.assertEqual(len(out.stderr.strip().splitlines()), 1, out.stderr)
+
     def test_refusal_names_the_status_and_reason(self):
         FakeSaya.answers = [(409, "application/json", json.dumps(
             {"error": {"message": "The owner cancelled this task. Stop work on it.", "code": 409}, "reason": "cancelled"}))]

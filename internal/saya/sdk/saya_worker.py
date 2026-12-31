@@ -174,7 +174,12 @@ def main():
 
 
 if __name__ == "__main__":
+    # One plain line for whatever stops the worker, never a traceback.
     try:
         main()
+    except KeyboardInterrupt:
+        sys.exit("Stopped.")
     except (OSError, ValueError, subprocess.CalledProcessError, ImportError, http.client.HTTPException) as error:
         sys.exit(str(error))
+    except Exception as error:  # noqa: BLE001
+        sys.exit("The worker stopped on an unexpected error: %s: %s" % (type(error).__name__, error))

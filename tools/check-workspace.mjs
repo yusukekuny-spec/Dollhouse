@@ -39,7 +39,7 @@ function developer(board, routes={demo:{offers:["sample.check"]}}) {
  const ctx={acts:{},S:{models:[],modules:Object.keys(routes).map(id=>({id,has_key:true}))},
   esc:s=>String(s??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";"),btn:(a,t,id="")=>`<button data-act="${a}" data-id="${id}">${t}</button>`,
   module:id=>ctx.S.modules.find(m=>m.id===id),confirm:()=>true,Event:class{},document:{querySelectorAll:()=>[]},$:field,
-  sure:async(title,text)=>{asked.push(title+" "+text);return ctx.yes;},yes:true,
+  sure:async(title,text)=>{asked.push(title+" "+text);return ctx.yes;},yes:true,TextEncoder,
   async send(path,body){
    if(path==="registry")return routes;
    posts.push(body);
@@ -108,4 +108,36 @@ test("drafting from milestones twice drafts each milestone once",async()=>{
  const old=developer([]);
  await old.open({...project,steps:[{task:"Old",owner:"demo",done:false}]});
  await assert.rejects(old.ctx.acts.planSteps(),/Save the project in Manager once/);
+});
+
+test("Append project brief stays within the 16 KiB task limit, counted in bytes",async()=>{
+ const d=developer([]);
+ await d.open(undefined,"é".repeat(12000)); // 24,000 bytes in 12,000 characters
+ d.fields("taskBody").value="Build the dock. ";
+ d.ctx.acts.insertBrief();
+ const size=Buffer.byteLength(d.fields("taskBody").value);
+ assert.ok(size<=16384&&size>16000,"task body is "+size+" bytes");
+ assert.match(d.fields("taskNote").textContent,/cut to fit the 16 KiB task limit/);
+ d.fields("taskBody").value="日本".repeat(3000); // 6,000 characters, 18,000 bytes
+ await assert.rejects(d.ctx.acts.draftTask(),/18,000 bytes/);
+});
+
+test("milestone owners get a capability their module offers, and accepted tasks raise no revision warning",async()=>{
+ const board=[task("old","accepted",[],{revision:1,review:"ok",evidence:"done"})];
+ const d=developer(board,{fyia:{offers:["godot.inspect"]}});
+ const project={id:"p",revision:2,title:"Corsairs",brief:{scope:"dock"},steps:[{id:"m1",task:"Dock scene",owner:"fyia",done:false}]};
+ await d.open(project);
+ assert.doesNotMatch(d.page.html,/old references an earlier brief/);
+ d.fields("route").value="2"; // a profile of another module is selected
+ await d.ctx.acts.planSteps();
+ assert.equal(board.at(-1).capability,"godot.inspect");
+});
+
+test("an independent review goes to the chosen module that offers qa.review",async()=>{
+ const d=developer([task("a","review",[],{module:"fyia",evidence:"dock.tscn"})],{fyia:{offers:["godot.scene"]},"qa-godot":{offers:["qa.review"]},"qa-art":{offers:["qa.review"]}});
+ await d.open();
+ assert.match(d.page.html,/<select id="qa-by-a" aria-label="Reviewer"><option value="qa-art" >qa-art<\/option><option value="qa-godot" >/);
+ d.fields("qa-by-a").value="qa-godot";
+ await d.ctx.acts.taskAction("qa/a");
+ assert.equal(d.posts.at(-2).reviewer,"qa-godot");
 });

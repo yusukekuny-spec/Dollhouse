@@ -2,6 +2,19 @@ const Developer = (() => {
   let project, items, routes, render, prompt;
   const post = args=>send("tasks",{project:project.id,revision:project.revision,...args});
   const line = x=>esc((x.review_of?"Review: "+(x.brief||""):x.task).slice(0,85));
+  // Saya counts a task's brief in bytes, up to 16 KiB.
+  const taskLimit=16384, bytes=s=>new TextEncoder().encode(s).length;
+  function fit(text,max) {
+    if(bytes(text)<=max)return text;
+    let low=0,high=text.length;
+    while(low<high){const mid=(low+high+1)>>1; if(bytes(text.slice(0,mid))<=max)low=mid; else high=mid-1;}
+    return text.slice(0,low).replace(/[\uD800-\uDBFF]$/,"");
+  }
+  // The capability a milestone owner's module offers, with a profile's criteria where one fits.
+  function offered(id) {
+    const offers=routes[id]?.offers||[];
+    return profiles.find(([m,c])=>m===id&&offers.includes(c)) || (offers.length?[id,offers[0],id,"Provide output and verification."]:null);
+  }
   const profiles = [
     ["fyia","godot.scene","Build a playable Godot scene","Share the scene path and a playtest result."],
     ["fyia","godot.inspect","Inspect the active Godot scene","Record relevant nodes and any missing setup."],
@@ -30,7 +43,7 @@ const Developer = (() => {
     for(const t of rows.filter(x=>x.state!=="cancelled")) {
       if(t.state!=="accepted")warnings.push(t.id+" still needs approval.");
       if(!routes[t.module]?.offers?.includes(t.capability))warnings.push(t.module+" lacks "+t.capability+".");
-      if(t.revision!==p.revision)warnings.push(t.id+" references an earlier brief. Recheck its scope.");
+      if(t.revision!==p.revision && t.state!=="accepted")warnings.push(t.id+" references an earlier brief. Recheck its scope.");
       if(t.state==="accepted" && (!t.review||!t.evidence))warnings.push(t.id+" lacks verification.");
     }
     return warnings.length ? "<ul>"+warnings.map(v=>"<li>"+esc(v)+"</li>").join("")+"</ul>" : "<p>Planning checks passed. Playtesting is still required.</p>";
@@ -43,6 +56,11 @@ const Developer = (() => {
     const names=Object.fromEntries(items.map(x=>[x.id,line(x)]));
     const milestones=Object.fromEntries((project.steps||[]).filter(x=>x.id).map(x=>[x.id,x.task]));
     const waits=["draft","changes","failed"], closed=["accepted","cancelled"];
+    const reviewers=x=>{
+      const ids=Object.keys(routes).filter(id=>id!==x.module&&routes[id].offers?.includes("qa.review")).sort();
+      return ids.length?`<select id="qa-by-${x.id}" aria-label="Reviewer">${ids.map(id=>`<option value="${esc(id)}" ${id==="reviewer"?"selected":""}>${esc(module(id)?.name||id)}</option>`).join("")}</select>`
+        :"No other module offers qa.review yet. Register a reviewer in Workshop. ";
+    };
     const card=x=>{
       const blocked=(x.after||[]).filter(id=>!items.some(j=>j.id===id&&j.state==="accepted"));
       const dead=blocked.filter(id=>items.some(j=>j.id===id&&j.state==="cancelled"));
@@ -66,7 +84,7 @@ const Developer = (() => {
         ${x.review?"<b>Owner review</b><pre>"+esc(x.review)+"</pre>":""}
         ${x.state==="review"?`<textarea id="qa-${x.id}" placeholder="What did you verify? Record any gaps."></textarea>`:""}
         <div class="acts">${["draft","changes","failed"].includes(x.state) && !blocked.length ? canSend?action("dispatch","Approve and send"):"Configure a key and capability in Workshop first.":""}
-        ${x.state==="review"?action("accept","Accept")+action("return","Request changes")+(live?"QA task "+esc(x.qa):x.module!=="reviewer"?(x.qa_required?"This submission needs its own independent review before you accept it. ":"")+action("qa","Draft independent QA"):""):""}
+        ${x.state==="review"?action("accept","Accept")+action("return","Request changes")+(live?"QA task "+esc(x.qa):!x.review_of&&x.capability!=="qa.review"?(x.qa_required?"This submission needs its own independent review before you accept it. ":"")+reviewers(x)+action("qa","Draft independent QA"):""):""}
         ${["queued","running"].includes(x.state)?action("requeue","Take back"):""}
         ${closed.includes(x.state)?"":action("cancel","Cancel task")}</div>${replace}
         ${x.history?.length?`<details><summary>History · ${x.history.length} steps</summary><ol>${x.history.map(h=>`<li>${esc(new Date(h.at).toLocaleString())} · ${esc(h.by)} · ${esc(h.from?h.from+" → "+h.to:h.to)}${h.note?"<pre>"+esc(h.note)+"</pre>":""}</li>`).join("")}</ol></details>`:""}</details>`;
@@ -84,7 +102,7 @@ const Developer = (() => {
       <h3>New task</h3>
       <div class="field"><label for="route">Target or template</label><select id="route">${choices.map(([id,c,name],n)=>`<option value="${n}">${esc(name)} · ${esc(c)}</option>`).join("")}</select></div>
       <textarea id="taskBody" maxlength="12000" placeholder="Describe the work and the context to share."></textarea>
-      <div class="acts">${btn("insertBrief","Append project brief")}</div>
+      <div class="acts">${btn("insertBrief","Append project brief")}</div><p id="taskNote" role="status"></p>
       <label for="criteria">What counts as done?</label><textarea maxlength="1500" id="criteria"></textarea>
       <h3>Prerequisites</h3>${items.filter(x=>x.state!=="cancelled").map(x=>`<p><label><input type="checkbox" name="after" value="${x.id}"> ${line(x)}</label></p>`).join("")}
       <div class="acts">${btn("draftTask","Save draft","","go")}${btn("planSteps","Draft from milestones")}</div>`);
@@ -117,13 +135,19 @@ const Developer = (() => {
     acts.draftTask=async()=>{
       const [module,capability]=select();
       const after=[...document.querySelectorAll("#workspace input[name=after]:checked")].map(x=>x.value);
+      const size=bytes($("taskBody").value);
+      if(size>taskLimit)throw Error("This task is "+size.toLocaleString()+" bytes, and a task holds at most "+taskLimit.toLocaleString()+". Shorten it, or share the rest another way.");
       await post({action:"plan",items:[{module,capability,task:$("taskBody").value,criteria:$("criteria").value,after}]});
       await refresh();
     };
   }
   Object.assign(acts,{
     refreshTasks:refresh,
-    insertBrief(){ $("taskBody").value+="\n\n"+prompt; $("taskBody").dispatchEvent(new Event("input",{bubbles:true})); },
+    insertBrief(){
+      const body=$("taskBody"), brief="\n\n"+prompt, added=fit(brief,Math.max(0,taskLimit-bytes(body.value)));
+      body.value+=added; body.dispatchEvent(new Event("input",{bubbles:true}));
+      $("taskNote").textContent=added===brief?"":"The brief was cut to fit the 16 KiB task limit. Keep the parts this task needs, or share the rest another way.";
+    },
     async planSteps(){
       const open=(project.steps||[]).filter(x=>!x.done && x.owner!=="Me");
       if(!open.length) throw Error("Add an unfinished milestone first.");
@@ -136,7 +160,7 @@ const Developer = (() => {
       const options=[...profiles,...Object.entries(routes).flatMap(([id,v])=>(v.offers||[]).map(c=>[id,c,id,"Provide output and verification."]))];
       const drafts=pending.map(x=>{
         const chosen=options[Number($("route").value)];
-        const target=!x.owner || x.owner===chosen[0]?chosen:options.find(o=>o[0]===x.owner);
+        const target=!x.owner || x.owner===chosen[0]?chosen:offered(x.owner);
         if(!target)throw Error("Register a capability for "+x.owner+" first.");
         const [module,capability,,criteria]=target;
         return {module,capability,task:x.task,criteria,milestone:x.id};
@@ -158,7 +182,7 @@ const Developer = (() => {
         const what=n?(n===1?"The task that waits for it":"The "+n+" tasks that wait for it")+" will wait for “"+name+"” instead.":"No other task waits for it.";
         if(!(await sure("Replace this task?",(x.state==="cancelled"?"":"It is cancelled. ")+what,"Replace")))return;
       }
-      await post({action,id,note:$("qa-"+id)?.value||"",replacement});await refresh();
+      await post({action,id,note:$("qa-"+id)?.value||"",replacement,reviewer:action==="qa"?$("qa-by-"+id)?.value||undefined:undefined});await refresh();
     }
   });
   return async(p,show,brief)=>{project=p;render=show;prompt=brief;await refresh();};

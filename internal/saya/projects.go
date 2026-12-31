@@ -46,6 +46,16 @@ var (
 	milestoneID = regexp.MustCompile("^[0-9a-f]{12}$")
 )
 
+// A project file holds at most 2 MiB, and a save may send that much. Decisions
+// are kept for good, so each is short and there can be many.
+const (
+	projectLimit  = 2 << 20
+	decisionLimit = 4000
+	decisionBytes = 4 << 10
+)
+
+var errProjectTooLarge = errors.New("This project would take more than 2 MiB, the most Saya keeps in one project file. Shorten the brief, the interview answers or the decisions.")
+
 func projectRead(dir, id string) (gameProject, error) {
 	if !projectID.MatchString(id) {
 		return gameProject{}, errors.New("invalid project ID")
@@ -57,7 +67,7 @@ func projectRead(dir, id string) (gameProject, error) {
 func projectParse(path, id string) (gameProject, error) {
 	var p gameProject
 	stat, err := os.Lstat(path)
-	if err != nil || !stat.Mode().IsRegular() || stat.Size() > 2<<20 {
+	if err != nil || !stat.Mode().IsRegular() || stat.Size() > projectLimit {
 		return p, errors.New("cannot open this project file")
 	}
 	data, err := os.ReadFile(path)
@@ -69,8 +79,8 @@ func projectParse(path, id string) (gameProject, error) {
 
 func projectWrite(dir string, p gameProject) error {
 	data, err := json.MarshalIndent(p, "", "  ")
-	if err != nil || len(data) > 2<<20 {
-		return errors.New("project exceeds the storage limit")
+	if err != nil || len(data) > projectLimit {
+		return errProjectTooLarge
 	}
 	tmp, err := os.CreateTemp(dir, ".saving-")
 	if err != nil {
@@ -157,14 +167,30 @@ func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, map[string]any{"items": items, "skipped": skipped})
 		return
 	}
-	p, ok := read[gameProject](w, r)
-	if !ok {
+	var p gameProject
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, projectLimit)).Decode(&p); err != nil {
+		var big *http.MaxBytesError
+		if errors.As(err, &big) {
+			fail(w, 413, errProjectTooLarge.Error())
+		} else {
+			fail(w, 400, "The request is not valid JSON.")
+		}
 		return
 	}
 	p.Title = strings.TrimSpace(p.Title)
-	if e.readOnly || p.Title == "" || len(p.Title) > 300 || len(p.Steps) > 100 || len(p.Brief) > 32 || p.Brief == nil || len(p.Decisions) > 500 {
+	if e.readOnly || p.Title == "" || len(p.Title) > 300 || len(p.Steps) > 100 || len(p.Brief) > 32 || p.Brief == nil {
 		fail(w, 400, "Check the title, brief and project limits.")
 		return
+	}
+	if len(p.Decisions) > decisionLimit {
+		fail(w, 400, "A project keeps up to 4,000 decisions.")
+		return
+	}
+	for _, x := range p.Decisions {
+		if len(x) > decisionBytes {
+			fail(w, 400, "Keep each decision under 4 KiB.")
+			return
+		}
 	}
 	if len(p.Interview.Answers) > 400 || len(p.Interview.Skip) > 20 {
 		fail(w, 400, "Interview exceeds 400 answers or 20 sections.")
@@ -226,7 +252,10 @@ func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 		done(w, err)
 		return
 	}
-	if err := projectWrite(dir, p); err != nil {
+	if err := projectWrite(dir, p); errors.Is(err, errProjectTooLarge) {
+		fail(w, 413, err.Error())
+		return
+	} else if err != nil {
 		done(w, err)
 		return
 	}

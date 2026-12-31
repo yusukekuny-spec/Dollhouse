@@ -93,6 +93,8 @@ type workRequest struct {
 	Note     string
 	// Replacement names the open task that takes over a superseded one.
 	Replacement string
+	// Reviewer is the module the owner chose for an independent review.
+	Reviewer string
 }
 
 // The board is one file. Open tasks are capped, and new tasks stop at three
@@ -356,14 +358,18 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 			}
 		case "qa":
 			live := slices.ContainsFunc(jobs, func(x assignment) bool { return x.ID == j.QA && x.State != "cancelled" })
-			if j.State != "review" || j.Module == "reviewer" || live {
-				return nil, refuse(409, "review_unavailable", "An independent review can be drafted once, for a submitted task that is not itself a review.")
+			if j.State != "review" || j.ReviewOf != "" || j.Capability == "qa.review" || live {
+				return nil, refuse(409, "review_unavailable", "An independent review can be drafted for a submitted task that is not itself a review and has no open review.")
 			}
 			if n := countOpen(jobs); n >= openLimit {
 				return nil, refuse(507, "capacity", fmt.Sprintf("This workspace has %d open tasks and holds at most %d. Accept or cancel some before you draft a review.", n, openLimit))
 			}
+			reviewer, err := chooseReviewer(e.state.Registry, b.Reviewer, j.Module)
+			if err != nil {
+				return nil, err
+			}
 			j.QA, j.QARequired = newID(), true
-			review := assignment{workItem: workItem{ID: j.QA, Project: p.ID, Revision: p.Revision, Module: "reviewer", Capability: "qa.review", State: "draft", Updated: now,
+			review := assignment{workItem: workItem{ID: j.QA, Project: p.ID, Revision: p.Revision, Module: reviewer, Capability: "qa.review", State: "draft", Updated: now,
 				Task: reviewTask, ReviewOf: j.ID, Brief: j.Task, Criteria: j.Criteria, WorkerEvidence: j.Evidence}}
 			review.record(now, by, "", "")
 			jobs = append(jobs, review)
@@ -499,6 +505,35 @@ func count(n int, one, many string) string {
 		return "1 " + one
 	}
 	return fmt.Sprint(n) + " " + many
+}
+
+// chooseReviewer is the module that reviews the author's work: the one the
+// owner chose, or else the first module that offers qa.review, "reviewer"
+// before others. Before any is registered, "reviewer" waits to be set up.
+func chooseReviewer(registry map[string]manifest, chosen, author string) (string, error) {
+	offers := func(id string) bool { return id != author && slices.Contains(registry[id].Offers, "qa.review") }
+	if chosen != "" {
+		if !offers(chosen) {
+			return "", refuse(400, "invalid", "Choose a reviewer that offers qa.review and did not do the work itself.")
+		}
+		return chosen, nil
+	}
+	var found []string
+	for id := range registry {
+		if offers(id) {
+			found = append(found, id)
+		}
+	}
+	slices.Sort(found)
+	switch {
+	case slices.Contains(found, "reviewer"):
+		return "reviewer", nil
+	case len(found) > 0:
+		return found[0], nil
+	case author != "reviewer":
+		return "reviewer", nil
+	}
+	return "", refuse(409, "no_reviewer", "No other module offers qa.review. Register a reviewer in Workshop first.")
 }
 
 // dropReview lets go of a task's review once the submission it checks is
