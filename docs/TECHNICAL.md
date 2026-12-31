@@ -251,7 +251,7 @@ An absolute `XDG_DATA_HOME` replaces `~/.local/share` for user data, menu entrie
 
 The live tuning path is [tune.go](../internal/saya/tune.go) with [private evaluation](../internal/saya/eval.go) and [successive halving](../internal/saya/halving.go). The certification helpers in `quality.go`, standalone benchmark utilities and Python lab are separate from automatic tuning.
 
-For a local development check, run `go vet ./...` and `go test ./...`. Allow several minutes for the engine suite. The readiness workflow also runs the engine suite under the race checker: `go test -race ./internal/saya/...`. The chat stream regressions use `node --test tools/chat-stream.test.mjs` with Node.js 20 or newer. The optional Python suite runs from `tools/saya_lab` with `python3 -m unittest`.
+For a local development check, run `go vet ./...` and `go test ./...`. Allow several minutes for the engine suite. The readiness workflow also runs the engine suite under the race checker: `go test -race ./internal/saya/...`. The chat stream regressions use `node --test tools/chat-stream.test.mjs` with Node.js 20 or newer, and `node --test tools/saya-window.test.mjs` tests the main window on a small stand-in page: escaping, confirmations and the lost-session message. The optional Python suite runs from `tools/saya_lab` with `python3 -m unittest`.
 
 - [Application entry point](../cmd/saya) and [runtime and browser interface](../internal/saya)
 - [Engine adapters](../internal/adapter), [Basalt and Caldera](../internal/basalt), [llama.cpp](../internal/llama) and [model catalog](../internal/library/catalog.json)

@@ -89,7 +89,7 @@ func TestMoveInNeedsADesktop(t *testing.T) {
 	t.Setenv("DISPLAY", "")
 	t.Setenv("WAYLAND_DISPLAY", "")
 	moveIn("", nil)
-	for _, p := range []string{filepath.Join(home, ".local", "bin", "saya"), filepath.Join(home, "data", "applications", "saya.desktop")} {
+	for _, p := range []string{filepath.Join(home, ".local", "bin", "saya"), filepath.Join(home, "data", "applications", "io.github.yusukekuny_spec.Saya.desktop"), filepath.Join(home, "data")} {
 		if _, err := os.Stat(p); err == nil {
 			t.Fatalf("%s was made without a desktop", p)
 		}

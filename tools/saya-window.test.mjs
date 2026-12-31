@@ -49,7 +49,7 @@ function load(extra = {}) {
     localStorage: { getItem: () => null, setItem() {} }, EventSource, URLSearchParams, addEventListener() {}, scrollTo() {},
     setTimeout, clearTimeout, console, Date, Intl, navigator: {}, ...extra });
   for (const f of scripts) vm.runInContext(readFileSync(new URL(f, ui), "utf8"), ctx, { filename: f });
-  return { ctx, $, body, page, run: (code) => vm.runInContext(code, ctx) };
+  return { ctx, $, body, page, els: () => els, run: (code) => vm.runInContext(code, ctx) };
 }
 
 test("Escape on a confirmation means no, even after an earlier yes", async () => {
@@ -87,4 +87,49 @@ test("in a web browser, a lost window only says so", () => {
   w.page.live.readyState = 2;
   w.page.live.onerror();
   assert.match(w.$("lost").innerHTML, /This window lost Saya/);
+});
+
+// A snapshot in which every name that people or programs choose tries to
+// add markup. The window must show it as text.
+const hostile = '<img src=x onerror=alert(1)>';
+function hostileState() {
+  const S = JSON.parse(readFileSync(new URL("testdata/state-first-start-no-gpu-16gb.json", import.meta.url), "utf8"));
+  S.ready = true;
+  S.folder = "/home/me/" + hostile;
+  S.models = [{ id: "m-" + hostile, name: "Model " + hostile, state: "ready", kind: "gguf", engine: "llama.cpp " + hostile, error: "", busy: 0,
+    info: { size: 4e9, embedding: false }, speed: { write: 20 }, on_cards: 0, host: 4096, pin: hostile }];
+  S.settings.default = S.models[0].id;
+  S.settings.folders = ["/models/" + hostile];
+  for (const m of S.modules) {
+    m.name = m.name + " " + hostile;
+    m.role = "Role " + hostile;
+    m.about = "About " + hostile;
+    m.command = "run " + hostile;
+    m.link.state = "problem";
+    m.link.problem = "its program ended: " + hostile;
+    m.link.address = "http://127.0.0.1:9/" + hostile;
+  }
+  S.events = [{ at: "2026-12-30T10:00:00Z", kind: "problem", text: "Event " + hostile, detail: "Detail " + hostile }];
+  S.warnings = ["Warning " + hostile];
+  S.unfit = [{ model: S.models[0].id, name: "Unfit " + hostile, engine: hostile, reason: "Reason " + hostile }];
+  return S;
+}
+
+// draw shows the snapshot on the page that tab and view name, and gives all
+// the markup that the page now holds.
+function draw(S, tab, view) {
+  const w = load();
+  w.run(`tab = ${JSON.stringify(tab)}; view = ${JSON.stringify(view)};`);
+  w.page.live.onmessage({ data: JSON.stringify(S) });
+  return Object.values(w.els()).map((e) => e.innerHTML).join("\n");
+}
+
+test("names, paths and messages are shown as text on every page", () => {
+  const S = hostileState();
+  const pages = [["saya", "overview"], ["saya", "models"], ["saya", "settings"], ["saya", "talk"], ...S.modules.map((m) => [m.id, ""])];
+  for (const [tab, view] of pages) {
+    const html = draw(S, tab, view);
+    assert.ok(!html.includes(hostile), `${tab} ${view}: a name was put into the page as markup`);
+    assert.ok(html.includes("&lt;img src=x onerror=alert(1)&gt;"), `${tab} ${view}: the names were not drawn at all`);
+  }
 });
