@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -582,5 +584,59 @@ func TestMoeView(t *testing.T) {
 	}
 	if views[ggufID] != nil {
 		t.Errorf("a model without experts has an MoE view: %+v", views[ggufID])
+	}
+}
+
+// flakySMI is a computer whose nvidia-smi fails while fail is set, and which
+// counts its runs.
+func flakySMI(t *testing.T, e *Engine, c mt.Computer) (fail *atomic.Bool, runs *atomic.Int32) {
+	src := c.Source(t)
+	run := src.Run
+	fail, runs = &atomic.Bool{}, &atomic.Int32{}
+	src.Run = func(name string, args ...string) (string, error) {
+		if name == "nvidia-smi" {
+			runs.Add(1)
+			if fail.Load() {
+				return "Unable to determine the device handle for GPU0000:01:00.0: Unknown Error\n", errors.New("exit status 255")
+			}
+		}
+		return run(name, args...)
+	}
+	e.source = src
+	return fail, runs
+}
+
+// Housekeeping looks at the whole computer once a minute and in between reads
+// only what is free, and one failed nvidia-smi does not hide the cards: the
+// last good list is kept until a second look agrees (L1-M10).
+func TestOneFailedCardReadDoesNotHideTheCards(t *testing.T) {
+	rtx := mt.Computer{RAMGiB: 64, DiskGB: 900, Driver: "595.10", NVIDIA: []mt.NVIDIA{{Name: "NVIDIA GeForce RTX 4090", CUDA: "8.9", MiB: 24564}}}
+	e := newEngine(t, rtx)
+	fail, runs := flakySMI(t, e, rtx)
+	working := func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return len(e.computer.Cards) == 1 && e.computer.Cards[0].Problem == ""
+	}
+	now := time.Now()
+	e.glance(now)
+	if n := runs.Load(); n != 1 {
+		t.Errorf("a glance between whole looks ran nvidia-smi %d times, want once", n)
+	}
+	fail.Store(true)
+	e.glance(now.Add(lookEvery)) // a whole look, and nvidia-smi fails once
+	if !working() {
+		t.Errorf("one failed nvidia-smi hid the card: %+v", e.computer.Cards)
+	}
+	fail.Store(false)
+	e.glance(now.Add(lookEvery + 5*time.Second))
+	if !working() {
+		t.Errorf("the card is not back after nvidia-smi answered again: %+v", e.computer.Cards)
+	}
+	fail.Store(true) // now it keeps failing: the second look is believed
+	e.glance(now.Add(3 * lookEvery))
+	e.glance(now.Add(3*lookEvery + 5*time.Second))
+	if working() {
+		t.Error("a card that stays unreadable is still shown as working")
 	}
 }

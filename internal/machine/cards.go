@@ -206,18 +206,8 @@ func (m *Machine) scanAMD(s Source, pci []pciDevice) {
 			Vendor: AMD, Index: -1, ROCm: -1, PCIAddress: d.address, PCIID: d.id(), Arch: archs[d.address],
 			Name: withMaker("AMD", pciName(s, d)), Driver: s.read("/sys/module/amdgpu/version"),
 		}
-		total, _ := strconv.ParseUint(s.read(dir+"/mem_info_vram_total"), 10, 64)
-		used, _ := strconv.ParseUint(s.read(dir+"/mem_info_vram_used"), 10, 64)
-		c.Memory, c.Free = total, total-min(used, total)
 		c.Integrated = amdIntegrated[c.Arch]
-		gtt, _ := strconv.ParseUint(s.read(dir+"/mem_info_gtt_total"), 10, 64)
-		if c.Integrated && !setAside(total, gtt) {
-			// Built-in graphics can also use the part of system memory the driver allows.
-			gttUsed, _ := strconv.ParseUint(s.read(dir+"/mem_info_gtt_used"), 10, 64)
-			c.Shared = true
-			c.Memory += gtt
-			c.Free += min(gtt-min(gttUsed, gtt), m.Memory.Available)
-		}
+		c.Memory, c.Free, c.Shared = amdMemory(s, dir, c.Integrated, m.Memory.Available)
 		switch {
 		case d.driver == "vfio-pci":
 			c.Problem = "It is set aside for a virtual machine (vfio-pci)."
@@ -236,6 +226,23 @@ func (m *Machine) scanAMD(s Source, pci []pciDevice) {
 		}
 		m.Cards = append(m.Cards, c)
 	}
+}
+
+// amdMemory reads an AMD card's memory and what of it is free. Built-in
+// graphics can also use the part of system memory the driver allows, unless
+// memory was set aside for them; shared says so.
+func amdMemory(s Source, dir string, integrated bool, available uint64) (memory, free uint64, shared bool) {
+	total, _ := strconv.ParseUint(s.read(dir+"/mem_info_vram_total"), 10, 64)
+	used, _ := strconv.ParseUint(s.read(dir+"/mem_info_vram_used"), 10, 64)
+	memory, free = total, total-min(used, total)
+	gtt, _ := strconv.ParseUint(s.read(dir+"/mem_info_gtt_total"), 10, 64)
+	if integrated && !setAside(total, gtt) {
+		gttUsed, _ := strconv.ParseUint(s.read(dir+"/mem_info_gtt_used"), 10, 64)
+		memory += gtt
+		free += min(gtt-min(gttUsed, gtt), available)
+		shared = true
+	}
+	return memory, free, shared
 }
 
 // setAside says whether the BIOS set memory aside for built-in graphics, as

@@ -92,7 +92,9 @@ type Engine struct {
 	running      map[string]*running
 	leases       []*lease
 	bases        map[cardID]int // memory other programs used on a card before the first lease
-	ramBase      int         // system memory, in MiB, other programs used before the first system lease
+	ramBase      int            // system memory, in MiB, other programs used before the first system lease
+	looked       time.Time      // when the whole computer was last looked at; see glance
+	doubt        bool           // that look lost a working card, and the next one decides
 	links        map[string]*link
 	prefixes     map[string]*prefixTrack // stable-prefix accounting, by module and model; see prefix.go
 	drew         energy                  // what the cards drew and the models wrote; see energy.go
@@ -212,7 +214,7 @@ func (e *Engine) Run() {
 		case <-e.ctx.Done():
 			return
 		case <-tick.C:
-			e.look()
+			e.glance(time.Now())
 			e.housekeeping()
 		}
 	}
@@ -264,8 +266,56 @@ func (e *Engine) lastModel() string {
 func (e *Engine) look() {
 	m := machine.Scan(e.source, e.Home.Models())
 	e.mu.Lock()
-	e.computer = m
+	e.computer, e.looked, e.doubt = m, time.Now(), false
 	e.mu.Unlock()
+}
+
+// lookEvery is how often housekeeping looks at the whole computer. Its cards
+// and their sizes change only with the computer, and a whole look asks
+// nvidia-smi three times; in between, only what is free is read again.
+const lookEvery = time.Minute
+
+// glance is housekeeping's look at the computer. A whole look that loses a
+// working card is believed only when the next one agrees, a few seconds
+// later: one failed read, of nvidia-smi for example, does not hide the cards
+// for a moment, which could change plans and messages. The last good list is
+// kept meanwhile.
+func (e *Engine) glance(now time.Time) {
+	e.mu.Lock()
+	old, at, doubt := e.computer, e.looked, e.doubt
+	e.mu.Unlock()
+	whole := doubt || now.Sub(at) >= lookEvery
+	m := machine.Machine{}
+	if whole {
+		m = machine.Scan(e.source, e.Home.Models())
+	}
+	lost := whole && !doubt && lostCard(old.Cards, m.Cards)
+	if !whole || lost {
+		m, _ = machine.Refresh(e.source, old)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.looked != at {
+		return // a whole look was made meanwhile, and it is newer
+	}
+	e.computer = m
+	switch {
+	case lost:
+		e.doubt = true
+	case whole:
+		e.looked, e.doubt = now, false
+	}
+}
+
+// lostCard says whether a working card is missing from a new list of cards,
+// or no longer works there.
+func lostCard(before, now []machine.Card) bool {
+	for _, b := range before {
+		if b.Problem == "" && !slices.ContainsFunc(now, func(c machine.Card) bool { return c.PCIAddress == b.PCIAddress && c.Problem == "" }) {
+			return true
+		}
+	}
+	return false
 }
 
 // Rescan lists the model files again.
