@@ -265,7 +265,7 @@ func (e *Engine) WriteControl() error {
 		return err
 	}
 	_, err = f.Write(b)
-	err = errors.Join(err, f.Chmod(0o600), f.Close())
+	err = errors.Join(err, f.Chmod(0o600), f.Sync(), f.Close()) // on the disk before it takes the old one's place
 	if err == nil {
 		err = os.Rename(f.Name(), e.Home.control())
 	}

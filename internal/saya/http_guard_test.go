@@ -445,3 +445,32 @@ func TestControlsNeedTheWindowsToken(t *testing.T) {
 		t.Errorf("the new token does not work: %d", got)
 	}
 }
+
+// The page may not send forms or change its base address, and JSON answers
+// are never taken for another kind of file.
+func TestPageAndJSONHeaders(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	s := httptest.NewServer(e.ForUser(func() {}))
+	defer s.Close()
+	page, err := http.Get(s.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page.Body.Close()
+	csp := page.Header.Get("Content-Security-Policy")
+	for _, want := range []string{"form-action 'none'", "base-uri 'none'", "frame-ancestors 'none'"} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("the page's policy lacks %s: %s", want, csp)
+		}
+	}
+	for _, path := range []string{"/saya/v1/status", "/v1/models"} {
+		a, err := http.Get(s.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Body.Close()
+		if a.Header.Get("Content-Type") != "application/json" || a.Header.Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("%s: %d %v", path, a.StatusCode, a.Header)
+		}
+	}
+}

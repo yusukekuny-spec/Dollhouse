@@ -320,6 +320,7 @@ func (e *Engine) Snapshot() Snapshot {
 
 func reply(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(v)
 }
@@ -641,6 +642,7 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 		}
 	}
 	w.Header().Set("X-Saya-Model", id)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(resp.StatusCode)
 	// A streamed answer is one whose first byte is worth counting: the caller
 	// asked for a stream, or the engine answered in one. A whole answer at
@@ -744,7 +746,7 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 	page := http.FileServerFS(files)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cache-Control", "no-cache")
 		page.ServeHTTP(w, r)
