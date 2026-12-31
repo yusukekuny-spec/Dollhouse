@@ -308,7 +308,10 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 		// The certificate is renewed while Saya runs, for a new address or before it ends.
 		outside := &http.Server{Addr: addr, Handler: e.ForModules(), ErrorLog: logs, ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10,
 			TLSConfig: &tls.Config{GetCertificate: gateway.Renewing(home.TLS(), replaced), MinVersion: tls.VersionTLS12}}
-		go func() { ended <- outside.ServeTLS(remote, "", "") }()
+		// Callers need no key to connect, so how many connections they hold is
+		// capped: enough for several modules on one computer, each with eight
+		// requests under way, and never all of Saya's open files.
+		go func() { ended <- outside.ServeTLS(gateway.LimitConnections(remote, 256, 64), "", "") }()
 		defer outside.Close()
 		logs.Printf("Network listener ready at %s", remote.Addr())
 		ips := gateway.Addresses()
