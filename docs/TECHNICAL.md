@@ -217,7 +217,7 @@ By default `--network` listens on all interfaces. To restrict the TLS listener t
 
 ### Local engine connection checks
 
-Before sending model requests over a new connection to a managed engine, Saya checks the Linux account that owns the connected loopback socket. The check needs access to the TCP socket information under `/proc/self/net`. If that information is unavailable, Saya declines the request. This check cannot distinguish processes running under the same account. Configured external servers use a separate connection pool.
+Before sending model requests over a new connection to a managed engine, Saya checks the Linux account that owns the connected loopback socket. The check needs access to the TCP socket information under `/proc/self/net`. If that information is unavailable, Saya declines the request. This check cannot distinguish processes running under the same account. Other AI programs that Saya starts get the same check, once before Saya counts them as ready and on every connection after that, in a separate connection pool.
 
 ### Files and removal
 

@@ -512,7 +512,9 @@ func engineTransport(run *running) *http.Transport {
 	return straight
 }
 
-var straight = &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 16, IdleConnTimeout: time.Minute}
+// Other AI programs listen on 127.0.0.1 too, so they get the same check that
+// the port belongs to this account, in a pool of their own.
+var straight = &http.Transport{Proxy: nil, DialContext: llama.DialEngine, MaxIdleConnsPerHost: 16, IdleConnTimeout: time.Minute}
 
 // pass sends a request to a model, loading it first if needed, in fair turns.
 func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {

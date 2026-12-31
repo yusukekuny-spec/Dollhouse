@@ -761,6 +761,14 @@ func (e *Engine) startServer(r *running) error {
 		case <-time.After(400 * time.Millisecond):
 		}
 	}
+	// Whatever answered must be on a socket of this account, not another's
+	// that took the port first; every request is checked the same way.
+	conn, err := llama.DialEngine(e.ctx, "tcp", "127.0.0.1:"+strconv.Itoa(port))
+	if err != nil {
+		stop()
+		return fmt.Errorf("its port could not be checked: %w", err)
+	}
+	conn.Close()
 	e.mu.Lock()
 	r.url, r.stop, r.done, r.host = base, stop, done, s.RAM
 	r.cards = map[string]int{}

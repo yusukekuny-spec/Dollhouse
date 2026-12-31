@@ -3,8 +3,10 @@ package saya
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -229,5 +231,43 @@ func TestProgramLogRotates(t *testing.T) {
 	}
 	if names, _ := filepath.Glob(e.logFile("noisy") + "*"); len(names) != 2 {
 		t.Errorf("want the log and one old copy, have %v", names)
+	}
+}
+
+// An other AI program on 127.0.0.1 gets the same check as the managed
+// engines: a port held by another account is never counted as the program,
+// and requests to it go only over a socket of this account.
+func TestOtherProgramMustOwnItsPort(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("starting a program as another account needs root")
+	}
+	for _, tool := range []string{"setpriv", "python3"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " is not installed")
+		}
+	}
+	e := newEngine(t, rx7900xtx)
+	serve := "python3 -m http.server --bind 127.0.0.1 {port}"
+	for _, s := range []Server{{Name: "Own", Command: serve, Health: "/"}, {Name: "Other", Command: "setpriv --reuid=65534 --regid=65534 --clear-groups " + serve, Health: "/"}} {
+		if err := e.SaveServer(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.Load("own"); err != nil {
+		t.Fatalf("a program of this account: %v", err)
+	}
+	e.mu.Lock()
+	url := e.running["own"].url
+	e.mu.Unlock()
+	req, _ := http.NewRequest(http.MethodGet, url+"/", nil)
+	if resp, err := straight.RoundTrip(req); err != nil {
+		t.Errorf("a request to a program of this account: %v", err)
+	} else {
+		resp.Body.Close()
+	}
+	e.Unload("own")
+	err := e.Load("other")
+	if err == nil || !strings.Contains(err.Error(), "another account") {
+		t.Errorf("a program on another account's port was loaded: %v", err)
 	}
 }
