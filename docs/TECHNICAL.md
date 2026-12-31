@@ -170,7 +170,7 @@ For a distributable build, follow the prerequisites in [scripts/package.sh](../s
 
 ## Run without a desktop
 
-Use `saya serve` for headless operation. To create module keys, open the interface once. On a remote host, first forward the listening port with `ssh -L 8411:127.0.0.1:8411 user@host`. Ensure the service is already active if it should own the server. Otherwise the server runs inside your SSH session. Then run `saya` in that SSH session (`~/.local/bin/saya` for a user installation). Without a desktop it starts no window and prints a one-time address instead. Open that address locally within 30 seconds.
+Use `saya serve` for headless operation. To create module keys, open the interface once. On a remote host, first forward the listening port with `ssh -L 8411:127.0.0.1:8411 user@host`. Ensure the service is already active if it should own the server. Otherwise the server runs inside your SSH session and stops cleanly when the session ends. Then run `saya` in that SSH session (`~/.local/bin/saya` for a user installation). Without a desktop it starts no window and prints a one-time address instead. Open that address locally within 30 seconds.
 
 <details>
 <summary>Start Saya as a systemd user service</summary>
@@ -239,6 +239,7 @@ Before sending model requests over a new connection to a managed engine, Saya ch
 | `~/.local/share/saya/` | Settings, backups, downloaded models, engines, logs and TLS files |
 | `~/.local/share/saya/logs/saya.log` | Application log. Saya keys, tokens, passwords and the usual service tokens (such as `hf_`, `sk-` and GitHub tokens) are hidden here and in **Copy details**. |
 | `~/.local/share/saya/logs/ID.program.log` | Output of a module or other AI program that Saya started, written afresh at each start. Past 5 MiB it becomes `ID.program.log.1`, replacing the copy before. |
+| `~/.local/share/saya/run/` | A note for each module program that Saya started and that still runs. If Saya is killed, the next Saya uses them to stop those programs, and says so under **Home → What happened**. |
 
 An absolute `XDG_DATA_HOME` replaces `~/.local/share` for user data, menu entries and icons. `SAYA_HOME` takes precedence for the Saya data directory only. To uninstall, stop the service if enabled, quit Saya and remove the executable, menu entry, icon and any user service file. **Keep the data directory if you want to retain your models and settings.**
 

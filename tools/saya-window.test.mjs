@@ -31,7 +31,7 @@ function element(id) {
 }
 
 // load runs the window's scripts on a fake page and gives back its context.
-function load() {
+function load(extra = {}) {
   const els = {};
   const $ = (id) => (els[id] ??= element(id));
   const body = element("body");
@@ -47,9 +47,9 @@ function load() {
   const ctx = vm.createContext({ document, location: { hash: "#t=abc", search: "", pathname: "/" }, history: { replaceState() {} },
     sessionStorage: { data: {}, getItem(k) { return this.data[k] ?? null; }, setItem(k, v) { this.data[k] = v; } },
     localStorage: { getItem: () => null, setItem() {} }, EventSource, URLSearchParams, addEventListener() {}, scrollTo() {},
-    setTimeout, clearTimeout, console, Date, Intl, navigator: {} });
+    setTimeout, clearTimeout, console, Date, Intl, navigator: {}, ...extra });
   for (const f of scripts) vm.runInContext(readFileSync(new URL(f, ui), "utf8"), ctx, { filename: f });
-  return { ctx, $, page, run: (code) => vm.runInContext(code, ctx) };
+  return { ctx, $, body, page, run: (code) => vm.runInContext(code, ctx) };
 }
 
 test("Escape on a confirmation means no, even after an earlier yes", async () => {
@@ -65,4 +65,26 @@ test("Escape on a confirmation means no, even after an earlier yes", async () =>
   const third = w.run('sure("Quit Saya?", "Running models are stopped too.", "Quit Saya")');
   ask.close("no");
   assert.equal(await third, false);
+});
+
+test("a refused live stream says that the window lost Saya, and asks the window to open again", () => {
+  const posted = [];
+  const w = load({ webkit: { messageHandlers: { saya: { postMessage: (m) => posted.push(m) } } } });
+  w.page.live.readyState = 0; // the stream broke off and tries again by itself
+  w.page.live.onerror();
+  assert.match(w.$("lost").innerHTML, /Saya does not answer\. If it has stopped, open Saya from your applications menu/);
+  assert.doesNotMatch(w.$("lost").innerHTML, /comes back by itself/);
+  assert.deepEqual(posted, []);
+  assert.ok(w.body.classList.contains("gone"));
+  w.page.live.readyState = 2; // Saya answered 403: the stream does not come back
+  w.page.live.onerror();
+  assert.match(w.$("lost").innerHTML, /This window lost Saya\. Close it and open Saya again\./);
+  assert.deepEqual(posted, ["lost"]);
+});
+
+test("in a web browser, a lost window only says so", () => {
+  const w = load();
+  w.page.live.readyState = 2;
+  w.page.live.onerror();
+  assert.match(w.$("lost").innerHTML, /This window lost Saya/);
 });

@@ -70,13 +70,13 @@ type Event struct {
 // persisting state or waiting for tunes. Window sessions use door.mu.
 type Engine struct {
 	projectMu sync.Mutex
-	mail []envelope
-	recall []recallCheck
-	Home    Home
-	Runtime llama.Runtime  // llama.cpp, the last resort
-	Packs   basalt.Runtime // Basalt and Caldera, used first
-	Address string         // http://127.0.0.1:8411, set by the server
-	source  machine.Source
+	mail      []envelope
+	recall    []recallCheck
+	Home      Home
+	Runtime   llama.Runtime  // llama.cpp, the last resort
+	Packs     basalt.Runtime // Basalt and Caldera, used first
+	Address   string         // http://127.0.0.1:8411, set by the server
+	source    machine.Source
 
 	ctx  context.Context
 	quit context.CancelFunc
@@ -177,6 +177,11 @@ func openEngine(home Home, source machine.Source, readOnly bool) (*Engine, error
 	}
 	if note != "" {
 		e.addLocked(Event{At: time.Now(), Kind: "problem", Text: note, Detail: why.Error()})
+	}
+	if !readOnly { // Saya holds its lock, so no other Saya runs these programs
+		for _, name := range home.stopLeftovers() {
+			e.addLocked(Event{At: time.Now(), Kind: "note", Text: fmt.Sprintf("Saya stopped the program of %s, which an earlier Saya had left running.", name)})
+		}
 	}
 	e.look()
 	e.mu.Lock()

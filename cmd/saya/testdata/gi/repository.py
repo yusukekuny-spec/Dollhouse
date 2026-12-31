@@ -138,12 +138,15 @@ class Gtk:
             self.ended = True
 
         def run(self, argv):
-            for _ in range(int(os.environ.get("FAKE_GI_ACTIVATIONS", "1"))):
+            for i in range(int(os.environ.get("FAKE_GI_ACTIVATIONS", "1"))):
                 self.emit("activate")
+                if i == 0:
+                    after_start()
             for _ in range(int(os.environ.get("FAKE_GI_TICKS", "0"))):
                 if self.ended:
                     break
                 GLib.timers = [(f, d) for f, d in GLib.timers if f(*d)]
+            open(os.environ["FAKE_GI_LOG"] + ".end", "w").close()
             if os.environ.get("FAKE_GI_STAY") and not self.ended:
                 # Like a real window, which stays until it is closed.
                 with open(os.environ["FAKE_GI_LOG"] + ".pid", "w") as f:
@@ -152,7 +155,27 @@ class Gtk:
             return 0
 
 
+def after_start():
+    """What happens once the window is up, as the test asked for."""
+    rewrite = os.environ.get("FAKE_GI_REWRITE")
+    if rewrite == "-":
+        os.remove(os.environ["FAKE_GI_CONTROL"])
+    elif rewrite:
+        with open(os.environ["FAKE_GI_CONTROL"], "w") as f:
+            f.write(rewrite)
+    for _ in range(int(os.environ.get("FAKE_GI_LOST", "0"))):
+        for page in WebKit.pages:
+            page.emit("script-message-received::saya", None)
+
+
 class WebKit:
+    pages = []
+
+    class UserContentManager(_Signals):
+        def register_script_message_handler(self, name, world):
+            log("handler", name)
+            return True
+
     class PolicyDecisionType:
         NEW_WINDOW_ACTION = 1
         NAVIGATION_ACTION = 2
@@ -165,6 +188,11 @@ class WebKit:
     class WebView(_Signals):
         def __init__(self, network_session=None):
             super().__init__()
+            self.pages = WebKit.UserContentManager()
+            WebKit.pages.append(self.pages)
+
+        def get_user_content_manager(self):
+            return self.pages
 
         def load_uri(self, uri):
             log("load", uri)

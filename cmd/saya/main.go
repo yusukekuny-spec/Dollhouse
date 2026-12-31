@@ -268,7 +268,8 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 		return err
 	}
 	defer e.RemoveControl()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// Closing the terminal that runs Saya sends SIGHUP. It stops Saya cleanly too.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	main := &http.Server{Handler: e.ForUser(stop), ErrorLog: logs, ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
 	ended := make(chan error, 2)

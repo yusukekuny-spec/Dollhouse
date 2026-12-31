@@ -348,6 +348,10 @@ func (e *Engine) spawn(cmd *exec.Cmd, name string) (stop func(), done <-chan str
 	d := make(chan struct{})
 	go func() { cmd.Wait(); landed(copied); close(d) }()
 	pid := cmd.Process.Pid
+	// The next Saya stops this group if this one ends without doing so (see leftover.go).
+	if err := e.Home.recordGroup(name, pid); err != nil {
+		e.note("note", "Saya could not write down the program of %s, so if Saya is killed, it may keep running: %v.", name, err)
+	}
 	return func() {
 		syscall.Kill(-pid, syscall.SIGTERM) // the whole group: the shell and what it started
 		select {
@@ -356,6 +360,7 @@ func (e *Engine) spawn(cmd *exec.Cmd, name string) (stop func(), done <-chan str
 		}
 		syscall.Kill(-pid, syscall.SIGKILL)
 		<-d
+		e.Home.forgetGroup(name, pid)
 	}, d, nil
 }
 

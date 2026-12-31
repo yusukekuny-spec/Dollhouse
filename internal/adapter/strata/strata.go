@@ -409,7 +409,8 @@ func (e *Engine) command(ctx context.Context, p adapter.Paths, key string, args 
 	// Ctrl-C asks Strata to stop cleanly, then gives it time to do so. It goes
 	// to Strata's whole group, because a download it started runs as a child of
 	// its own. The server it leaves running has a session of its own and is not hit.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Strata ends with Saya too, when Saya is killed (see llama.StartTied).
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGTERM}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGINT) }
 	cmd.WaitDelay = 30 * time.Second
 	return cmd
@@ -424,7 +425,12 @@ func (e *Engine) Start(ctx context.Context, p adapter.Paths, c adapter.Config, f
 	cmd := e.command(ctx, p, key, e.arguments(p, c, from)...)
 	both := io.MultiWriter(log, tail)
 	cmd.Stdout, cmd.Stderr = both, both // one writer, so the two never write at the same moment
-	if err := cmd.Run(); err != nil {
+	// From a thread that lasts, so that Pdeathsig waits for Saya itself to end.
+	err := llama.StartTied(cmd)
+	if err == nil {
+		err = cmd.Wait()
+	}
+	if err != nil {
 		if ctx.Err() != nil {
 			return end, ctx.Err()
 		}

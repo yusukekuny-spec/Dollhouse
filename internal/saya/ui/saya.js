@@ -755,7 +755,14 @@ function plainNames() {
 }
 // While Saya does not answer, the page's controls rest, because none of them could work.
 live.onmessage = (e) => { S = JSON.parse(e.data); plainNames(); document.body.classList.remove("gone"); draw(); put("lost", ""); };
+// A stream that Saya refused, because another Saya started or another window
+// took over, does not come back; one that only broke off tries again by itself.
 live.onerror = () => {
   document.body.classList.add("gone");
-  put("lost", '<div class="lost" role="alert">Saya does not answer. Open Saya from your applications menu to start it again. This page comes back by itself when Saya runs again.</div>');
+  if (live.readyState === EventSource.CLOSED) {
+    put("lost", '<div class="lost" role="alert">This window lost Saya. Close it and open Saya again.</div>');
+    globalThis.webkit?.messageHandlers?.saya?.postMessage("lost"); // Saya's own window then opens itself again
+  } else {
+    put("lost", '<div class="lost" role="alert">Saya does not answer. If it has stopped, open Saya from your applications menu to start it again.</div>');
+  }
 };
