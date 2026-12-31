@@ -108,3 +108,30 @@ func TestAdvWarmLoadFitMatchesLaunch(t *testing.T) {
 		}
 	}
 }
+
+// System memory promised to a module but not yet taken is not free: with 40
+// GiB free and 30 GiB promised, a second promise of 30 GiB is refused. Once
+// the module has taken its 30 GiB, the free memory says so by itself, and it
+// is not counted twice (L1-M4, round 2's memory item 2).
+func TestUnusedSystemPromisesCountAgainstFreeMemory(t *testing.T) {
+	e := Engine{bases: map[int]int{}}
+	e.computer.Memory = machine.Memory{Total: 64 << 30, Available: 40 << 30}
+	p := e.planLeaseLocked(0, 30<<10)
+	if p == nil {
+		t.Fatal("the first 30 GiB promise is refused")
+	}
+	e.promiseLocked(&lease{ID: "a", Card: p.card, RAM: 30 << 10}) // granted, not used yet
+	if p := e.planLeaseLocked(0, 30<<10); p != nil {
+		t.Errorf("a second 30 GiB promise was made with 40 GiB free and 30 GiB already promised: %+v", p)
+	}
+	if p := e.planLeaseLocked(0, 8<<10); p == nil {
+		t.Error("the 10 GiB that are free beside the promise cannot be promised")
+	}
+	e.computer.Memory.Available = 8 << 30 // the module took its 30 GiB, and 2 GiB more went elsewhere
+	if got := e.ramOwedLocked(); got != 0 {
+		t.Errorf("after the module took its memory, %d MiB still count as owed", got)
+	}
+	if p := e.planLeaseLocked(0, 8<<10); p == nil {
+		t.Error("the memory the module took is counted twice")
+	}
+}

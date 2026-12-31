@@ -92,6 +92,7 @@ type Engine struct {
 	running      map[string]*running
 	leases       []*lease
 	bases        map[int]int // memory other programs used on a card before the first lease
+	ramBase      int         // system memory, in MiB, other programs used before the first system lease
 	links        map[string]*link
 	prefixes     map[string]*prefixTrack // stable-prefix accounting, by module and model; see prefix.go
 	drew         energy                  // what the cards drew and the models wrote; see energy.go
@@ -676,6 +677,29 @@ func (e *Engine) owedLocked(card int) int {
 	d := e.devices[card]
 	taken := max(0, d.Total-d.Free-e.oursLocked(card)-e.bases[card])
 	return max(0, promised-taken)
+}
+
+// ramOwedLocked is system memory promised to modules that they have not
+// taken yet, in MiB, as owedLocked is for a card: what they took is already
+// missing from the free memory.
+func (e *Engine) ramOwedLocked() int {
+	promised := 0
+	for _, l := range e.leases {
+		promised += l.RAM
+	}
+	if promised == 0 {
+		return 0
+	}
+	return max(0, promised-max(0, e.ramUsedLocked()-e.ramBase))
+}
+
+// ramUsedLocked is system memory in use by everything but Saya's models, in MiB.
+func (e *Engine) ramUsedLocked() int {
+	used := int((e.computer.Memory.Total - min(e.computer.Memory.Available, e.computer.Memory.Total)) >> 20)
+	for _, r := range e.running {
+		used -= r.host
+	}
+	return max(0, used)
 }
 
 const (

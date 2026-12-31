@@ -122,10 +122,7 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 			if ttl > 0 {
 				l.Until = time.Now().Add(ttl)
 			}
-			if vram > 0 && !slices.ContainsFunc(e.leases, func(x *lease) bool { return x.Card == plan.card }) {
-				e.bases[plan.card] = max(0, e.devices[plan.card].Total-e.devices[plan.card].Free-e.oursLocked(plan.card))
-			}
-			e.leases = append(e.leases, l)
+			e.promiseLocked(l)
 			e.noteLocked("ok", "%s now has %s.", e.whoLocked(module), describe(vram, ram))
 			e.mu.Unlock()
 			// A copy goes back: the kept lease is changed under e.mu by renewals,
@@ -157,6 +154,19 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 			}
 		}
 	}
+}
+
+// promiseLocked keeps a promise. The first one on a card, and the first of
+// system memory, note what other programs use there now, so that what the
+// module takes later is told from what it has yet to take.
+func (e *Engine) promiseLocked(l *lease) {
+	if l.VRAM > 0 && !slices.ContainsFunc(e.leases, func(x *lease) bool { return x.Card == l.Card }) {
+		e.bases[l.Card] = max(0, e.devices[l.Card].Total-e.devices[l.Card].Free-e.oursLocked(l.Card))
+	}
+	if l.RAM > 0 && !slices.ContainsFunc(e.leases, func(x *lease) bool { return x.RAM > 0 }) {
+		e.ramBase = e.ramUsedLocked()
+	}
+	e.leases = append(e.leases, l)
 }
 
 func (e *Engine) mayLease(module string, vram, ram int) error {
