@@ -1,8 +1,10 @@
 package saya
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,6 +43,27 @@ type workRequest struct {
 	Note     string
 }
 
+// The board is one file. Open tasks are capped, and new tasks stop at three
+// quarters of the file's limit, so that a task already under way can always
+// save its next step. Closed tasks stay, but do not count against the cap.
+const (
+	boardLimit = 32 << 20
+	boardRoom  = boardLimit / 4 * 3
+	openLimit  = 4096
+)
+
+func openTask(j assignment) bool { return j.State != "accepted" && j.State != "cancelled" }
+
+func countOpen(jobs []assignment) int {
+	n := 0
+	for _, j := range jobs {
+		if openTask(j) {
+			n++
+		}
+	}
+	return n
+}
+
 // boardError is a refusal that a worker can act on: the HTTP status says what
 // kind (403 key or permission, 404 unknown task, 409 state conflict, 507 full)
 // and reason says which, in a word a program can test.
@@ -67,13 +90,26 @@ func (e *Engine) readBoard() ([]assignment, error) {
 	return jobs, nil
 }
 
-func (e *Engine) writeBoard(jobs []assignment) error {
+// writeBoard saves the board when it stays within limit: boardRoom for a
+// change that adds tasks, boardLimit for a step of a task that exists. Text is
+// kept as written, without HTML escaping, so code in evidence takes no more
+// room than it has.
+func (e *Engine) writeBoard(jobs []assignment, limit int) error {
 	if e.readOnly {
 		return refuse(500, "read_only", "This Saya cannot save tasks, because it was opened only to look.")
 	}
-	data, err := json.Marshal(jobs)
-	if err != nil || len(data) > 32<<20 {
-		return refuse(507, "capacity", "The task board has reached its 32 MiB limit, so this change was not saved.")
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(jobs); err != nil {
+		return err
+	}
+	data := buf.Bytes()
+	if len(data) > limit && limit < boardLimit {
+		return refuse(507, "capacity", fmt.Sprintf("The task board file has reached %d MiB. Saya keeps the rest of its %d MiB limit for tasks already under way, so it cannot add new tasks or reviews.", limit>>20, boardLimit>>20))
+	}
+	if len(data) > limit {
+		return refuse(507, "capacity", fmt.Sprintf("The task board file has reached its %d MiB limit, so this change was not saved.", boardLimit>>20))
 	}
 	f, err := os.CreateTemp(string(e.Home), ".work-*")
 	if err != nil {
@@ -126,7 +162,8 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 			e.mu.Unlock()
 		}
 	}()
-	save := func() error { locked = false; e.mu.Unlock(); return e.writeBoard(jobs) }
+	saveWithin := func(limit int) error { locked = false; e.mu.Unlock(); return e.writeBoard(jobs, limit) }
+	save := func() error { return saveWithin(boardLimit) }
 	if worker != "" {
 		m, ok := e.moduleLocked(worker)
 		if !ok || m.KeyHash == "" || m.KeyHash != hashKey(key) {
@@ -152,8 +189,11 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 		return out, nil
 	}
 	if b.Action == "plan" {
-		if len(b.Items) == 0 || len(b.Items) > 100 || len(jobs)+len(b.Items) > 4096 {
-			return nil, refuse(400, "invalid", "Choose 1 to 100 tasks, within the workspace limit of 4,096.")
+		if len(b.Items) == 0 || len(b.Items) > 100 {
+			return nil, refuse(400, "invalid", "Choose 1 to 100 tasks.")
+		}
+		if n := countOpen(jobs); n+len(b.Items) > openLimit {
+			return nil, refuse(507, "capacity", fmt.Sprintf("This workspace has %d open tasks and holds at most %d. Accept or cancel some before you plan more.", n, openLimit))
 		}
 		for n, x := range b.Items {
 			if b.Chain && n > 0 {
@@ -172,7 +212,7 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 			x.State, x.Evidence, x.Review = "draft", "", ""
 			jobs = append(jobs, assignment{workItem: x})
 		}
-		return nil, save()
+		return nil, saveWithin(boardRoom)
 	}
 	if len(b.Note) > 16384 {
 		return nil, refuse(413, "too_large", "Keep the note under 16 KiB.")
@@ -219,14 +259,17 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 				j.State = "failed"
 			}
 		case "qa":
-			if j.State != "review" || j.Module == "reviewer" || j.QA != "" || len(jobs) >= 4096 {
+			if j.State != "review" || j.Module == "reviewer" || j.QA != "" {
 				return nil, refuse(409, "review_unavailable", "An independent review can be drafted once, for a submitted task that is not itself a review.")
+			}
+			if n := countOpen(jobs); n >= openLimit {
+				return nil, refuse(507, "capacity", fmt.Sprintf("This workspace has %d open tasks and holds at most %d. Accept or cancel some before you draft a review.", n, openLimit))
 			}
 			j.QA = newID()
 			review := workItem{ID: j.QA, Project: p.ID, Revision: p.Revision, Module: "reviewer", Capability: "qa.review", State: "draft", Updated: now,
 				Task: "Evaluate this submission independently. Report unmet criteria and observations.\n" + j.Task + "\nSubmitted evidence:\n" + j.Evidence, Criteria: j.Criteria}
 			jobs = append(jobs, assignment{workItem: review})
-			return nil, save()
+			return nil, saveWithin(boardRoom)
 		case "accept", "return":
 			if b.Action == "accept" && j.QA != "" && !slices.ContainsFunc(jobs, func(x assignment) bool { return x.ID == j.QA && x.State == "accepted" }) {
 				return nil, refuse(409, "qa_pending", "Accept the independent review first, or return the task for changes.")

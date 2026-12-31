@@ -1,12 +1,14 @@
 package saya
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // boardRig talks to the real handlers: the owner through the window API with
@@ -204,5 +206,111 @@ func TestTaskBoundToAnOlderKeySaysSo(t *testing.T) {
 	code, out := r.worker(k.Key, map[string]any{"action": "claim", "id": id})
 	if c, why := refusal(t, code, out); c != 403 || why != "stale_key" {
 		t.Errorf("got %d %q: %s", c, why, out)
+	}
+}
+
+// boardSize is the size work.json has for jobs, as writeBoard writes it.
+func boardSize(t *testing.T, jobs []assignment) int {
+	t.Helper()
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(jobs); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Len()
+}
+
+// fillBoard adds closed tasks with large evidence until the file is just
+// under size, standing in for months of past work.
+func fillBoard(t *testing.T, e *Engine, project string, size int) {
+	t.Helper()
+	jobs, err := e.readBoard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	filler := strings.Repeat("e", 52<<10)
+	one := assignment{workItem: workItem{ID: newID(), Project: project, Revision: 1, Module: "demo", Capability: "sample.check",
+		Task: "past", Criteria: "c", State: "accepted", Evidence: filler, Updated: time.Now()}}
+	each := boardSize(t, []assignment{one, one}) - boardSize(t, []assignment{one})
+	for n := (size - boardSize(t, jobs)) / each; n > 0; n-- {
+		one.ID = newID()
+		jobs = append(jobs, one)
+	}
+	for boardSize(t, jobs) > size {
+		jobs = jobs[:len(jobs)-1]
+	}
+	if err := e.writeBoard(jobs, boardLimit); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Closed tasks of an old project do not stop a new project from planning;
+// only open tasks count against the limit of 4,096.
+func TestBoardLimitCountsOnlyOpenTasks(t *testing.T) {
+	r := newBoardRig(t)
+	r.register("demo", "sample.check")
+	old := r.project("Old prototype")
+	var jobs []assignment
+	for i := 0; i < openLimit; i++ {
+		state := "cancelled"
+		if i%2 == 0 {
+			state = "accepted"
+		}
+		jobs = append(jobs, assignment{workItem: workItem{ID: newID(), Project: old.ID, Revision: 1, Module: "demo", Capability: "sample.check",
+			Task: "t", Criteria: "c", State: state, Updated: time.Now()}})
+	}
+	if err := r.e.writeBoard(jobs, boardLimit); err != nil {
+		t.Fatal(err)
+	}
+	fresh := r.project("Corsairs")
+	r.do(fresh, "plan", map[string]any{"items": []any{boardItem("demo", "sample.check", "first task of a new game")}})
+
+	// Open tasks still have a limit, and the refusal says which one.
+	for i := range jobs {
+		jobs[i].State = "draft"
+	}
+	if err := r.e.writeBoard(jobs, boardLimit); err != nil {
+		t.Fatal(err)
+	}
+	code, _, out := r.tasks(fresh, "plan", map[string]any{"items": []any{boardItem("demo", "sample.check", "one too many")}})
+	if c, why := refusal(t, code, out); c != 507 || why != "capacity" || !strings.Contains(out, "4096 open tasks") {
+		t.Errorf("got %d %q: %s", c, why, out)
+	}
+	r.do(old, "cancel", map[string]any{"id": jobs[0].ID})
+	r.do(fresh, "plan", map[string]any{"items": []any{boardItem("demo", "sample.check", "fits again")}})
+}
+
+// Near the file's limit a worker's submit still saves, with its evidence,
+// while new plans stop with a clear message. Code in evidence is stored as
+// written: a 16 KiB note of '<' takes 16 KiB, not 96 KiB.
+func TestBoardSubmitNearSizeLimitKeepsEvidence(t *testing.T) {
+	r := newBoardRig(t)
+	key := r.register("demo", "sample.check")
+	p := r.project("Corsairs")
+	r.do(p, "plan", map[string]any{"items": []any{boardItem("demo", "sample.check", "Build the tavern")}})
+	id := r.list(p)[0].ID
+	r.do(p, "dispatch", map[string]any{"id": id})
+	r.must(r.worker(key, map[string]any{"action": "claim", "id": id}))
+	fillBoard(t, r.e, p.ID, boardLimit-(80<<10))
+
+	code, _, out := r.tasks(p, "plan", map[string]any{"items": []any{boardItem("demo", "sample.check", "more")}})
+	if c, why := refusal(t, code, out); c != 507 || why != "capacity" || !strings.Contains(out, "24 MiB") {
+		t.Errorf("a plan near the limit: got %d %q: %s", c, why, out)
+	}
+	note := strings.Repeat("<", 16384)
+	r.must(r.worker(key, map[string]any{"action": "submit", "id": id, "note": note}))
+	jobs, err := r.e.readBoard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range jobs {
+		if j.ID == id && (j.State != "review" || j.Evidence != note) {
+			t.Errorf("task is %s with %d bytes of evidence", j.State, len(j.Evidence))
+		}
+	}
+	data, _ := os.ReadFile(filepath.Join(string(r.e.Home), "work.json"))
+	if !bytes.Contains(data, []byte(note)) {
+		t.Error("evidence was escaped on disk")
 	}
 }
