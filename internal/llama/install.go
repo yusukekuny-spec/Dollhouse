@@ -4,6 +4,7 @@ package llama
 
 import (
 	"archive/zip"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -439,6 +440,10 @@ func fetchOnce(ctx context.Context, url, part string, size uint64, progress func
 		// is checked next, and a wrong one starts it again from the beginning.
 		progress(have)
 		return false, nil
+	case resp.StatusCode == http.StatusOK && !theFile(resp, size):
+		// A network's sign-in page or a proxy's error page: what was
+		// downloaded so far is kept for the next try.
+		return true, fault.Newf(fault.Network, "the download failed: %s answered with something other than the file (%s), as a network that wants a sign-in does", req.URL.Host, cmp.Or(resp.Header.Get("Content-Type"), "of unknown type"))
 	case resp.StatusCode == http.StatusOK && have > 0: // the server starts from the beginning
 		if err := f.Truncate(0); err != nil {
 			return false, err
@@ -473,6 +478,15 @@ func fetchOnce(ctx context.Context, url, part string, size uint64, progress func
 			return true, fault.Newf(fault.Network, "the download stopped: %w", errors.Join(err, context.Cause(ctx)))
 		}
 	}
+}
+
+// theFile says whether a whole answer may be the file asked for: not a web
+// page, and of the file's size where both sizes are known.
+func theFile(resp *http.Response, size uint64) bool {
+	if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+		return false
+	}
+	return size == 0 || resp.ContentLength < 0 || uint64(resp.ContentLength) == size
 }
 
 // Device is a graphics card as llama.cpp sees it.
