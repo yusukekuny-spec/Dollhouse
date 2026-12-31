@@ -22,7 +22,9 @@ var passedEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TZ
 
 // OPENAI_ is not passed: it would hand the user's own OpenAI keys to every
 // program Saya starts. Modules get the two OpenAI names they need from bring.
-var passedPrefixes = []string{"LC_", "XDG_", "SAYA_"}
+// Nor is SAYA_: a worker's SAYA_KEY in the shell that started Saya would reach
+// every program. Modules get SAYA_URL, SAYA_KEY and SAYA_MODULE from bring.
+var passedPrefixes = []string{"LC_", "XDG_"}
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
