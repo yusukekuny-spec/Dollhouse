@@ -666,3 +666,43 @@ func TestBasaltGetsItsLibrariesBesideCUDA12(t *testing.T) {
 		t.Errorf("setup did not try to get the CUDA 13 build for Basalt: %q", said)
 	}
 }
+
+// A Ryzen AI Max (gfx1151) with 96 GB set aside for graphics in the BIOS, as
+// is usual for running models on it, leaves about 31 GiB to Linux. The 96 GB
+// count as the card's own memory, for packs and for llama.cpp (L1-M3).
+func TestRyzenAIMaxWithMemorySetAside(t *testing.T) {
+	strix := mt.Computer{RAMGiB: 31, DiskGB: 900, AMD: []mt.AMD{{Device: "1586", GFX: 110501, MiB: 96 << 10, GTT: 15 << 10}}}
+	e := newEngine(t, strix)
+	if c := e.choice(); c.Engine != "caldera" {
+		t.Fatalf("Caldera is not chosen: %+v", c)
+	}
+	o := offer(e, entry(t, "qwen4-35b"))
+	if o.Engine != "caldera" || o.Variant != "NVFP4" {
+		t.Errorf("with 96 GB of graphics memory, Qwen 4 is offered as %s %s, not Caldera NVFP4: %s", o.Engine, o.Variant, o.Why)
+	}
+	nv := entry(t, "qwen4-35b").Packs[len(entry(t, "qwen4-35b").Packs)-1]
+	card := e.choice().Card
+	e.mu.Lock()
+	a := entry(t, "qwen4-35b").RatePack(nv, e.roomLocked(card), e.contextLocked())
+	r := e.roomLocked(-1)
+	e.mu.Unlock()
+	if a.Fit != "good" {
+		t.Errorf("NVFP4 (21.4 GiB) is refused on 96 GiB of graphics memory: %s", a.Why)
+	}
+	if r.Card == 0 {
+		t.Errorf("llama.cpp's room leaves out the 96 GB of built-in graphics memory: %+v", r)
+	}
+}
+
+// Built-in graphics that share the system's memory stay out of llama.cpp's
+// room, as before.
+func TestSharedBuiltInGraphicsStayOutOfLlamasRoom(t *testing.T) {
+	apu := mt.Computer{RAMGiB: 96, DiskGB: 900, AMD: []mt.AMD{{Device: "1586", GFX: 110501, MiB: 512, GTT: 90000}}}
+	e := newEngine(t, apu)
+	e.mu.Lock()
+	r := e.roomLocked(-1)
+	e.mu.Unlock()
+	if r.Card != 0 {
+		t.Errorf("shared built-in graphics count for llama.cpp: %+v", r)
+	}
+}

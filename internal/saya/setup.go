@@ -17,6 +17,7 @@ import (
 	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
+	"dollhouse/engine/internal/machine"
 )
 
 // Job is a download or installation the GUI can follow.
@@ -205,10 +206,14 @@ type Offer struct {
 }
 
 // roomLocked is the memory that one card, or llama.cpp with all cards, can use.
+// Built-in graphics count for llama.cpp only when there is no other card and
+// memory was set aside for them in the BIOS, as on a Ryzen AI Max; those that
+// share the system's memory are left out, as before.
 func (e *Engine) roomLocked(card int) library.Room {
 	r := library.Room{RAM: e.computer.Memory.Usable()}
+	real := slices.ContainsFunc(e.computer.Cards, func(k machine.Card) bool { return k.Problem == "" && !k.Integrated })
 	for i, k := range e.computer.Cards {
-		if card == i || (card < 0 && k.Problem == "" && !k.Integrated) {
+		if card == i || (card < 0 && k.Problem == "" && (!k.Integrated || !real && !k.Shared)) {
 			r.Card += k.Memory
 			r.Shared = r.Shared || k.Shared
 		}

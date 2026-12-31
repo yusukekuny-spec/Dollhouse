@@ -210,9 +210,9 @@ func (m *Machine) scanAMD(s Source, pci []pciDevice) {
 		used, _ := strconv.ParseUint(s.read(dir+"/mem_info_vram_used"), 10, 64)
 		c.Memory, c.Free = total, total-min(used, total)
 		c.Integrated = amdIntegrated[c.Arch]
-		if c.Integrated {
+		gtt, _ := strconv.ParseUint(s.read(dir+"/mem_info_gtt_total"), 10, 64)
+		if c.Integrated && !setAside(total, gtt) {
 			// Built-in graphics can also use the part of system memory the driver allows.
-			gtt, _ := strconv.ParseUint(s.read(dir+"/mem_info_gtt_total"), 10, 64)
 			gttUsed, _ := strconv.ParseUint(s.read(dir+"/mem_info_gtt_used"), 10, 64)
 			c.Shared = true
 			c.Memory += gtt
@@ -237,6 +237,12 @@ func (m *Machine) scanAMD(s Source, pci []pciDevice) {
 		m.Cards = append(m.Cards, c)
 	}
 }
+
+// setAside says whether the BIOS set memory aside for built-in graphics, as
+// is usual on a Ryzen AI Max that runs models: more than the driver may
+// borrow from Linux, and at least 8 GiB. Linux does not see that memory at
+// all, so it is the card's own and not shared with the system.
+func setAside(vram, gtt uint64) bool { return vram >= 8<<30 && vram > gtt }
 
 // kfdArchs reads each AMD card's architecture from the kernel, by PCI address,
 // and its place among the kernel's computing cards, which is how ROCm counts them.
