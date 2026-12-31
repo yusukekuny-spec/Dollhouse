@@ -639,7 +639,7 @@ func TestFailedCUDADownloadLeavesBasaltWaiting(t *testing.T) {
 	if err := e.Setup(""); err != nil {
 		t.Errorf("the next setup, with the libraries in place: %v", err)
 	}
-	if !e.Packs.Installed("basalt") {
+	if !e.Packs.Installed("basalt", e.choice().Chip) {
 		t.Error("Basalt is not set up once its libraries are there")
 	}
 }

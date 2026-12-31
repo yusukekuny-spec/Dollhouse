@@ -180,7 +180,7 @@ func (e *Engine) Snapshot() Snapshot {
 		Events: append([]Event{}, e.events...), Warnings: append([]string{}, e.computer.Warnings...), Unfit: e.unfitViewsLocked()}
 	choice := basalt.Choose(e.computer)
 	if choice.Engine != "" {
-		in := e.Packs.Installed(choice.Engine)
+		in := e.Packs.Installed(choice.Engine, choice.Chip)
 		s.Ready = in
 		s.Builds = append(s.Builds, buildView{choice.Engine, basalt.Name(choice.Engine), basalt.Size(choice.Engine, e.computer, choice.Card), in, true, choice.Engine == basalt.Caldera && !e.carries, e.packFaultLocked()})
 	} else {

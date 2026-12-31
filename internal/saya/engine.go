@@ -177,6 +177,9 @@ func openEngine(home Home, source machine.Source, readOnly bool) (*Engine, error
 	e.mu.Unlock()
 	if c := basalt.Choose(e.computer); c.Engine == basalt.Caldera {
 		e.carries = e.Packs.Carries(c.Chip)
+		if !readOnly {
+			e.Packs.Adopt(c.Engine, c.Chip)
+		}
 	}
 	e.Rescan()
 	return e, nil
@@ -379,7 +382,7 @@ func (e *Engine) choice() basalt.Choice {
 
 // packEngine is Basalt or Caldera when it is installed and fits, or empty.
 func (e *Engine) packEngine() string {
-	if c := e.choice(); e.Packs.Installed(c.Engine) {
+	if c := e.choice(); e.Packs.Installed(c.Engine, c.Chip) {
 		return c.Engine
 	}
 	return ""
@@ -465,7 +468,7 @@ func (e *Engine) Pick(name, preferred string) (string, error) {
 			if m.Error != "" || m.Info.Embedding || e.unfitWhyLocked(m) != "" {
 				continue
 			}
-			if c := basalt.Choose(e.computer); m.Pack && c.Refuses(m) == "" && e.Packs.Installed(c.Engine) {
+			if c := basalt.Choose(e.computer); m.Pack && c.Refuses(m) == "" && e.Packs.Installed(c.Engine, c.Chip) {
 				return m.ID, nil
 			}
 			if m.Runner != "" {

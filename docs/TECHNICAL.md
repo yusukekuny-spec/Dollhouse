@@ -22,7 +22,7 @@ Saya considers the GPU, driver, available graphics memory and system RAM when re
 
 **File formats.** Caldera and Basalt use `.basalt` packs. llama.cpp uses GGUF. Strata manages its own downloads.
 
-**AMD setup.** Only the separately built tar archives targeting `gfx1100` and `gfx1030` include Caldera for the RX 7900 XTX and RX 6900 XT respectively. The AppImage, CachyOS package, a plain Go build or another GPU target may require a local Caldera build with Git and a C++ compiler. Runtime libraries and model weights can still require large downloads.
+**AMD setup.** Only the separately built tar archives targeting `gfx1100` and `gfx1030` include Caldera for the RX 7900 XTX and RX 6900 XT respectively. The AppImage, CachyOS package, a plain Go build or another GPU target may require a local Caldera build with Git and a C++ compiler. Runtime libraries and model weights can still require large downloads. Caldera and AMD's libraries are set up for one graphics chip. After a card with another chip goes in, Saya sets them up again for the new card.
 
 **NVIDIA setup.** Basalt uses NVIDIA's cuBLAS 13 libraries from llama.cpp's CUDA 13 build, so setup gets that build first (about 630 MB), also when llama.cpp itself uses another build on the computer. If that download fails, Basalt waits for it and the next setup tries again; Saya does not decide that Basalt cannot run there.
 

@@ -88,7 +88,7 @@ func (e *Engine) Setup(from string) error {
 	e.mu.Lock()
 	computer := e.computer
 	e.mu.Unlock()
-	packs := c.Engine != "" && !e.Packs.Installed(c.Engine)
+	packs := c.Engine != "" && !e.Packs.Installed(c.Engine, c.Chip)
 	var builds []llama.Build
 	var total uint64
 	suits := e.suitable()
