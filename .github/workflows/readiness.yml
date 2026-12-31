@@ -42,7 +42,7 @@ jobs:
           slow=$!
           go test -timeout 12m ./... -skip '^TestTuningDoesNotKeepNoise$'
           wait "$slow"
-      - run: node --test tools/chat-stream.test.mjs
+      - run: node --test tools/chat-stream.test.mjs tools/saya-window.test.mjs
   race:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
