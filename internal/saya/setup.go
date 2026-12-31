@@ -496,13 +496,13 @@ func (e *Engine) begin(entryID, variant string) error {
 		}
 		switch {
 		case offer.Engine == "strata":
-			e.addUnfit("strata", Unfit{File: "strata", Model: strataID, Name: "Strata", Reason: err.Error(), At: time.Now()}, !errors.Is(err, llama.ErrNoMemory))
+			e.addUnfit("strata", Unfit{File: "strata", Model: strataID, Name: "Strata", Reason: err.Error(), At: time.Now()}, lastingFailure(err))
 		case kind == "engine":
 			e.setPackFault(err)
 		default:
 			for _, p := range entry.Packs {
 				if p.Name == variant {
-					e.addUnfit(e.choice().Engine, Unfit{File: p.Files[0].SHA256, Model: id, Name: entry.Name + " " + variant, Reason: err.Error(), At: time.Now()}, !errors.Is(err, llama.ErrNoMemory))
+					e.addUnfit(e.choice().Engine, Unfit{File: p.Files[0].SHA256, Model: id, Name: entry.Name + " " + variant, Reason: err.Error(), At: time.Now()}, lastingFailure(err))
 				}
 			}
 		}

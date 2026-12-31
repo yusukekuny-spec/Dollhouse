@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -497,6 +498,45 @@ func TestStrataStopsLeftoversFirst(t *testing.T) {
 	for i, a := range calls {
 		if !slices.Contains(a, "--stop") && (i == 0 || !slices.Contains(calls[i-1], "--stop")) {
 			t.Errorf("launch %d came without a stop first: %v", i, calls)
+		}
+	}
+}
+
+// A pack that misses the startup recall check during the first setup is
+// tried again after a restart, the same as when it fails on a plain Load:
+// one rule, lastingFailure, decides what is kept (L1-M6, L4-M2).
+func TestSetupRecallMissIsNotLasting(t *testing.T) {
+	c := rx7900xtx
+	c.DiskGB = 20
+	e := newEngine(t, c)
+	nvfp4 := entry(t, "qwen4-35b").Packs[slices.IndexFunc(entry(t, "qwen4-35b").Packs, func(v library.Variant) bool { return v.Name == "NVFP4" })]
+	writeSparsePack(t, e, filepath.Join(e.Home.Models(), nvfp4.Repo, nvfp4.Files[0].Path), "qwen4exp", int64(nvfp4.Files[0].Size))
+	breakPacks(t, e, "nonsense")
+	e.Begin("qwen4-35b", "")
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for key, list := range e.state.Unfit {
+		for _, u := range list {
+			if strings.Contains(u.Reason, "startup recall check failed twice") {
+				t.Errorf("a recall miss in the first setup was saved for good under %s: %+v", key, u)
+			}
+		}
+	}
+	if len(e.unfit) == 0 {
+		t.Error("the recall miss is not remembered at all until Saya closes")
+	}
+}
+
+func TestLastingFailure(t *testing.T) {
+	for err, want := range map[error]bool{
+		fmt.Errorf("x: %w", errNonsense):                     false,
+		fmt.Errorf("x: %w", llama.ErrNoMemory):               false,
+		errors.Join(errNonsense, errors.New("and more")):     false,
+		fault.Newf(fault.Engine, "it stopped while loading"): true,
+		errors.New("something else"):                         true,
+	} {
+		if got := lastingFailure(err); got != want {
+			t.Errorf("lastingFailure(%v) = %v, want %v", err, got, want)
 		}
 	}
 }
