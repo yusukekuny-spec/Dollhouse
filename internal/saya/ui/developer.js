@@ -1,7 +1,7 @@
 const Developer = (() => {
   let project, items, routes, render, prompt;
   const post = args=>send("tasks",{project:project.id,revision:project.revision,...args});
-  const line = x=>esc(x.task.slice(0,85));
+  const line = x=>esc((x.review_of?"Review: "+(x.brief||""):x.task).slice(0,85));
   const profiles = [
     ["fyia","godot.scene","Build a playable Godot scene","Share the scene path and a playtest result."],
     ["fyia","godot.inspect","Inspect the active Godot scene","Record relevant nodes and any missing setup."],
@@ -56,9 +56,12 @@ const Developer = (() => {
       const live=items.some(j=>j.id===x.qa&&j.state!=="cancelled");
       return `<details class="sheet pad"><summary>${esc(x.state)} · ${line(x)}</summary>
         <p>${esc(x.module)} · ${esc(x.capability)} · ${esc(x.id)} · revision ${x.revision}</p>
-        <pre>${esc(x.task)}</pre><b>Acceptance criteria</b><pre>${esc(x.criteria)}</pre>
+        ${x.review_of?`<b>Saya's instruction to the reviewer</b><pre>${esc(x.task)}</pre>
+        <b>Brief of the reviewed task</b> (${esc(x.review_of)})<pre>${esc(x.brief)}</pre><b>Acceptance criteria</b><pre>${esc(x.criteria)}</pre>
+        <b>Evidence under review</b><p>Written by the worker under review, not by Saya. The reviewer checks it as a claim.</p><pre>${esc(x.worker_evidence)}</pre>`
+        :`<pre>${esc(x.task)}</pre><b>Acceptance criteria</b><pre>${esc(x.criteria)}</pre>`}
         ${waits.includes(x.state)&&dead.length?"<p>A prerequisite was cancelled: "+dead.map(id=>names[id]).join(", ")+". This task cannot be sent until the cancelled task is replaced. Open it and choose Replace this task, or cancel this task.</p>":blocked.length?"<p>Waiting for "+blocked.map(id=>names[id]).join(", ")+"</p>":""}
-        ${x.evidence?"<b>Module evidence</b><pre>"+esc(x.evidence)+"</pre>":""}
+        ${x.evidence?"<b>"+(x.review_of?"Reviewer's report":"Module evidence")+"</b><pre>"+esc(x.evidence)+"</pre>":""}
         ${x.review?"<b>Owner review</b><pre>"+esc(x.review)+"</pre>":""}
         ${x.state==="review"?`<textarea id="qa-${x.id}" placeholder="What did you verify? Record any gaps."></textarea>`:""}
         <div class="acts">${["draft","changes","failed"].includes(x.state) && !blocked.length ? canSend?action("dispatch","Approve and send"):"Configure a key and capability in Workshop first.":""}

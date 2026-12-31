@@ -78,3 +78,12 @@ test("Take back asks first and sends nothing on Cancel",async()=>{
  await d.ctx.acts.taskAction("requeue/a");
  assert.equal(d.posts.at(-2).action,"requeue");
 });
+
+test("a review shows the brief, the criteria and the worker's evidence apart",async()=>{
+ const d=developer([task("t1","review",[],{evidence:"<b>claim</b>"}),task("r1","draft",[],{module:"reviewer",capability:"qa.review",task:"Saya's fixed text",review_of:"t1",brief:"Build the harbour",worker_evidence:"<b>claim</b>"})],{demo:{offers:["sample.check"]},reviewer:{offers:["qa.review"]}});
+ await d.open();
+ const review=d.page.html.slice(d.page.html.indexOf("Review: Build the harbour"));
+ assert.match(review,/Saya's instruction to the reviewer<\/b><pre>Saya&#39;s fixed text<\/pre>/);
+ assert.match(review,/Brief of the reviewed task<\/b>.*<pre>Build the harbour<\/pre>/s);
+ assert.match(review,/Written by the worker under review, not by Saya\..*<pre>&#60;b&#62;claim&#60;\/b&#62;<\/pre>/s);
+});
