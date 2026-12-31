@@ -131,6 +131,10 @@ type Engine struct {
 	journal  *journal       // logs/saya.log, nil when read-only
 	inflight map[string]int // requests to models under way, by module; see inflight.go
 	door     *door          // the window's and the control file's secrets
+
+	// Bytes of request bodies held, by module and for everyone; see inflight.go.
+	bodies    map[string]int64
+	allBodies int64
 }
 
 // New opens Saya's folder and looks at the computer.

@@ -98,15 +98,31 @@ func lastWords(raw json.RawMessage, n int) string {
 	if len(raw) == 0 {
 		return ""
 	}
-	var msgs []struct {
+	// Only the last n messages are decoded; the others are only checked to
+	// be messages, so a long conversation is not copied to read its end.
+	all := elements(raw)
+	if all == nil {
+		return ""
+	}
+	type message struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
 	}
-	if json.Unmarshal(raw, &msgs) != nil {
-		return ""
-	}
-	if len(msgs) > n {
-		msgs = msgs[len(msgs)-n:]
+	msgs := make([]message, 0, n)
+	for i, m := range all {
+		if i < len(all)-n {
+			if json.Unmarshal(m, &struct {
+				Role string `json:"role"`
+			}{}) != nil {
+				return ""
+			}
+			continue
+		}
+		var one message
+		if json.Unmarshal(m, &one) != nil {
+			return ""
+		}
+		msgs = append(msgs, one)
 	}
 	var b strings.Builder
 	for _, m := range msgs {

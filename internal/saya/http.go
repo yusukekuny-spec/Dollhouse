@@ -525,13 +525,14 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 	success := false
 	defer func() { e.recordRequest(time.Since(started), wait, first, success) }()
 	who := m.ID
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, largestRequest))
-	if err != nil {
-		fail(w, http.StatusRequestEntityTooLarge, "The request is too large.")
+	// Read once and looked at in place, never copied whole; see inflight.go.
+	body, held, ok := e.readBody(w, r, who)
+	if !ok {
 		return
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(body, &fields) != nil || fields == nil {
+	defer e.giveBytes(who, held)
+	fields, models := topFields(body)
+	if fields == nil {
 		fail(w, http.StatusBadRequest, "The request is not valid JSON.")
 		return
 	}
@@ -592,8 +593,8 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 		serves = run.server.Model
 	}
 	if serves != "" {
-		fields["model"], _ = json.Marshal(serves)
-		body, _ = json.Marshal(fields)
+		body = withModel(body, models, serves)
+		fields, _ = splitObject(body)
 	}
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, run.url+r.URL.RequestURI(), bytes.NewReader(body))
 	if err != nil {

@@ -213,7 +213,7 @@ By default `--network` listens on all interfaces. To restrict the TLS listener t
 | An AMD card is missing | Run `saya check` and check your account's access to `/dev/kfd` and `/dev/dri`. Group requirements vary by distribution. |
 | A download or model load fails | Open **Home → What happened**, check disk space and review the engine log. |
 | A client gets HTTP 401 | Verify the module key and the address on its tab. |
-| A client gets HTTP 429 | Reduce concurrent requests and retry after the indicated delay. |
+| A client gets HTTP 429 | Reduce concurrent requests and retry after the indicated delay. Each module may have eight model requests under way, and Saya holds at most 128 MiB of request bodies for one module and 512 MiB for all of them together; a single request may be up to 64 MiB. |
 
 ### Local engine connection checks
 
