@@ -158,12 +158,14 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 
 // promiseLocked keeps a promise. The first one on a card, and the first of
 // system memory, note what other programs use there now, so that what the
-// module takes later is told from what it has yet to take.
+// module takes later is told from what it has yet to take. Graphics memory
+// on a card that uses the computer's own memory is system memory.
 func (e *Engine) promiseLocked(l *lease) {
 	if l.VRAM > 0 && !slices.ContainsFunc(e.leases, func(x *lease) bool { return x.Card == l.Card }) {
 		e.bases[l.Card] = max(0, e.devices[l.Card].Total-e.devices[l.Card].Free-e.oursLocked(l.Card))
 	}
-	if l.RAM > 0 && !slices.ContainsFunc(e.leases, func(x *lease) bool { return x.RAM > 0 }) {
+	system := func(x *lease) bool { return x.RAM > 0 || x.VRAM > 0 && e.sharedLocked(x.Card) }
+	if system(l) && !slices.ContainsFunc(e.leases, system) {
 		e.ramBase = e.ramUsedLocked()
 	}
 	e.leases = append(e.leases, l)

@@ -10,26 +10,7 @@ import (
 	"testing"
 
 	"dollhouse/engine/internal/llama"
-	"dollhouse/engine/internal/machine"
 )
-
-func TestAdvSharedCardPromisesOnePoolTwice(t *testing.T) {
-	const pool = 120 << 10 // MiB
-	e := Engine{
-		devices: []llama.Device{{ID: "CUDA0", Name: "GB10", Total: pool, Free: 118000}},
-		leases:  []*lease{{ID: "v", Card: 0, VRAM: 100000}}, // not taken yet
-		bases:   map[int]int{0: pool - 118000},
-	}
-	e.computer.Memory = machine.Memory{Total: pool << 20, Available: 118000 << 20}
-	e.computer.Cards = []machine.Card{{Name: "GB10", Shared: true, Memory: pool << 20, Free: 118000 << 20}}
-	if p := e.planLeaseLocked(0, 100000); p != nil {
-		t.Errorf("100000 MiB of system memory promised on top of 100000 MiB of graphics memory, from one %d MiB pool: %+v", pool, p)
-	}
-	e.leases = []*lease{{ID: "r", Card: -1, RAM: 100000}}
-	if p := e.planLeaseLocked(100000, 0); p != nil {
-		t.Errorf("100000 MiB of graphics memory promised on top of 100000 MiB of system memory, from one %d MiB pool: %+v", pool, p)
-	}
-}
 
 func TestAdvLeaseFollowsItsCardWhenTheListChanges(t *testing.T) {
 	a := llama.Device{ID: "Vulkan0", Name: "first", Total: 24560, Free: 24000}

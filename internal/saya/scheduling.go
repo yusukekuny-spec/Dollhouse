@@ -50,6 +50,9 @@ func (e *Engine) planLeaseLocked(vram, ram int) *leasePlan {
 	if ram > 0 {
 		for _, l := range e.leases {
 			budget = max(0, budget-l.RAM)
+			if e.sharedLocked(l.Card) { // graphics memory that is the computer's own
+				budget = max(0, budget-l.VRAM)
+			}
 		}
 		if ram > budget {
 			return nil

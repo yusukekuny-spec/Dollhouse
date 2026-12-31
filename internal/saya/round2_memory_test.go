@@ -135,3 +135,29 @@ func TestUnusedSystemPromisesCountAgainstFreeMemory(t *testing.T) {
 		t.Error("the memory the module took is counted twice")
 	}
 }
+
+// On a card that uses the computer's own memory (DGX Spark, or built-in
+// graphics alone), graphics and system promises are checked against one
+// pool, so the same memory is never promised twice (L1-M8, L4-M9, round 2's
+// memory item 1).
+func TestSharedCardPromisesComeFromOnePool(t *testing.T) {
+	const pool = 120 << 10 // MiB
+	e := Engine{
+		devices: []llama.Device{{ID: "CUDA0", Name: "GB10", Total: pool, Free: 118000}},
+		leases:  []*lease{{ID: "v", Card: 0, VRAM: 100000}}, // not taken yet
+		bases:   map[int]int{0: pool - 118000},
+		ramBase: pool - 118000, // what other programs used when the promise was made
+	}
+	e.computer.Memory = machine.Memory{Total: pool << 20, Available: 118000 << 20}
+	e.computer.Cards = []machine.Card{{Name: "GB10", Shared: true, Memory: pool << 20, Free: 118000 << 20}}
+	if p := e.planLeaseLocked(0, 100000); p != nil {
+		t.Errorf("100000 MiB of system memory promised on top of 100000 MiB of graphics memory, from one %d MiB pool: %+v", pool, p)
+	}
+	e.leases = []*lease{{ID: "r", Card: -1, RAM: 100000}}
+	if p := e.planLeaseLocked(100000, 0); p != nil {
+		t.Errorf("100000 MiB of graphics memory promised on top of 100000 MiB of system memory, from one %d MiB pool: %+v", pool, p)
+	}
+	if p := e.planLeaseLocked(10000, 0); p == nil {
+		t.Error("10000 MiB of graphics memory are refused, with 18000 MiB of the pool still free")
+	}
+}

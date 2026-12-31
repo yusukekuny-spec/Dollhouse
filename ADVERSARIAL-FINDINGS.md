@@ -10,8 +10,8 @@ Run on the fixed code (the 10 fixes in FIXES.md). Most of these were then fixed,
 5. LOW, unverified: narrow window in Connect's error path (modules.go ~228-236).
 
 ## Memory accounting
-1. HIGH: on shared-memory cards (DGX Spark, APU-only), graphics and system promises draw on one pool but are checked separately, so the same memory can be promised twice (scheduling.go planLeaseLocked; machine cards.go Shared).
-2. HIGH: fix 5 is wrong. A system-memory promise passes if it fits free memory plus what unloading could give back, but the search is never made to unload, so it is granted with no victims. Also unused RAM promises are not taken off Available. Fix: pass the shortfall to searchLeaseLocked as a host deficit the victims must cover.
+1. HIGH: on shared-memory cards (DGX Spark, APU-only), graphics and system promises draw on one pool but are checked separately, so the same memory can be promised twice (scheduling.go planLeaseLocked; machine cards.go Shared). Fixed in the second review (F-10).
+2. HIGH: fix 5 is wrong. A system-memory promise passes if it fits free memory plus what unloading could give back, but the search is never made to unload, so it is granted with no victims. Also unused RAM promises are not taken off Available (fixed in the second review, F-09). Fix: pass the shortfall to searchLeaseLocked as a host deficit the victims must cover.
 3. HIGH: lease.Card and `bases` are positions in e.devices; when the card list changes the lease points at the wrong card. Fix: store the card's identity (ID, Name, Total) and look it up with findCardLocked.
 4. MED: fix 6 broke counting on machines with built-in graphics beside a real card: llama.cpp's "Vulkan1" on the one-card pack list now counts as no card. Fix: map by llama.cpp's own list, or restore the clamp for out-of-range numbers and keep -1 only for names without a number.
 5. MED: warmFitsLocked (predict.go) uses a looser formula than launch, so a load ahead can unload idle models. Fix: use launch's need and free-minus-owed-minus-spare.

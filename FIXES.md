@@ -168,7 +168,7 @@ Five reviewers read the branch at `ad0d5b0` as an administrator, a quality check
 1. **Tuning while requests wait.** A user-started tuning refuses requests for the whole 22-question suite, twice. Keep that for clean measurements, or let requests through between questions, which means counting the suite's model as using memory while it gives the room away.
 2. **The restored `internal/saya/quality.go`** is reached only by its tests. Delete it, or wire it in as a second gate.
 3. **`Archive.zip` at the root** is an older copy than the one imported in `569f5a6`. Delete it from the branch, or rename it with its date.
-4. **Memory counting left from round 2:** a lease keeps its card's position in a list that can change; cards that share system memory can have it promised twice; `launch` ignores system memory promised to modules once a card exists; unused system promises are not taken off what is free. The second review fixed the last of these (F-09).
+4. **Memory counting left from round 2:** a lease keeps its card's position in a list that can change; cards that share system memory can have it promised twice; `launch` ignores system memory promised to modules once a card exists; unused system promises are not taken off what is free. The second review fixed the second and the last of these (F-10, F-09).
 5. **Engine port race:** another account could bind an engine's port between Saya choosing it and the engine starting. A real fix is Unix sockets for engines.
 6. **Caldera's Python packages** are installed by version, not by hash. Pinning them needs a lock file built against Caldera's repository.
 7. **An old certificate authority without name limits** is reused so other computers keep trusting it. Replacing it means trusting Saya again on each of them.

@@ -624,6 +624,20 @@ func (e *Engine) cardPlaceLocked(card int) int {
 	return -1
 }
 
+// sharedLocked says whether the card at a place in e.devices uses the
+// computer's own memory, as a DGX Spark or graphics built into the processor do.
+func (e *Engine) sharedLocked(place int) bool {
+	if place < 0 {
+		return false
+	}
+	for i, c := range e.computer.Cards {
+		if c.Shared && e.cardPlaceLocked(i) == place {
+			return true
+		}
+	}
+	return false
+}
+
 func abs(n int) int { return max(n, -n) }
 
 // place finds a card by the name another build gives it. Builds name cards
@@ -662,6 +676,9 @@ func (e *Engine) oursLocked(card int) int {
 // owedLocked is memory that was promised to modules on a card but that they have not
 // taken yet. What they did take is already missing from the free memory.
 func (e *Engine) owedLocked(card int) int {
+	if e.sharedLocked(card) {
+		return e.ramOwedLocked() // its memory is the computer's own: one pool
+	}
 	promised := 0
 	for _, l := range e.leases {
 		if l.Card == card {
@@ -681,11 +698,15 @@ func (e *Engine) owedLocked(card int) int {
 
 // ramOwedLocked is system memory promised to modules that they have not
 // taken yet, in MiB, as owedLocked is for a card: what they took is already
-// missing from the free memory.
+// missing from the free memory. Graphics memory promised on a card that uses
+// the computer's own memory is system memory too.
 func (e *Engine) ramOwedLocked() int {
 	promised := 0
 	for _, l := range e.leases {
 		promised += l.RAM
+		if e.sharedLocked(l.Card) {
+			promised += l.VRAM
+		}
 	}
 	if promised == 0 {
 		return 0
