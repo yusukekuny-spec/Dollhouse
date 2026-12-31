@@ -284,13 +284,24 @@ func waitTuned(e *Engine) {
 	// for the process and the health polling. On a slow computer, or with
 	// the race detector on, that takes minutes; the wait is long enough for
 	// those, and still short enough to notice a tuning that never ends.
-	for deadline := time.Now().Add(120 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	deadline := time.Now().Add(120 * time.Second)
+	for ; time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		e.mu.Lock()
 		busy := e.tuning != nil
 		e.mu.Unlock()
 		if !busy {
-			return
+			break
 		}
+	}
+	// The tuning is over before the models it unloaded are back: it loads
+	// them again afterwards, and each of those loads counts as a request when
+	// it lets go of its model. A test that sets the time of the last request
+	// waits for those loads too, or one of them can land just after and undo it.
+	done := make(chan struct{})
+	go func() { e.tunes.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Until(deadline)):
 	}
 }
 
