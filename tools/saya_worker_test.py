@@ -127,11 +127,115 @@ class EvidenceTests(Served):
         self.assertIn("End it with an empty line", err)
 
 
+class AdapterTests(Served):
+    """Each adapter runs a stand-in for the sister tool, as the operator would run the real one."""
+
+    def setUp(self):
+        super().setUp()
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name)
+        self.game = self.root/"game"
+        self.game.mkdir()
+        (self.game/"project.godot").touch()
+        self.picture = self.root/"captain.png"
+        self.picture.touch()
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def assigned(self, module, capability):
+        FakeSaya.answers = [(200, "application/json", json.dumps({"items": [
+            {"id": "abc", "state": "running", "module": module, "capability": capability,
+             "task": "Make the captain", "criteria": "Rigged", "after": []}]}))]
+
+    def fake_misa(self, code, result):
+        misa = self.root/"misa"
+        misa.mkdir()
+        (misa/"result.json").write_text(json.dumps(result) + "\n")
+        (misa/"misa.sh").write_text('#!/bin/sh\nhere=$(dirname "$0")\nprintf "%%s\\n" "$@" > "$here/argv.txt"\n'
+                                    'echo \'{"event": "start", "seq": 1}\'\necho "Misa is working" >&2\n'
+                                    'cat "$here/result.json"\nexit %d\n' % code)
+        (misa/"misa.sh").chmod(0o755)
+        return misa
+
+    def run_adapter(self, adapter, repo, *more):
+        return self.run_cli("run", "abc", "--adapter", adapter, "--repo", str(repo), "--game", str(self.game), *more, stdin="RUN\n")
+
+    def test_misa_sends_the_model_into_the_game(self):
+        self.assigned("misa", "character.create")
+        misa = self.fake_misa(0, {"event": "result", "ok": True, "status": "done", "exit_code": 0, "glb": "/m/assets/c/exports/c.glb",
+                                  "qa": {"verdict": "pass", "fails": [], "warnings": []},
+                                  "godot": {"file": str(self.game/"assets/misa/c.glb"), "res_path": "res://assets/misa/c.glb"}})
+        out = self.run_adapter("misa", misa, "--input", str(self.picture))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual((misa/"argv.txt").read_text().split("\n")[:6],
+                         ["--make3d", str(self.picture.resolve()), "--jsonl", "--send", "--godot-project", str(self.game.resolve())])
+        self.assertIn("Model in the game: res://assets/misa/c.glb", out.stdout)
+        self.assertIn("Misa's check: pass", out.stdout)
+
+    def test_misa_check_failure_is_told_plainly(self):
+        self.assigned("misa", "character.create")
+        misa = self.fake_misa(4, {"event": "result", "ok": False, "status": "quality_failed", "exit_code": 4, "glb": "/m/c.glb",
+                                  "qa": {"verdict": "fail", "fails": ["holes in the mesh"]}, "godot": None})
+        out = self.run_adapter("misa", misa, "--input", str(self.picture))
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("failed Misa's own check (holes in the mesh), so it was not sent to the game", out.stderr)
+        self.assertNotIn("Traceback", out.stderr)
+
+    def test_sadi_writes_into_the_game(self):
+        self.assigned("sadi", "cinematic.create")
+        sadi = self.root/"sadi"
+        sadi.mkdir()
+        (sadi/"sadi.py").write_text("import sys, pathlib\npathlib.Path(__file__).with_name('argv.txt').write_text('\\n'.join(sys.argv[1:]))\n"
+                                    "print('Done in 3 s: 1 shot')\nprint('  scene:   %s/sadi/clip.tscn')\n" % self.game.resolve())
+        out = self.run_adapter("sadi", sadi, "--input", str(self.picture))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual((sadi/"argv.txt").read_text().split("\n"), [str(self.picture.resolve()), "--game", str(self.game.resolve())])
+        self.assertIn("Cutscene in the game: %s/sadi/clip.tscn" % self.game.resolve(), out.stdout)
+
+    def fake_fyia(self, body):
+        package = self.root/"fyia"/"server"/"fyia_mcp"
+        package.mkdir(parents=True)
+        (package/"__init__.py").touch()
+        (package/"envelope.py").write_text("class FyiaError(Exception):\n    def __init__(self, message, hint=''):\n"
+                                          "        super().__init__(message)\n        self.hint = hint\n")
+        (package/"editor_client.py").write_text("from .envelope import FyiaError\n\nclass EditorClient:\n"
+                                               "    def __init__(self, root, needs=()):\n        self.root = root\n"
+                                               "    async def close(self):\n        pass\n"
+                                               "    async def call(self, method, params):\n" + body)
+        return self.root/"fyia"
+
+    def test_fyia_runs_under_its_own_python_and_errors_are_one_line(self):
+        self.assigned("fyia", "godot.inspect")
+        fyia = self.fake_fyia("        raise FyiaError('Godot is not open with Fyia on this project.', 'Open it in Godot.')\n")
+        out = self.run_adapter("fyia", fyia)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("Fyia's own Python environment is missing", out.stderr)
+        venv = fyia/"server"/".venv"/"bin"
+        venv.mkdir(parents=True)
+        (venv/"python").symlink_to(sys.executable)
+        self.assigned("fyia", "godot.inspect")
+        out = self.run_adapter("fyia", fyia)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("Godot is not open with Fyia on this project. Open it in Godot.", out.stderr)
+        self.assertNotIn("Traceback", out.stderr)
+
+    def test_fyia_prints_the_scene_tree(self):
+        self.assigned("fyia", "godot.inspect")
+        fyia = self.fake_fyia("        assert params == {'name': 'scene_tree', 'args': {}}\n        return {'ok': True, 'tree': {'name': 'Dock'}}\n")
+        venv = fyia/"server"/".venv"/"bin"
+        venv.mkdir(parents=True)
+        (venv/"python").symlink_to(sys.executable)
+        out = self.run_adapter("fyia", fyia)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('"name": "Dock"', out.stdout)
+
+
 class AnswerTests(Served):
     def test_an_unexpected_answer_gives_one_plain_line(self):
         FakeSaya.answers = [(200, "application/json", json.dumps({"items": [{"id": "abc", "state": "running"}]}))]
         with tempfile.TemporaryDirectory() as d:
-            out = self.run_cli("run", "abc", "--adapter", "misa", "--repo", d, "--input", d)
+            out = self.run_cli("run", "abc", "--adapter", "misa", "--repo", d, "--input", d, "--game", d)
         self.assertNotEqual(out.returncode, 0)
         self.assertNotIn("Traceback", out.stderr)
         self.assertEqual(len(out.stderr.strip().splitlines()), 1, out.stderr)
@@ -164,8 +268,14 @@ class WorkerTests(unittest.TestCase):
             repo = Path(d)
             for filename in ["misa.sh", "sadi.py", "input --test.png"]:
                 (repo/filename).touch()
-            path = repo/"input --test.png"
-            self.assertEqual(command("misa", repo, path)[1:], ["--make3d", str(path.resolve())])
-            self.assertEqual(command("sadi", repo, path)[-1], str(path.resolve()))
+            (repo/"game").mkdir()
+            (repo/"game"/"project.godot").touch()
+            path, game = repo/"input --test.png", str((repo/"game").resolve())
+            self.assertEqual(command("misa", repo, path, repo/"game")[1:],
+                             ["--make3d", str(path.resolve()), "--jsonl", "--send", "--godot-project", game])
+            self.assertEqual(command("sadi", repo, path, repo/"game")[2:], [str(path.resolve()), "--game", game])
+            for wrong in (None, repo):  # no project, or a folder without project.godot
+                with self.assertRaises(ValueError):
+                    command("sadi", repo, path, wrong)
             with self.assertRaises(ValueError):
-                command("caro", repo, path)
+                command("caro", repo, path, repo/"game")

@@ -33,19 +33,19 @@ python3 saya_worker.py export TASK_ID --output task.json
 
 | Target | Capability | Available behavior |
 | --- | --- | --- |
-| Fyia | `godot.inspect` | Reads the open scene tree through Fyia’s editor client. Activate the addon and use a Python environment with Fyia server dependencies. |
+| Fyia | `godot.inspect` | Reads the open scene tree through Fyia’s editor client, run with Fyia’s own Python (`server/.venv` in the Fyia folder, made by `./fyia.sh status`, Python 3.11 or newer). Activate the addon first. |
 | Fyia | `godot.scene` | Export the task for manual work in Godot. No scene edits are performed by the supplied client. |
-| Misa | `character.create` | Invokes the selected checkout’s `misa.sh --make3d` on an operator-selected image. |
+| Misa | `character.create` | Runs the selected checkout’s `misa.sh --make3d PICTURE --jsonl --send --godot-project GAME` on an operator-selected image. The model goes into the game’s `res://assets/misa/`, and the client prints its path and Misa’s check as suggested evidence. A model that fails Misa’s check is not sent, and the client says so. |
 | Caro | `prop.create` | JSON handoff only. A live Caro generation interface is still needed. |
-| Sadi | `cinematic.create` | Invokes the selected checkout’s `sadi.py` on an operator-selected clip. |
+| Sadi | `cinematic.create` | Runs the selected checkout’s `sadi.py CLIP --game GAME` on an operator-selected clip. The cutscene goes into your Godot project, and the client prints the scene’s path as suggested evidence. Run the client with a Python that has Sadi’s packages. |
 | QA reviewer | `qa.review` | A second worker receives a separate review request for the submitted evidence. |
 
-After claiming the matching job, choose one command. Replace paths and IDs. These commands run third-party or project code locally with your account's permissions. Inspect and trust the checkout first. Some tools download models and write files. The client asks you to type RUN. Inspect results and explicitly submit evidence afterward.
+After claiming the matching job, choose one command. Replace paths and IDs. These commands run third-party or project code locally with your account's permissions. Inspect and trust the checkout first. Some tools download models and write files. `--game` is your Godot project, the folder that holds `project.godot`: Misa and Sadi put what they make there, not in the kit's folder. The client asks you to type RUN. Inspect results and explicitly submit evidence afterward.
 
 ```bash
-python3 saya_worker.py run TASK_ID --adapter fyia --repo ~/Projects/Fyia --input ~/Projects/MyGame
-python3 saya_worker.py run TASK_ID --adapter misa --repo ~/Projects/Misa --input ~/Pictures/hero.png
-python3 saya_worker.py run TASK_ID --adapter sadi --repo ~/Projects/Sadi --input ~/Videos/scene.mp4
+python3 saya_worker.py run TASK_ID --adapter fyia --repo ~/Projects/Fyia --game ~/Projects/MyGame
+python3 saya_worker.py run TASK_ID --adapter misa --repo ~/Projects/Misa --input ~/Pictures/hero.png --game ~/Projects/MyGame
+python3 saya_worker.py run TASK_ID --adapter sadi --repo ~/Projects/Sadi --input ~/Videos/scene.mp4 --game ~/Projects/MyGame
 ```
 
 ## Worker protocol
