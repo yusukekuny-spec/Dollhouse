@@ -67,7 +67,8 @@ const Developer = (() => {
         <div class="acts">${["draft","changes","failed"].includes(x.state) && !blocked.length ? canSend?action("dispatch","Approve and send"):"Configure a key and capability in Workshop first.":""}
         ${x.state==="review"?action("accept","Accept")+action("return","Request changes")+(live?"QA task "+esc(x.qa):x.module!=="reviewer"?(x.qa_required?"This submission needs its own independent review before you accept it. ":"")+action("qa","Draft independent QA"):""):""}
         ${["queued","running"].includes(x.state)?action("requeue","Take back"):""}
-        ${closed.includes(x.state)?"":action("cancel","Cancel task")}</div>${replace}</details>`;
+        ${closed.includes(x.state)?"":action("cancel","Cancel task")}</div>${replace}
+        ${x.history?.length?`<details><summary>History · ${x.history.length} steps</summary><ol>${x.history.map(h=>`<li>${esc(new Date(h.at).toLocaleString())} · ${esc(h.by)} · ${esc(h.from?h.from+" → "+h.to:h.to)}${h.note?"<pre>"+esc(h.note)+"</pre>":""}</li>`).join("")}</ol></details>`:""}</details>`;
     };
     render("Developer · "+project.title,`<div class="acts">${btn("openProject","Back to project",project.id)}${btn("refreshTasks","Refresh")}</div>
       <p>Draft work first. Only approved tasks are shared. Caro and scene authoring use a manual handoff. A module must claim a task and submit evidence before you can accept it.</p>

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // boardRig talks to the real handlers: the owner through the window API with
@@ -548,5 +549,68 @@ func TestReviewKeepsTheWorkersEvidenceApart(t *testing.T) {
 	rows, _ = e.board(workRequest{Project: p.ID, Action: "list"}, "", "")
 	if last := rows[len(rows)-1]; last.ReviewOf != "" || last.Brief != "" || last.WorkerEvidence != "" {
 		t.Errorf("a planned task kept review fields: %+v", last)
+	}
+}
+
+// A returned task keeps its earlier rounds: each step is in its history with
+// who took it and its note, and each step adds an activity line that names
+// the task but holds none of its text.
+func TestReturnedTaskKeepsItsHistory(t *testing.T) {
+	r := newBoardRig(t)
+	key := r.register("demo", "sample.check")
+	p := r.project("Corsairs")
+	r.do(p, "plan", map[string]any{"items": []any{boardItem("demo", "sample.check", "Rig the captain")}})
+	id := r.list(p)[0].ID
+	events := len(r.e.Snapshot().Events)
+	run := func(owner bool, action, note string) {
+		t.Helper()
+		if owner {
+			r.do(p, action, map[string]any{"id": id, "note": note})
+		} else {
+			r.must(r.worker(key, map[string]any{"action": action, "id": id, "note": note}))
+		}
+	}
+	run(true, "dispatch", "")
+	run(false, "claim", "")
+	run(false, "submit", "first rig: rig_v1.glb, shoulders collapse at 90 degrees")
+	run(true, "return", "Fix the shoulder weights; keep the v1 face")
+	run(true, "dispatch", "")
+	run(false, "claim", "")
+	run(false, "submit", "rig_v2.glb")
+	run(true, "accept", "ok")
+	x := r.list(p)[0]
+	if len(x.History) != 9 {
+		t.Fatalf("%d steps in the history: %+v", len(x.History), x.History)
+	}
+	first, back := x.History[3], x.History[4]
+	if first.By != "demo" || first.From != "running" || first.To != "review" || !strings.Contains(first.Note, "rig_v1") {
+		t.Errorf("first submission: %+v", first)
+	}
+	if back.By != "owner" || back.To != "changes" || !strings.Contains(back.Note, "shoulder weights") {
+		t.Errorf("change request: %+v", back)
+	}
+	lines := 0
+	for _, ev := range r.e.Snapshot().Events[events:] {
+		if strings.Contains(ev.Text, id) {
+			lines++
+		}
+		if strings.Contains(ev.Text, "rig_v") || strings.Contains(ev.Text, "captain") || strings.Contains(ev.Text, "shoulder") {
+			t.Errorf("an activity line holds task text: %s", ev.Text)
+		}
+	}
+	if lines != 8 {
+		t.Errorf("%d activity lines for 8 steps", lines)
+	}
+}
+
+// The history stays short: the latest steps, with long notes cut.
+func TestTaskHistoryIsBounded(t *testing.T) {
+	var j assignment
+	for i := 0; i < 3*historyLimit; i++ {
+		j.State = "review"
+		j.record(time.Now(), "owner", "running", strings.Repeat("é", historyNote))
+	}
+	if len(j.History) != historyLimit || len(j.History[0].Note) > historyNote+len("…") || !utf8.ValidString(j.History[0].Note) {
+		t.Errorf("%d steps, a note of %d bytes", len(j.History), len(j.History[0].Note))
 	}
 }

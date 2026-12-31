@@ -87,3 +87,10 @@ test("a review shows the brief, the criteria and the worker's evidence apart",as
  assert.match(review,/Brief of the reviewed task<\/b>.*<pre>Build the harbour<\/pre>/s);
  assert.match(review,/Written by the worker under review, not by Saya\..*<pre>&#60;b&#62;claim&#60;\/b&#62;<\/pre>/s);
 });
+
+test("a task's history is listed with its notes",async()=>{
+ const d=developer([task("a","changes",[],{history:[{at:"2026-12-31T10:00:00Z",by:"owner",to:"draft"},{at:"2026-12-31T11:00:00Z",by:"demo",from:"running",to:"review",note:"rig_v1 <glb>"}]})]);
+ await d.open();
+ assert.match(d.page.html,/History · 2 steps/);
+ assert.match(d.page.html,/demo · running → review<pre>rig_v1 &#60;glb&#62;<\/pre>/);
+});

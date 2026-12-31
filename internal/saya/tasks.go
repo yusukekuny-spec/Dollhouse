@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Work remains separate from snapshots, prompts and the ephemeral message bus.
@@ -38,6 +39,39 @@ type workItem struct {
 	ReviewOf       string `json:"review_of,omitempty"`
 	Brief          string `json:"brief,omitempty"`
 	WorkerEvidence string `json:"worker_evidence,omitempty"`
+	// History keeps the latest steps of the task, so that an earlier round's
+	// evidence and the reason it was returned stay readable.
+	History []transition `json:"history,omitempty"`
+}
+
+// transition is one step: when, by whom (the owner or a module), from and
+// to which state, and the note that came with it, shortened.
+type transition struct {
+	At   time.Time `json:"at"`
+	By   string    `json:"by"`
+	From string    `json:"from,omitempty"`
+	To   string    `json:"to"`
+	Note string    `json:"note,omitempty"`
+}
+
+const (
+	historyLimit = 24
+	historyNote  = 2 << 10
+)
+
+// record adds a step to a task's history, keeping the latest historyLimit.
+func (j *assignment) record(at time.Time, by, from, note string) {
+	if len(note) > historyNote {
+		cut := historyNote
+		for cut > 0 && !utf8.RuneStart(note[cut]) {
+			cut--
+		}
+		note = note[:cut] + "…"
+	}
+	j.History = append(j.History, transition{At: at, By: by, From: from, To: j.State, Note: note})
+	if n := len(j.History) - historyLimit; n > 0 {
+		j.History = slices.Delete(j.History, 0, n)
+	}
 }
 
 // reviewTask is the whole instruction a reviewer gets from Saya.
@@ -191,6 +225,10 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 		return ok && m.KeyHash != "" && m.KeyHash == j.Bound && slices.Contains(e.state.Registry[j.Module].Offers, j.Capability)
 	}
 	now := time.Now().UTC()
+	by := worker
+	if by == "" {
+		by = "owner"
+	}
 	if b.Action == "list" {
 		out := []workItem{}
 		for _, j := range jobs {
@@ -225,10 +263,16 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 			}
 			x.QA, x.QARequired, x.ReviewOf, x.Brief, x.WorkerEvidence = "", false, "", "", ""
 			x.ID, x.Project, x.Revision, x.Updated = newID(), p.ID, p.Revision, now
-			x.State, x.Evidence, x.Review = "draft", "", ""
-			jobs = append(jobs, assignment{workItem: x})
+			x.State, x.Evidence, x.Review, x.History = "draft", "", "", nil
+			made := assignment{workItem: x}
+			made.record(now, by, "", "")
+			jobs = append(jobs, made)
 		}
-		return nil, saveWithin(boardRoom)
+		if err := saveWithin(boardRoom); err != nil {
+			return nil, err
+		}
+		e.note("note", "%s drafted for a project.", count(len(b.Items), "task was", "tasks were"))
+		return nil, nil
 	}
 	if len(b.Note) > 16384 {
 		return nil, refuse(413, "too_large", "Keep the note under 16 KiB.")
@@ -245,6 +289,7 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 		} else if j.Project != p.ID {
 			break
 		}
+		from := j.State
 		switch b.Action {
 		case "dispatch":
 			if j.State != "draft" && j.State != "failed" && j.State != "changes" {
@@ -283,10 +328,15 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 				return nil, refuse(507, "capacity", fmt.Sprintf("This workspace has %d open tasks and holds at most %d. Accept or cancel some before you draft a review.", n, openLimit))
 			}
 			j.QA, j.QARequired = newID(), true
-			review := workItem{ID: j.QA, Project: p.ID, Revision: p.Revision, Module: "reviewer", Capability: "qa.review", State: "draft", Updated: now,
-				Task: reviewTask, ReviewOf: j.ID, Brief: j.Task, Criteria: j.Criteria, WorkerEvidence: j.Evidence}
-			jobs = append(jobs, assignment{workItem: review})
-			return nil, saveWithin(boardRoom)
+			review := assignment{workItem: workItem{ID: j.QA, Project: p.ID, Revision: p.Revision, Module: "reviewer", Capability: "qa.review", State: "draft", Updated: now,
+				Task: reviewTask, ReviewOf: j.ID, Brief: j.Task, Criteria: j.Criteria, WorkerEvidence: j.Evidence}}
+			review.record(now, by, "", "")
+			jobs = append(jobs, review)
+			if err := saveWithin(boardRoom); err != nil {
+				return nil, err
+			}
+			e.note("note", "Independent review %s was drafted for task %s.", review.ID, b.ID)
+			return nil, nil
 		case "accept", "return":
 			if j.State != "review" {
 				return nil, refuse(409, "not_submitted", "This task has no submission to review.")
@@ -303,7 +353,7 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 			j.Review, j.State = b.Note, "accepted"
 			if b.Action == "return" {
 				j.State = "changes"
-				dropReview(jobs, j, "the task under review was returned for changes", now)
+				dropReview(jobs, j, by, "the task under review was returned for changes", now)
 			}
 		case "requeue":
 			// A crashed worker or a new key leaves a task that nobody can finish.
@@ -313,21 +363,31 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 			}
 			j.State, j.Bound = "draft", ""
 		case "supersede":
-			if err := supersede(jobs, i, b.Replacement, now); err != nil {
+			waiting, err := supersede(jobs, i, b.Replacement, now)
+			if err != nil {
 				return nil, err
 			}
-			return []workItem{j.workItem}, save()
+			if err := save(); err != nil {
+				return nil, err
+			}
+			e.note("note", "Task %s was replaced by task %s, and %s now.", j.ID, b.Replacement, count(waiting, "task waits for that one", "tasks wait for that one"))
+			return []workItem{j.workItem}, nil
 		case "cancel":
 			if j.State == "accepted" || j.State == "cancelled" {
 				return nil, refuse(409, "closed", "This task is already "+j.State+".")
 			}
 			j.State = "cancelled"
-			dropReview(jobs, j, "the task under review was cancelled", now)
+			dropReview(jobs, j, by, "the task under review was cancelled", now)
 		default:
 			return nil, refuse(400, "unknown_action", "Saya does not know this task action.")
 		}
 		j.Updated = now
-		return []workItem{j.workItem}, save()
+		j.record(now, by, from, b.Note)
+		if err := save(); err != nil {
+			return nil, err
+		}
+		e.note("note", "Task %s for %s went from %s to %s, by %s.", j.ID, j.Module, from, j.State, by)
+		return []workItem{j.workItem}, nil
 	}
 	return nil, refuse(404, "unknown_task", "There is no such task in this project.")
 }
@@ -336,17 +396,17 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 // for the replacement instead. The replacement is an open task of the same
 // project that does not itself wait, directly or not, for the task it
 // replaces or for one of the re-linked tasks.
-func supersede(jobs []assignment, i int, with string, now time.Time) error {
+func supersede(jobs []assignment, i int, with string, now time.Time) (int, error) {
 	old := &jobs[i]
 	if old.State == "accepted" {
-		return refuse(409, "closed", "An accepted task needs no replacement.")
+		return 0, refuse(409, "closed", "An accepted task needs no replacement.")
 	}
 	k := slices.IndexFunc(jobs, func(x assignment) bool { return x.ID == with })
 	if k < 0 || k == i || jobs[k].Project != old.Project {
-		return refuse(400, "invalid", "Choose another task of the same project as the replacement.")
+		return 0, refuse(400, "invalid", "Choose another task of the same project as the replacement.")
 	}
 	if !openTask(jobs[k]) {
-		return refuse(409, "closed", "Choose an open task as the replacement.")
+		return 0, refuse(409, "closed", "Choose an open task as the replacement.")
 	}
 	var waiting []int
 	for n, x := range jobs {
@@ -370,11 +430,11 @@ func supersede(jobs []assignment, i int, with string, now time.Time) error {
 		}
 	}
 	if before[old.ID] {
-		return refuse(409, "cycle", "The replacement waits for the task it would replace.")
+		return 0, refuse(409, "cycle", "The replacement waits for the task it would replace.")
 	}
 	for _, n := range waiting {
 		if n == k || before[jobs[n].ID] {
-			return refuse(409, "cycle", "The replacement waits for a task that waits for this one, so the two would wait for each other.")
+			return 0, refuse(409, "cycle", "The replacement waits for a task that waits for this one, so the two would wait for each other.")
 		}
 	}
 	for _, n := range waiting {
@@ -389,19 +449,32 @@ func supersede(jobs []assignment, i int, with string, now time.Time) error {
 			}
 		}
 		x.After, x.Updated = after, now
+		x.record(now, "owner", x.State, "Waits for task "+with+" in place of task "+old.ID+".")
 	}
+	from := old.State
 	old.State, old.Updated = "cancelled", now
-	dropReview(jobs, old, "the task under review was replaced", now)
-	return nil
+	old.record(now, "owner", from, "Replaced by task "+with+".")
+	dropReview(jobs, old, "owner", "the task under review was replaced", now)
+	return len(waiting), nil
+}
+
+// count says how many, as in "1 task was" or "3 tasks were".
+func count(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprint(n) + " " + many
 }
 
 // dropReview lets go of a task's review once the submission it checks is
 // gone: an open review is cancelled as superseded, and a task that needed a
 // review needs a new one for its next submission.
-func dropReview(jobs []assignment, j *assignment, why string, now time.Time) {
+func dropReview(jobs []assignment, j *assignment, by, why string, now time.Time) {
 	for i := range jobs {
 		if x := &jobs[i]; x.ID == j.QA && x.Project == j.Project && openTask(*x) {
+			from := x.State
 			x.State, x.Review, x.Updated = "cancelled", "Superseded: "+why+".", now
+			x.record(now, by, from, x.Review)
 		}
 	}
 	j.QA = ""
