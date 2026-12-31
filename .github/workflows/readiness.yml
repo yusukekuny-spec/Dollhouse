@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['internal/**', 'tools/saya_worker*', '.github/workflows/readiness.yml', 'tools/check-workspace*']
+  pull_request:
 permissions:
   contents: read
 jobs:
