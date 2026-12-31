@@ -238,9 +238,12 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 				showWindow(os.Stdout, desktopOpener(home, "attached"), at, at)
 				return nil
 			}
-			return errNoAnswer
+			if !take() { // else the Saya that runs was stopping, and is gone now
+				return errNoAnswer
+			}
+		} else {
+			return errors.New("Saya is already running")
 		}
-		return errors.New("Saya is already running")
 	}
 	listener, note, err := listen(&port, firstPort)
 	if err != nil {
@@ -258,7 +261,24 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 	if err != nil {
 		return err
 	}
-	defer e.Close()
+	// The engines and modules stop first, while the signal handler still
+	// keeps a second Ctrl-C from cutting that short and a later start of Saya
+	// still finds the control file and hears that Saya stops. Then the control
+	// file goes, and last the web servers, which get a moment for their answers.
+	stop := func() {}
+	var servers []*http.Server
+	defer func() {
+		e.Close()
+		stop()
+		e.RemoveControl()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		for _, s := range servers {
+			if s.Shutdown(ctx) != nil {
+				s.Close()
+			}
+		}
+	}()
 	logs := log.New(e.Log(), "", log.LstdFlags)
 	if note != "" {
 		logs.Print(note)
@@ -267,11 +287,10 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 	if err := e.WriteControl(); err != nil {
 		return err
 	}
-	defer e.RemoveControl()
 	// Closing the terminal that runs Saya sends SIGHUP. It stops Saya cleanly too.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	defer stop()
 	main := &http.Server{Handler: e.ForUser(stop), ErrorLog: logs, ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
+	servers = append(servers, main)
 	ended := make(chan error, 2)
 	if network {
 		addr := net.JoinHostPort(bind, fmt.Sprint(port+1))
@@ -313,7 +332,7 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 		// capped: enough for several modules on one computer, each with eight
 		// requests under way, and never all of Saya's open files.
 		go func() { ended <- outside.ServeTLS(gateway.LimitConnections(remote, 256, 64), "", "") }()
-		defer outside.Close()
+		servers = append(servers, outside)
 		logs.Printf("Network listener ready at %s", remote.Addr())
 		ips := gateway.Addresses()
 		if bind != "" {
@@ -328,7 +347,6 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 		fmt.Printf("They should check that the server's key is %s, or trust %s\n", pin, authorityFile)
 	}
 	go func() { ended <- main.Serve(listener) }()
-	defer main.Close()
 	if from != "" {
 		if err := e.Setup(from); err != nil {
 			fmt.Fprintln(os.Stderr, "The engine could not be set up from that folder:", err)

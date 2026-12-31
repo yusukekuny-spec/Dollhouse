@@ -2,7 +2,11 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"dollhouse/engine/internal/saya"
 )
 
 // startServe runs "saya serve" in a child process with its own folder, and
@@ -102,5 +108,93 @@ func TestHangUpStopsSayaCleanly(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "saya.control")); err == nil {
 		t.Error("the control file was left behind")
+	}
+}
+
+// windowSession opens a window session the way window.py does: a one-time
+// code through the control file, then the cookie and the token.
+func windowSession(t *testing.T, home string) (api func(method, path, body string) (*http.Response, error)) {
+	t.Helper()
+	r, err := saya.FindRunning(saya.Home(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := r.WindowAddress(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	a, err := client.Get(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Body.Close()
+	_, token, _ := strings.Cut(a.Header.Get("Location"), "#t=")
+	cookies := a.Cookies()
+	if token == "" || len(cookies) == 0 {
+		t.Fatalf("no window session: %v", a.Header)
+	}
+	return func(method, path, body string) (*http.Response, error) {
+		req, _ := http.NewRequest(method, r.Address+path, strings.NewReader(body))
+		req.Header.Set("X-Saya", token)
+		req.Header.Set("Content-Type", "application/json")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		return client.Do(req)
+	}
+}
+
+// While Saya stops its modules, which can take a while, the control file is
+// still there and a new start of Saya hears that Saya stops, instead of
+// "Saya does not answer" (review lane 4, L5). Then it ends cleanly.
+func TestSayaStopsItsModulesBeforeItLetsGo(t *testing.T) {
+	serveChild()
+	cmd, home, said := startServe(t, "TestSayaStopsItsModulesBeforeItLetsGo")
+	api := windowSession(t, home)
+	// A module whose program takes its time to stop: it ignores SIGTERM.
+	a, err := api("POST", "/api/modules", `{"name":"Slow","command":"trap '' TERM; while :; do sleep 1; done"}`)
+	if err != nil || a.StatusCode != 200 {
+		t.Fatalf("the module was not added: %v %v", a, err)
+	}
+	var m struct{ ID string }
+	json.NewDecoder(a.Body).Decode(&m)
+	a.Body.Close()
+	go api("POST", "/api/modules/"+m.ID+"/connect", "")
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if b, err := os.ReadFile(filepath.Join(home, "run", m.ID+".pgid")); err == nil {
+			var pgid int
+			fmt.Sscan(string(b), &pgid)
+			t.Cleanup(func() { syscall.Kill(-pgid, syscall.SIGKILL) }) // it ignores what Saya sends when it dies
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the module's program did not start:\n%s", said())
+		}
+	}
+	cmd.Process.Signal(syscall.SIGTERM)
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	time.Sleep(time.Second)
+	r, err := saya.FindRunning(saya.Home(home))
+	if err != nil {
+		t.Fatalf("the control file went before the modules stopped: %v", err)
+	}
+	if _, err := r.WindowAddress(context.Background()); err == nil || !strings.Contains(err.Error(), "Saya is stopping.") {
+		t.Errorf("a new start of Saya heard %v", err)
+	}
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Errorf("Saya ended with %v:\n%s", err, said())
+		}
+	case <-time.After(40 * time.Second):
+		t.Fatal("Saya did not stop")
+	}
+	if _, err := os.Stat(filepath.Join(home, "saya.control")); err == nil {
+		t.Error("the control file was left behind")
+	}
+	if _, err := os.Stat(filepath.Join(home, "run", m.ID+".pgid")); err == nil {
+		t.Error("the module's record was left behind after a clean stop")
 	}
 }

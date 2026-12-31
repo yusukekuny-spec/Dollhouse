@@ -66,27 +66,27 @@ func bootID() string {
 }
 
 // recordGroup writes down the group that the program pid leads.
-func (h Home) recordGroup(name string, pid int) error {
+func (h Home) recordGroup(name string, pid int) (group, error) {
 	pgid, sid, start, ok := processInfo(pid)
-	boot := bootID()
-	if !ok || pgid != pid || boot == "" {
-		return fmt.Errorf("the program's process %d could not be read", pid)
+	g := group{pgid, sid, start, bootID()}
+	if !ok || pgid != pid || g.boot == "" {
+		return group{}, fmt.Errorf("the program's process %d could not be read", pid)
 	}
 	if err := os.MkdirAll(h.groups(), 0o700); err != nil {
-		return err
+		return g, err
 	}
 	f, err := os.CreateTemp(h.groups(), ".group-*")
 	if err != nil {
-		return err
+		return g, err
 	}
-	_, err = fmt.Fprintf(f, "%d %d %d %s\n", pgid, sid, start, boot)
+	_, err = fmt.Fprintf(f, "%d %d %d %s\n", g.pgid, g.sid, g.start, g.boot)
 	if err = errors.Join(err, f.Close()); err == nil {
 		err = os.Rename(f.Name(), filepath.Join(h.groups(), name+".pgid"))
 	}
 	if err != nil {
 		os.Remove(f.Name())
 	}
-	return err
+	return g, err
 }
 
 func readGroup(path string) (g group, ok bool) {
@@ -109,6 +109,9 @@ func (h Home) forgetGroup(name string, pid int) {
 
 // members are the processes that are still in the group Saya started.
 func (g group) members() []int {
+	if g.pgid <= 1 {
+		return nil
+	}
 	if _, _, start, ok := processInfo(g.pgid); ok && start != g.start {
 		return nil // the number belongs to another program now
 	}

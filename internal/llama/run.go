@@ -127,6 +127,7 @@ type Process struct {
 	stop   func() // for a server that was not started as cmd
 	cmd    *exec.Cmd
 	done   chan struct{}
+	ending sync.Once // Stop runs once; a second call waits for the first
 
 	mu     sync.Mutex
 	loaded bool
@@ -517,29 +518,41 @@ func Attach(engine, url, key string, stop func()) *Process {
 // stopWait is how long a server may take to stop cleanly before it is killed.
 const stopWait = 30 * time.Second
 
-// Stop ends the server and waits until its memory is free.
-func (p *Process) Stop() {
+// Stop ends the server and waits until its memory is free. It can be called
+// more than once, also at the same time.
+func (p *Process) Stop() { p.ending.Do(p.end) }
+
+func (p *Process) end() {
 	if p.stop != nil {
 		p.stop()
 		return
 	}
-	syscall.Kill(-p.cmd.Process.Pid, syscall.SIGTERM)
+	// Once the server has ended and been collected, its number may go to
+	// another program, which must not be hit.
+	signal := func(s syscall.Signal) {
+		select {
+		case <-p.done:
+		default:
+			syscall.Kill(-p.cmd.Process.Pid, s)
+		}
+	}
+	signal(syscall.SIGTERM)
 	select {
 	case <-p.done:
 	case <-time.After(stopWait): // Caldera's clean stop waits for its engine to hand back the card's memory
-		syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+		signal(syscall.SIGKILL)
 		<-p.done
 	}
 }
 
 var client = &http.Client{
-	Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+	Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
 // Health probes carry no secrets. Use a separate connection pool for model requests.
 var inferenceClient = &http.Client{
-	Transport: &http.Transport{DialContext: DialEngine, MaxIdleConnsPerHost: 8, IdleConnTimeout: time.Minute},
+	Transport:     &http.Transport{DialContext: DialEngine, MaxIdleConnsPerHost: 8, IdleConnTimeout: time.Minute},
 	CheckRedirect: client.CheckRedirect,
 }
 

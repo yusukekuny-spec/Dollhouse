@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -124,7 +125,7 @@ func TestLeftoversThatAreNotSayasAreLeftAlone(t *testing.T) {
 		t.Errorf("records left: %v", left)
 	}
 	// Its own record, written as spawn does, is followed and then taken away.
-	if err := home.recordGroup("mine", other.Process.Pid); err != nil {
+	if _, err := home.recordGroup("mine", other.Process.Pid); err != nil {
 		t.Fatal(err)
 	}
 	home.forgetGroup("mine", other.Process.Pid+1) // another start's stop leaves it
@@ -134,5 +135,27 @@ func TestLeftoversThatAreNotSayasAreLeftAlone(t *testing.T) {
 	other.Wait()
 	if !gone(t, other.Process.Pid, 2*time.Second) {
 		t.Error("Saya's own leftover still runs")
+	}
+}
+
+// Close waits for setups and downloads that run by themselves, so that none
+// writes a file or starts a program after it (review lane 4, L3).
+func TestCloseWaitsForSetupsAndDownloads(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	var finished atomic.Bool
+	e.background(func() {
+		<-e.ctx.Done()
+		time.Sleep(200 * time.Millisecond) // a download that writes its last part
+		finished.Store(true)
+	})
+	e.Close()
+	if !finished.Load() {
+		t.Error("Close returned while a setup still ran")
+	}
+	var late atomic.Bool
+	e.background(func() { late.Store(true) })
+	time.Sleep(50 * time.Millisecond)
+	if late.Load() {
+		t.Error("a setup started after Close")
 	}
 }

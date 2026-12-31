@@ -107,6 +107,7 @@ type Engine struct {
 	tuning       *tuning
 	starts       sync.WaitGroup // model startup can outlive a cancelled caller
 	tunes        sync.WaitGroup // the tuning under way, with the loads after it; Close waits for it
+	setups       sync.WaitGroup // setups and downloads that run by themselves; Close waits for them
 	events       []Event
 	strataBase   *strata.Engine
 	unfit        map[string][]Unfit // files that did not fit in memory, until Saya closes; see State.Unfit
@@ -201,7 +202,7 @@ func openEngine(home Home, source machine.Source, readOnly bool) (*Engine, error
 
 // Run does the work nobody asks for: ending old leases, tuning when idle.
 func (e *Engine) Run() {
-	go func() { // carry on where the last run stopped
+	e.background(func() { // carry on where the last run stopped
 		if e.strataHere() {
 			e.stopStrata(e.strata()) // one that a crashed Saya left behind would keep the card's memory
 		}
@@ -217,7 +218,7 @@ func (e *Engine) Run() {
 				e.problem(fmt.Sprintf("%s could not be loaded again: %v.", id, err), err)
 			}
 		}
-	}()
+	})
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	for {
@@ -231,6 +232,21 @@ func (e *Engine) Run() {
 	}
 }
 
+// background runs f, a setup or a download that nobody waits for, so that
+// Close waits for it. After Close has begun, f does not run.
+func (e *Engine) background(f func()) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ctx.Err() != nil {
+		return
+	}
+	e.setups.Add(1)
+	go func() {
+		defer e.setups.Done()
+		f()
+	}()
+}
+
 // Close stops every model and module that Saya started.
 func (e *Engine) Close() {
 	e.CancelTuning()
@@ -242,6 +258,9 @@ func (e *Engine) Close() {
 	e.mu.Lock()
 	e.mu.Unlock()
 	e.tunes.Wait()
+	// Setups and downloads end soon after the cancellation; one may still be
+	// writing a file or starting a model, which the next step waits for.
+	e.setups.Wait()
 	// No new startup can pass the context check under mu after cancellation.
 	// Drain starts before collecting stop callbacks or closing the log directory.
 	e.starts.Wait()

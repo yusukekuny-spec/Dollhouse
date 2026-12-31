@@ -753,6 +753,10 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 	})
 	mux.HandleFunc("GET /open", e.openWindow)
 	mux.HandleFunc("POST /control/window", e.control(func(w http.ResponseWriter, r *http.Request) {
+		if e.ctx.Err() != nil { // a window now would only see Saya stop
+			fail(w, http.StatusServiceUnavailable, "Saya is stopping.")
+			return
+		}
 		reply(w, http.StatusOK, map[string]string{"address": e.WindowAddress()})
 	}))
 	mux.HandleFunc("POST /control/quit", e.control(func(w http.ResponseWriter, r *http.Request) { done(w, nil); go quit() }))
@@ -774,17 +778,17 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 	api("GET /api/live", e.live)
 	api("POST /api/begin", func(w http.ResponseWriter, r *http.Request) {
 		if b, ok := read[struct{ Entry, Variant string }](w, r); ok {
-			go e.Begin(b.Entry, b.Variant)
+			e.background(func() { e.Begin(b.Entry, b.Variant) })
 			done(w, nil)
 		}
 	})
 	api("POST /api/get", func(w http.ResponseWriter, r *http.Request) {
 		if b, ok := read[struct{ Entry, Variant string }](w, r); ok {
-			go func() {
+			e.background(func() {
 				if _, err := e.Get(b.Entry, b.Variant); err != nil && !errors.Is(err, context.Canceled) {
 					e.note("problem", "The download did not finish: %v.", err)
 				}
-			}()
+			})
 			done(w, nil)
 		}
 	})
