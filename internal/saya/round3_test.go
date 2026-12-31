@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"syscall"
@@ -134,4 +136,95 @@ func TestLostEngineKnowsABrokenConnection(t *testing.T) {
 			t.Errorf("lostEngine(%v) = %v, want %v", c.err, got, c.lost)
 		}
 	}
+}
+
+// A lease that needs a model which is writing a reply waits for the reply
+// with the room given back, so other loads go on meanwhile, and without
+// marking the model as leaving, so it keeps answering. Once the reply is
+// done, the lease gets its memory (L2-L1, L4-M5).
+func TestLeaseWaitsForABusyModelOutsideTheRoom(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenGGUF)
+	if err := e.Load(ggufID); err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.hold(context.Background(), ggufID) // a reply that is being written
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		l   *lease
+		err error
+	}
+	got := make(chan result, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		l, err := e.Lease(ctx, "", 12000, 0, time.Minute)
+		got <- result{l, err}
+	}()
+	time.Sleep(time.Second)
+	free := e.tryRoom()
+	if free {
+		e.giveRoom()
+	}
+	e.mu.Lock()
+	state := r.state
+	e.mu.Unlock()
+	if !free {
+		t.Error("the lease holds the room while it waits for the reply")
+	}
+	if state != "ready" {
+		t.Errorf("the model is %q while the lease waits, so new requests to it wait too", state)
+	}
+	e.release(r)
+	select {
+	case res := <-got:
+		if res.err != nil {
+			t.Fatalf("the lease was refused once the reply was done: %v", res.err)
+		}
+		e.EndLease(res.l.ID, "")
+	case <-time.After(15 * time.Second):
+		t.Fatal("the lease did not get its memory after the reply was done")
+	}
+}
+
+// A module that asks for memory held by a model that stays busy is told so
+// with 409 and when to ask again, within the time it said it would wait.
+func TestLeaseForABusyModelAnswersConflict(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenGGUF)
+	if err := e.Load(ggufID); err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.hold(context.Background(), ggufID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.release(r)
+	s := httptest.NewServer(e.ForUser(func() {}))
+	defer s.Close()
+	m, _ := e.module("aria")
+	m.VRAM = 20000
+	e.SaveModule(m)
+	key, _ := e.NewKey("aria")
+	begin := time.Now()
+	code, body, header := askWithHeader(t, s.URL+"/saya/v1/lease", `{"vram_mib":12000,"wait_seconds":2}`, key)
+	if took := time.Since(begin); code != 409 || header.Get("Retry-After") == "" || took > 10*time.Second {
+		t.Errorf("after %v: %d %s (Retry-After %q)", took, code, strings.TrimSpace(body), header.Get("Retry-After"))
+	}
+}
+
+// askWithHeader posts a module's request and also gives the answer's header.
+func askWithHeader(t *testing.T, address, body, key string) (int, string, http.Header) {
+	t.Helper()
+	r, _ := http.NewRequest(http.MethodPost, address, strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+key)
+	a, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Body.Close()
+	b, _ := io.ReadAll(a.Body)
+	return a.StatusCode, string(b), a.Header
 }

@@ -98,7 +98,7 @@ Send the module key as `Authorization: Bearer KEY` or `X-Api-Key: KEY`. Paths be
 
 For non-streaming structured chat, Saya checks every choice, including required or named function calls. Object checks cover required keys and nested objects up to 32 levels. They do not implement all of JSON Schema. A failed check may trigger one corrective retry. Validate the returned data in your client, including when `X-Saya-Shape` is missing or reports a miss.
 
-Lease example: `{"vram_mib":4096,"ram_mib":2048,"seconds":600,"wait_seconds":30}`. The default duration is 600 seconds. The default wait for memory is 120 seconds, capped at 3600. Choose a client timeout longer than that wait. On HTTP 409, inspect the error and honor `Retry-After: 10` before retrying a temporary conflict.
+Lease example: `{"vram_mib":4096,"ram_mib":2048,"seconds":600,"wait_seconds":30}`. The default duration is 600 seconds. The default wait for memory is 120 seconds, capped at 300. Choose a client timeout longer than that wait. While a lease waits for a model to finish a reply, other models still load and the model keeps answering; when the reply is not done within the wait, the answer is HTTP 409. On HTTP 409, inspect the error and honor `Retry-After: 10` before retrying a temporary conflict.
 
 Each module can hold one lease within its configured memory limits. Renew leases before expiry, up to 15 minutes per grant. Reconnect and request a new lease after a restart. Modules cannot start, stop or relay requests to other modules through Saya.
 

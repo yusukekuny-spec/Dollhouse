@@ -11,6 +11,11 @@ import (
 	"dollhouse/engine/internal/llama"
 )
 
+// longestLeaseWait is how long, in seconds, a module may wait for a promise
+// of memory: long enough for a reply to finish, short enough that a module
+// asking cannot keep models from loading for long.
+const longestLeaseWait = 300
+
 // lease is memory promised to a module.
 type lease struct {
 	ID     string    `json:"id"`
@@ -75,14 +80,27 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 			return nil, err
 		}
 	}
-	if err := e.takeRoom(ctx); err != nil {
-		return nil, errors.New("Saya is busy tuning or loading; try again soon")
-	}
-	defer e.giveRoom() // also keeps two requests from passing the check below together
-	if capped {
-		if err := e.mayLease(module, vram, ram); err != nil {
-			return nil, err
+	// The room also keeps two requests from passing the check below together.
+	// It is given back while the lease waits for a model to finish a reply,
+	// and taken again after; held says whether it is held now.
+	held := false
+	take := func() error {
+		if err := e.takeRoom(ctx); err != nil {
+			return errors.New("Saya is busy tuning or loading; try again soon")
 		}
+		held = true
+		if capped {
+			return e.mayLease(module, vram, ram)
+		}
+		return nil
+	}
+	defer func() {
+		if held {
+			e.giveRoom()
+		}
+	}()
+	if err := take(); err != nil {
+		return nil, err
 	}
 	if vram > 0 {
 		if err := e.refreshDevices(ctx); err != nil {
@@ -150,11 +168,27 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 			cp := *l
 			return &cp, nil
 		}
+		busy := victim.busy > 0
 		e.mu.Unlock()
+		if busy {
+			// A model that is writing a reply is waited for with the room
+			// given back, so that other loads go on meanwhile, and it is not
+			// marked as leaving, so that it keeps taking requests until the
+			// lease can really have its memory. The plan is made again after.
+			e.giveRoom()
+			held = false
+			if err := e.untilIdle(ctx, victim); err != nil {
+				return nil, fmt.Errorf("%s is still busy; try again when it is done", victim.name)
+			}
+			if err := take(); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		before, freed := e.freeOn(waitOn, victim)
-		// Not bounded by evictWait: the lease's own context is the bound,
-		// since whoever asks for the memory chose how long to wait for it.
-		if err := e.evict(ctx, victim, "to make room for "+e.who(module)); err != nil {
+		// Bounded as everywhere else: a reply that slips in after the check
+		// above could keep the model busy while the room is held.
+		if err := e.evictWithin(ctx, victim, "to make room for "+e.who(module)); err != nil {
 			return nil, fmt.Errorf("%s is still busy; try again when it is done", victim.name)
 		}
 		moved = append(moved, victim.id)
@@ -193,6 +227,23 @@ func (e *Engine) promiseLocked(l *lease) {
 		e.ramBase = e.ramUsedLocked()
 	}
 	e.leases = append(e.leases, l)
+}
+
+// untilIdle waits until a model is not writing a reply, or is unloaded, or ctx ends.
+func (e *Engine) untilIdle(ctx context.Context, r *running) error {
+	for {
+		e.mu.Lock()
+		idle := r.busy == 0 || r.state != "ready"
+		e.mu.Unlock()
+		if idle {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 func (e *Engine) mayLease(module string, vram, ram int) error {

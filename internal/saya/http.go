@@ -464,7 +464,7 @@ func (e *Engine) forModules(network bool) http.Handler {
 		if b.Wait <= 0 {
 			b.Wait = 120
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(min(b.Wait, 3600))*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(min(b.Wait, longestLeaseWait))*time.Second)
 		defer cancel()
 		l, err := e.ModuleLease(ctx, m.ID, b.VRAM, b.RAM, time.Duration(min(b.Seconds, longestLease))*time.Second)
 		if err != nil {
