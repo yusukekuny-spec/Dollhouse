@@ -215,10 +215,12 @@ func (e *Engine) Snapshot() Snapshot {
 		}
 	}
 	for _, l := range e.leases {
-		s.Leases = append(s.Leases, *l)
+		x := *l
+		x.Card = e.leaseCardLocked(l) // where its card is in the list now
+		s.Leases = append(s.Leases, x)
 		s.Computer.Leased += l.RAM
-		if l.Card >= 0 && l.Card < len(usable) {
-			usable[l.Card].Leased += l.VRAM
+		if x.Card >= 0 && x.Card < len(usable) {
+			usable[x.Card].Leased += l.VRAM
 		}
 	}
 	add := func(m library.Model, server *Server) {

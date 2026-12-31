@@ -91,7 +91,7 @@ type Engine struct {
 	models       []library.Model
 	running      map[string]*running
 	leases       []*lease
-	bases        map[int]int // memory other programs used on a card before the first lease
+	bases        map[cardID]int // memory other programs used on a card before the first lease
 	ramBase      int         // system memory, in MiB, other programs used before the first system lease
 	links        map[string]*link
 	prefixes     map[string]*prefixTrack // stable-prefix accounting, by module and model; see prefix.go
@@ -158,7 +158,7 @@ func openEngine(home Home, source machine.Source, readOnly bool) (*Engine, error
 		})
 	}
 	e := &Engine{Home: home, readOnly: readOnly, Runtime: llama.Runtime{Dir: home.Engines()}, source: source, state: st, room: make(chan struct{}, 1),
-		running: map[string]*running{}, unfit: map[string][]Unfit{}, bases: map[int]int{}, links: map[string]*link{}, jobs: map[string]*Job{},
+		running: map[string]*running{}, unfit: map[string][]Unfit{}, bases: map[cardID]int{}, links: map[string]*link{}, jobs: map[string]*Job{},
 		prefixes:   map[string]*prefixTrack{},
 		strataBase: strata.New(), fair: &fair{}, last: time.Now(), door: newDoor()}
 	e.Packs = basalt.Runtime{Dir: home.Engines(), Libraries: e.Runtime.Folder("cuda13")}
@@ -681,7 +681,7 @@ func (e *Engine) owedLocked(card int) int {
 	}
 	promised := 0
 	for _, l := range e.leases {
-		if l.Card == card {
+		if e.leaseCardLocked(l) == card {
 			promised += l.VRAM
 		}
 	}
@@ -692,7 +692,7 @@ func (e *Engine) owedLocked(card int) int {
 		return promised // a card that is not seen now gives nothing back
 	}
 	d := e.devices[card]
-	taken := max(0, d.Total-d.Free-e.oursLocked(card)-e.bases[card])
+	taken := max(0, d.Total-d.Free-e.oursLocked(card)-e.bases[idOf(d)])
 	return max(0, promised-taken)
 }
 
@@ -704,7 +704,7 @@ func (e *Engine) ramOwedLocked() int {
 	promised := 0
 	for _, l := range e.leases {
 		promised += l.RAM
-		if e.sharedLocked(l.Card) {
+		if e.sharedLocked(e.leaseCardLocked(l)) {
 			promised += l.VRAM
 		}
 	}

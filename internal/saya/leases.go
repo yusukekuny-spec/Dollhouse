@@ -15,10 +15,30 @@ import (
 type lease struct {
 	ID     string    `json:"id"`
 	Module string    `json:"module"`
-	Card   int       `json:"card"` // position in Engine.devices, -1 for none
+	Card   int       `json:"card"` // position in Engine.devices when it was made, -1 for none
 	VRAM   int       `json:"vram"`
 	RAM    int       `json:"ram"`
 	Until  time.Time `json:"until"` // zero: until it is given back
+	on     cardID    // the card it is on, which a new list of cards finds again
+}
+
+// cardID tells a card from the others whatever its position in the list:
+// the list can come back shorter or in another order, after a driver
+// problem for example.
+type cardID struct {
+	ID, Name string
+	Total    int
+}
+
+func idOf(d llama.Device) cardID { return cardID{d.ID, d.Name, d.Total} }
+
+// leaseCardLocked is where a promise's card is in the list now, or -1 when
+// it is on no card or its card is not seen any more.
+func (e *Engine) leaseCardLocked(l *lease) int {
+	if l.on == (cardID{}) {
+		return l.Card // made with no card, or by hand in a test
+	}
+	return slices.IndexFunc(e.devices, func(d llama.Device) bool { return idOf(d) == l.on })
 }
 
 // Lease promises memory to a module, unloading or shrinking models if it must.
@@ -161,10 +181,14 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 // module takes later is told from what it has yet to take. Graphics memory
 // on a card that uses the computer's own memory is system memory.
 func (e *Engine) promiseLocked(l *lease) {
-	if l.VRAM > 0 && !slices.ContainsFunc(e.leases, func(x *lease) bool { return x.Card == l.Card }) {
-		e.bases[l.Card] = max(0, e.devices[l.Card].Total-e.devices[l.Card].Free-e.oursLocked(l.Card))
+	if l.VRAM > 0 && l.Card >= 0 && l.Card < len(e.devices) {
+		d := e.devices[l.Card]
+		l.on = idOf(d)
+		if !slices.ContainsFunc(e.leases, func(x *lease) bool { return x.VRAM > 0 && e.leaseCardLocked(x) == l.Card }) {
+			e.bases[l.on] = max(0, d.Total-d.Free-e.oursLocked(l.Card))
+		}
 	}
-	system := func(x *lease) bool { return x.RAM > 0 || x.VRAM > 0 && e.sharedLocked(x.Card) }
+	system := func(x *lease) bool { return x.RAM > 0 || x.VRAM > 0 && e.sharedLocked(e.leaseCardLocked(x)) }
 	if system(l) && !slices.ContainsFunc(e.leases, system) {
 		e.ramBase = e.ramUsedLocked()
 	}
@@ -351,7 +375,7 @@ func (e *Engine) roomToGrowLocked(r *running) bool {
 	mine := 0
 	for name, mib := range r.cards {
 		card := e.placeLocked(name)
-		if mib > 0 && card >= 0 && slices.ContainsFunc(e.leases, func(l *lease) bool { return l.Card == card }) {
+		if mib > 0 && card >= 0 && slices.ContainsFunc(e.leases, func(l *lease) bool { return e.leaseCardLocked(l) == card }) {
 			return false
 		}
 		mine += mib

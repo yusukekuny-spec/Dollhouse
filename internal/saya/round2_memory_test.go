@@ -67,7 +67,7 @@ func TestAdvLlamaNamesOnThePackCardList(t *testing.T) {
 		t.Errorf("the llama.cpp model's 15000 MiB on the card count as %d", got)
 	}
 	e.leases = []*lease{{ID: "l", Card: 0, VRAM: 6000}} // not taken yet
-	e.bases = map[int]int{0: 500}
+	e.bases = map[cardID]int{idOf(e.devices[0]): 500}
 	if owed := e.owedLocked(0); owed != 6000 {
 		t.Errorf("the card owes %d MiB, want the 6000 promised", owed)
 	}
@@ -86,7 +86,7 @@ func TestAdvWarmLoadFitMatchesLaunch(t *testing.T) {
 		e := Engine{
 			models:  []library.Model{{ID: "m", Name: "M", Info: gguf.Info{Size: 10000 << 20}}},
 			devices: []llama.Device{{ID: "Vulkan0", Name: "RX", Total: 24560, Free: 23000}},
-			bases:   map[int]int{0: 1560},
+			bases:   map[cardID]int{{"Vulkan0", "RX", 24560}: 1560},
 		}
 		if owed > 0 {
 			e.leases = []*lease{{ID: "l", Card: 0, VRAM: owed}} // not taken yet
@@ -114,7 +114,7 @@ func TestAdvWarmLoadFitMatchesLaunch(t *testing.T) {
 // the module has taken its 30 GiB, the free memory says so by itself, and it
 // is not counted twice (L1-M4, round 2's memory item 2).
 func TestUnusedSystemPromisesCountAgainstFreeMemory(t *testing.T) {
-	e := Engine{bases: map[int]int{}}
+	e := Engine{bases: map[cardID]int{}}
 	e.computer.Memory = machine.Memory{Total: 64 << 30, Available: 40 << 30}
 	p := e.planLeaseLocked(0, 30<<10)
 	if p == nil {
@@ -145,7 +145,7 @@ func TestSharedCardPromisesComeFromOnePool(t *testing.T) {
 	e := Engine{
 		devices: []llama.Device{{ID: "CUDA0", Name: "GB10", Total: pool, Free: 118000}},
 		leases:  []*lease{{ID: "v", Card: 0, VRAM: 100000}}, // not taken yet
-		bases:   map[int]int{0: pool - 118000},
+		bases:   map[cardID]int{{"CUDA0", "GB10", pool}: pool - 118000},
 		ramBase: pool - 118000, // what other programs used when the promise was made
 	}
 	e.computer.Memory = machine.Memory{Total: pool << 20, Available: 118000 << 20}
@@ -159,5 +159,33 @@ func TestSharedCardPromisesComeFromOnePool(t *testing.T) {
 	}
 	if p := e.planLeaseLocked(10000, 0); p == nil {
 		t.Error("10000 MiB of graphics memory are refused, with 18000 MiB of the pool still free")
+	}
+}
+
+// A promise keeps its card's identity, not its position in the list, so it
+// stays with its card when the list changes, for example after a driver
+// reset (L1-M9, L4-M8, round 2's memory item 3).
+func TestLeaseFollowsItsCardWhenTheListChanges(t *testing.T) {
+	a := llama.Device{ID: "Vulkan0", Name: "first", Total: 24560, Free: 24000}
+	b := llama.Device{ID: "Vulkan1", Name: "second", Total: 24560, Free: 24000}
+	e := Engine{devices: []llama.Device{a, b}, bases: map[cardID]int{}}
+	e.promiseLocked(&lease{ID: "l", Card: 1, VRAM: 20000}) // on b, not taken yet
+	if p := e.planLeaseLocked(20000, 0); p == nil || p.card != 0 {
+		t.Fatalf("with both cards seen, the second promise belongs on a: %+v", p)
+	}
+	e.devices = []llama.Device{b} // a is not seen any more; b is now position 0
+	if owed := e.owedLocked(0); owed != 20000 {
+		t.Errorf("b owes %d MiB, want the 20000 promised on it", owed)
+	}
+	if p := e.planLeaseLocked(20000, 0); p != nil {
+		t.Errorf("a second 20000 MiB promise was made on b's 24560 MiB: %+v", p)
+	}
+	e.devices = []llama.Device{a, b} // a is back in front
+	if owedA, owedB := e.owedLocked(0), e.owedLocked(1); owedA != 0 || owedB != 20000 {
+		t.Errorf("a owes %d MiB and b %d MiB, want 0 and 20000", owedA, owedB)
+	}
+	e.devices = []llama.Device{a} // b is gone: nothing is owed on a for it
+	if owed := e.owedLocked(0); owed != 0 {
+		t.Errorf("a owes %d MiB promised on b", owed)
 	}
 }

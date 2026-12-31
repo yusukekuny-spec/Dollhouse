@@ -150,7 +150,7 @@ Five reviewers read the branch at `ad0d5b0` as an administrator, a quality check
 - **Strata is stopped when it answers but never loads,** after an hour (`strataLoadLimit`), and Saya falls back to llama.cpp. Test: `strata_load_test.go`.
 - **`strata.Install` keeps partial downloads** beside the version folder and carries on with a Range request. Test: `internal/adapter/strata/install_test.go`.
 - **Programs Saya starts get proxy and CA settings.** `OPENAI_` variables still don't pass. Test: `TestChildEnvKeepsProxies`.
-- **The reviewer tests run.** The 16 round 2 tests that pass moved into their packages (`round2_*_test.go`). The 3 for problems still open are in `internal/saya/adversarial_open_test.go` behind the `adversarial` build tag, so they keep compiling: `go test -tags adversarial ./internal/saya/`. `TestAdvWarmLoadFitMatchesLaunch` was rewritten to check that the two tests agree; as written it relied on the old bug.
+- **The reviewer tests run.** The 16 round 2 tests that pass moved into their packages (`round2_*_test.go`). The 3 for problems still open are in `internal/saya/adversarial_open_test.go` behind the `adversarial` build tag, so they keep compiling: `go test -tags adversarial ./internal/saya/`. (The second review fixed all three; they now run with the other tests, and the file and its build tag are gone.) `TestAdvWarmLoadFitMatchesLaunch` was rewritten to check that the two tests agree; as written it relied on the old bug.
 - **One 30-second unload limit:** `evictWait` and `evictWithin` replace five copies with one message. The unload in `lease` keeps no limit of its own, because the request's own time limit bounds it.
 - **When 8411 is taken, Saya says which port it uses,** and the help and README say the network port is the next one. Test: `run_test.go`.
 
@@ -168,7 +168,7 @@ Five reviewers read the branch at `ad0d5b0` as an administrator, a quality check
 1. **Tuning while requests wait.** A user-started tuning refuses requests for the whole 22-question suite, twice. Keep that for clean measurements, or let requests through between questions, which means counting the suite's model as using memory while it gives the room away.
 2. **The restored `internal/saya/quality.go`** is reached only by its tests. Delete it, or wire it in as a second gate.
 3. **`Archive.zip` at the root** is an older copy than the one imported in `569f5a6`. Delete it from the branch, or rename it with its date.
-4. **Memory counting left from round 2:** a lease keeps its card's position in a list that can change; cards that share system memory can have it promised twice; `launch` ignores system memory promised to modules once a card exists; unused system promises are not taken off what is free. The second review fixed the second and the last of these (F-10, F-09).
+4. **Memory counting left from round 2:** a lease keeps its card's position in a list that can change; cards that share system memory can have it promised twice; `launch` ignores system memory promised to modules once a card exists; unused system promises are not taken off what is free. The second review fixed the first, the second and the last of these (F-11, F-10, F-09).
 5. **Engine port race:** another account could bind an engine's port between Saya choosing it and the engine starting. A real fix is Unix sockets for engines.
 6. **Caldera's Python packages** are installed by version, not by hash. Pinning them needs a lock file built against Caldera's repository.
 7. **An old certificate authority without name limits** is reused so other computers keep trusting it. Replacing it means trusting Saya again on each of them.
@@ -182,5 +182,5 @@ Not done in round 3: the three extra tests suggested in `docs/adversarial-tests/
 - `go build ./...`, `go vet ./...` and `go vet -tags adversarial ./...`: clean.
 - `go test -race` on every package except `internal/saya`: all pass, including the new tests in `cmd/saya`, `internal/adapter/strata`, `internal/gguf` and `internal/llama`.
 - `go test ./internal/saya/` (no race checker, about 260 seconds), two full runs. The first found one failure, `TestCrashWhileUnloadWaitsIsNoticed`, caused by a round 3 change to `evict`; that change was narrowed (see Low above) and the test passes. The second run failed `TestAutoTuningDoesNotChurn` once ("tuning did not try again after five quiet minutes"); it passed 8 of 8 runs alone and 40 of 40 with four copies running at once, so it looks timing-dependent rather than broken. Keep an eye on it. A third full run on the pushed code passed with no failures.
-- `go test -tags adversarial ./internal/saya/`: the three tests for open problems fail, as they should.
+- `go test -tags adversarial ./internal/saya/`: the three tests for open problems fail, as they should. (They pass since the second review, which moved them to the round 2 test files.)
 - Not run: `scripts/package.sh` end to end, a real browser opening the launcher page, anything on a real graphics card.
