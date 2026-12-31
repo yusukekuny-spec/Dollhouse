@@ -7,6 +7,8 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
+import saya_worker
 from saya_worker import Refused, Worker, command, describe, endpoint
 
 WORKER = Path(__file__).with_name("saya_worker.py")
@@ -276,6 +278,20 @@ class AnswerTests(Served):
 
 
 class WorkerTests(unittest.TestCase):
+    # A kit's client talks to the address Saya wrote into its module.json;
+    # without a kit, or with an address that is not loopback, it uses 8411.
+    def test_kit_address(self):
+        with tempfile.TemporaryDirectory() as d:
+            here = Path(d)/"saya_worker.py"
+            with mock.patch.object(saya_worker, "__file__", str(here)):
+                self.assertEqual(saya_worker.kit_address(), "http://127.0.0.1:8411")
+                (here.parent/"module.json").write_text(json.dumps({"schema": 1, "saya_url": "http://127.0.0.1:8421"}))
+                self.assertEqual(saya_worker.kit_address(), "http://127.0.0.1:8421")
+                (here.parent/"module.json").write_text(json.dumps({"saya_url": "http://10.0.0.5:8411"}))
+                self.assertEqual(saya_worker.kit_address(), "http://127.0.0.1:8411")
+                (here.parent/"module.json").write_text("[1]")
+                self.assertEqual(saya_worker.kit_address(), "http://127.0.0.1:8411")
+
     def test_local(self):
         self.assertEqual(endpoint("http://127.0.0.1:8421/v1"), ("127.0.0.1", 8421))
         for u in ("http://example.org:8411", "http://127.0.0.1:1/other", "http://u@127.0.0.1:1"):

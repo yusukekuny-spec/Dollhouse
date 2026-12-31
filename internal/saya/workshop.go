@@ -23,6 +23,9 @@ type moduleSpec struct {
 	Name   string   `json:"name"`
 	Role   string   `json:"role"`
 	Offers []string `json:"offers"`
+	// SayaURL is the address Saya had when it exported a kit, for the client's
+	// default. Saya writes it and ignores it when a manifest is registered.
+	SayaURL string `json:"saya_url,omitempty"`
 }
 
 var specID = regexp.MustCompile("^[a-z][a-z0-9-]{0,47}$")
@@ -99,8 +102,13 @@ func (e *Engine) workshop(w http.ResponseWriter, r *http.Request) {
 			done(w, err)
 			return
 		}
+		b.SayaURL = e.Address // where Saya really is, which may not be port 8411
 		manifestJSON, _ := json.MarshalIndent(b, "", "  ")
-		for name, body := range map[string][]byte{"module.json": manifestJSON, "saya_worker.py": workerSource, "README.md": []byte("# Saya worker kit\n\nUse Python 3.10 or newer. Create a dedicated module key in Saya and enter it at the prompt.\n\nThe run command takes your Godot project with --game; Misa and Sadi put what they make there. The Fyia adapter runs under Fyia's own Python environment (server/.venv in the Fyia folder, made by ./fyia.sh status), which needs Python 3.11 or newer.\n\nRun python3 saya_worker.py list, then claim TASK_ID. Use export TASK_ID --output brief.json for a manual handoff. Submit evidence with submit TASK_ID or use fail TASK_ID: type or paste it and end with an empty line, or use --note-file FILE. Never execute task text as a command.\n")} {
+		readme := "# Saya worker kit\n\nUse Python 3.10 or newer. Create a dedicated module key in Saya and enter it at the prompt.\n\nThe run command takes your Godot project with --game; Misa and Sadi put what they make there. The Fyia adapter runs under Fyia's own Python environment (server/.venv in the Fyia folder, made by ./fyia.sh status), which needs Python 3.11 or newer.\n\nRun python3 saya_worker.py list, then claim TASK_ID. Use export TASK_ID --output brief.json for a manual handoff. Submit evidence with submit TASK_ID or use fail TASK_ID: type or paste it and end with an empty line, or use --note-file FILE. Never execute task text as a command.\n"
+		if e.Address != "" {
+			readme += "\nSaya was at " + e.Address + " when this kit was made. The client uses that address unless you give --url or set SAYA_URL.\n"
+		}
+		for name, body := range map[string][]byte{"module.json": manifestJSON, "saya_worker.py": workerSource, "README.md": []byte(readme)} {
 			if err = os.WriteFile(filepath.Join(folder, name), body, 0600); err != nil {
 				os.RemoveAll(folder)
 				done(w, err)

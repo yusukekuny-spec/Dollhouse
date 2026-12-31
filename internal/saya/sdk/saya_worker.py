@@ -35,6 +35,18 @@ class Refused(ValueError):
             super().__init__("Saya answered with HTTP %d and no message the worker can read. Check the address and that Saya is running." % status)
 
 
+
+def kit_address():
+    # The address Saya wrote into this kit's module.json, when it is a kit.
+    try:
+        with open(Path(__file__).resolve().with_name("module.json")) as f:
+            url = json.load(f)["saya_url"]
+        endpoint(url)
+        return url
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return "http://127.0.0.1:8411"
+
+
 class Worker:
     def __init__(self, address, key):
         self.host, self.port = endpoint(address)
@@ -259,7 +271,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["list", "claim", "submit", "fail", "export", "run"])
     parser.add_argument("id", nargs="?")
-    parser.add_argument("--url", default=os.getenv("SAYA_URL", "http://127.0.0.1:8411"))
+    parser.add_argument("--url", default=os.getenv("SAYA_URL") or kit_address())
     parser.add_argument("--output")
     parser.add_argument("--repo")
     parser.add_argument("--input")
