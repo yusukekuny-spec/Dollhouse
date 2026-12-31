@@ -21,6 +21,21 @@ def endpoint(url):
     return u.hostname, u.port
 
 
+class Refused(ValueError):
+    """Saya answered with an error. status is the HTTP status; reason is the word that says which refusal."""
+
+    def __init__(self, status, value):
+        error = value.get("error") if isinstance(value, dict) else None
+        message = error.get("message") if isinstance(error, dict) else error if isinstance(error, str) else ""
+        self.status = status
+        self.reason = value.get("reason", "") if isinstance(value, dict) and isinstance(value.get("reason"), str) else ""
+        if message:
+            label = "HTTP %d, %s" % (status, self.reason) if self.reason else "HTTP %d" % status
+            super().__init__("Saya refused this (%s): %s" % (label, message))
+        else:
+            super().__init__("Saya answered with HTTP %d and no message the worker can read. Check the address and that Saya is running." % status)
+
+
 class Worker:
     def __init__(self, address, key):
         self.host, self.port = endpoint(address)
@@ -36,9 +51,15 @@ class Worker:
                 "Authorization": "Bearer " + self.key,
                 "Content-Type": "application/json"})
             res = conn.getresponse()
-            value = json.loads(res.read(33554432))
+            body = res.read(33554432)
+            try:
+                value = json.loads(body)
+            except ValueError:
+                value = None
             if res.status != 200:
-                raise ValueError(value.get("error", {}).get("message", "Request failed"))
+                raise Refused(res.status, value)
+            if not isinstance(value, dict) or not isinstance(value.get("items"), list):
+                raise ValueError("Saya sent an answer the worker cannot read (HTTP %d)." % res.status)
             return value["items"]
         finally:
             conn.close()

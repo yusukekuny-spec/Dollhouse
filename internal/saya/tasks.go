@@ -41,6 +41,20 @@ type workRequest struct {
 	Note     string
 }
 
+// boardError is a refusal that a worker can act on: the HTTP status says what
+// kind (403 key or permission, 404 unknown task, 409 state conflict, 507 full)
+// and reason says which, in a word a program can test.
+type boardError struct {
+	status       int
+	reason, text string
+}
+
+func (b *boardError) Error() string { return b.text }
+
+func refuse(status int, reason, text string) error {
+	return &boardError{status: status, reason: reason, text: text}
+}
+
 func (e *Engine) readBoard() ([]assignment, error) {
 	var jobs []assignment
 	data, err := os.ReadFile(filepath.Join(string(e.Home), "work.json"))
@@ -48,18 +62,18 @@ func (e *Engine) readBoard() ([]assignment, error) {
 		return []assignment{}, nil
 	}
 	if err != nil || json.Unmarshal(data, &jobs) != nil {
-		return nil, errors.New("cannot read work.json, file preserved")
+		return nil, refuse(500, "storage", "Saya cannot read the task board file work.json. The file was left as it is.")
 	}
 	return jobs, nil
 }
 
 func (e *Engine) writeBoard(jobs []assignment) error {
 	if e.readOnly {
-		return errors.New("read-only workspace")
+		return refuse(500, "read_only", "This Saya cannot save tasks, because it was opened only to look.")
 	}
 	data, err := json.Marshal(jobs)
 	if err != nil || len(data) > 32<<20 {
-		return errors.New("work history exceeds 32 MiB")
+		return refuse(507, "capacity", "The task board has reached its 32 MiB limit, so this change was not saved.")
 	}
 	f, err := os.CreateTemp(string(e.Home), ".work-*")
 	if err != nil {
@@ -97,13 +111,13 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 	if worker == "" {
 		p, err = projectRead(filepath.Join(string(e.Home), "projects"), b.Project)
 		if err != nil {
-			return nil, err
+			return nil, refuse(404, "unknown_project", "Saya cannot open this project. It may have been removed, or its file may be damaged.")
 		}
 		if b.Action != "list" && b.Action != "cancel" && (p.Archived || p.Revision != b.Revision) {
-			return nil, errors.New("restore or reopen the current project revision")
+			return nil, refuse(409, "stale_revision", "This project was archived or changed since you opened it. Restore it, or open it again, and try once more.")
 		}
 	} else if b.Action != "list" && b.Action != "claim" && b.Action != "submit" && b.Action != "fail" {
-		return nil, errors.New("worker action not allowed")
+		return nil, refuse(403, "forbidden", "A module can only list, claim, submit and fail its tasks. The owner sends, accepts and cancels them.")
 	}
 	e.mu.Lock()
 	locked := true
@@ -116,7 +130,7 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 	if worker != "" {
 		m, ok := e.moduleLocked(worker)
 		if !ok || m.KeyHash == "" || m.KeyHash != hashKey(key) {
-			return nil, errors.New("use the current dedicated module key")
+			return nil, refuse(403, "child_key", "The task board needs this module's own key, made on its tab in Saya. The key Saya gives a program it starts does not open the board.")
 		}
 	}
 	allowed := func(j assignment) bool {
@@ -139,18 +153,18 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 	}
 	if b.Action == "plan" {
 		if len(b.Items) == 0 || len(b.Items) > 100 || len(jobs)+len(b.Items) > 4096 {
-			return nil, errors.New("choose 1–100 tasks within the workspace limit")
+			return nil, refuse(400, "invalid", "Choose 1 to 100 tasks, within the workspace limit of 4,096.")
 		}
 		for n, x := range b.Items {
 			if b.Chain && n > 0 {
 				x.After = []string{jobs[len(jobs)-1].ID}
 			}
 			if strings.TrimSpace(x.Task) == "" || len(x.Task) > 16384 || strings.TrimSpace(x.Criteria) == "" || len(x.Criteria) > 4096 || len(x.Module) > 128 || !capabilityName.MatchString(x.Capability) || len(x.After) > 100 {
-				return nil, errors.New("each task needs a capability, a brief up to 16 KiB and acceptance criteria up to 4 KiB")
+				return nil, refuse(400, "invalid", "Each task needs a capability, a brief of up to 16 KiB and acceptance criteria of up to 4 KiB.")
 			}
 			for _, id := range x.After {
 				if !slices.ContainsFunc(jobs, func(j assignment) bool { return j.Project == p.ID && j.ID == id && j.State != "cancelled" }) {
-					return nil, errors.New("invalid prerequisite")
+					return nil, refuse(400, "invalid", "A prerequisite must be an open or accepted task of the same project.")
 				}
 			}
 			x.QA = ""
@@ -161,7 +175,7 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 		return nil, save()
 	}
 	if len(b.Note) > 16384 {
-		return nil, errors.New("limit the result to 16 KiB")
+		return nil, refuse(413, "too_large", "Keep the note under 16 KiB.")
 	}
 	for i := range jobs {
 		j := &jobs[i]
@@ -169,8 +183,8 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 			continue
 		}
 		if worker != "" {
-			if worker != j.Module || !allowed(*j) {
-				break
+			if err := e.workerMay(*j, worker, allowed); err != nil {
+				return nil, err
 			}
 		} else if j.Project != p.ID {
 			break
@@ -178,24 +192,27 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 		switch b.Action {
 		case "dispatch":
 			if j.State != "draft" && j.State != "failed" && j.State != "changes" {
-				return nil, errors.New("only draft or returned tasks can be sent")
+				return nil, refuse(409, "not_sendable", "Only a draft or a returned task can be sent.")
 			}
 			if !readyForWork(jobs, j.workItem) {
-				return nil, errors.New("accept all prerequisites before dispatch")
+				return nil, refuse(409, "prerequisites", "Accept every prerequisite of this task before you send it.")
 			}
 			m, ok := e.moduleLocked(j.Module)
 			if !ok || m.KeyHash == "" || !slices.Contains(e.state.Registry[j.Module].Offers, j.Capability) {
-				return nil, errors.New("configure this module, its key and its capability in Workshop first")
+				return nil, refuse(409, "not_configured", "Set up this module, its key and its capability in Workshop first.")
 			}
 			j.Bound, j.State, j.Revision = m.KeyHash, "queued", p.Revision
 		case "claim":
 			if j.State != "queued" {
-				return nil, errors.New("task already claimed or cancelled")
+				return nil, stateError(j.State, "This task was already claimed.")
 			}
 			j.State = "running"
 		case "submit", "fail":
-			if j.State != "running" || strings.TrimSpace(b.Note) == "" {
-				return nil, errors.New("claim first and include evidence")
+			if j.State != "running" {
+				return nil, stateError(j.State, "Claim this task before you report on it.")
+			}
+			if strings.TrimSpace(b.Note) == "" {
+				return nil, refuse(400, "missing_note", "Include the evidence or the error in the note.")
 			}
 			j.Evidence, j.State = b.Note, "review"
 			if b.Action == "fail" {
@@ -203,7 +220,7 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 			}
 		case "qa":
 			if j.State != "review" || j.Module == "reviewer" || j.QA != "" || len(jobs) >= 4096 {
-				return nil, errors.New("review unavailable")
+				return nil, refuse(409, "review_unavailable", "An independent review can be drafted once, for a submitted task that is not itself a review.")
 			}
 			j.QA = newID()
 			review := workItem{ID: j.QA, Project: p.ID, Revision: p.Revision, Module: "reviewer", Capability: "qa.review", State: "draft", Updated: now,
@@ -212,13 +229,16 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 			return nil, save()
 		case "accept", "return":
 			if b.Action == "accept" && j.QA != "" && !slices.ContainsFunc(jobs, func(x assignment) bool { return x.ID == j.QA && x.State == "accepted" }) {
-				return nil, errors.New("finish the independent QA review first, or return the task for changes")
+				return nil, refuse(409, "qa_pending", "Accept the independent review first, or return the task for changes.")
 			}
 			if b.Action == "return" {
 				j.QA = ""
 			}
-			if j.State != "review" || strings.TrimSpace(b.Note) == "" {
-				return nil, errors.New("review the evidence and record your verification")
+			if j.State != "review" {
+				return nil, refuse(409, "not_submitted", "This task has no submission to review.")
+			}
+			if strings.TrimSpace(b.Note) == "" {
+				return nil, refuse(400, "missing_note", "Record what you checked before you accept or return the task.")
 			}
 			j.Review, j.State = b.Note, "accepted"
 			if b.Action == "return" {
@@ -226,16 +246,47 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 			}
 		case "cancel":
 			if j.State == "accepted" || j.State == "cancelled" {
-				return nil, errors.New("task already closed")
+				return nil, refuse(409, "closed", "This task is already "+j.State+".")
 			}
 			j.State = "cancelled"
 		default:
-			return nil, errors.New("unknown task action")
+			return nil, refuse(400, "unknown_action", "Saya does not know this task action.")
 		}
 		j.Updated = now
 		return []workItem{j.workItem}, save()
 	}
-	return nil, errors.New("task unavailable")
+	return nil, refuse(404, "unknown_task", "There is no such task in this project.")
+}
+
+// workerMay says why a module may not touch a task, or nothing when it may.
+func (e *Engine) workerMay(j assignment, worker string, allowed func(assignment) bool) error {
+	switch {
+	case j.Module != worker || j.Bound == "":
+		return refuse(404, "unknown_task", "This task is not assigned to this module. List your tasks again.")
+	case j.State == "cancelled":
+		return refuse(409, "cancelled", "The owner cancelled this task. Stop work on it.")
+	case allowed(j):
+		return nil
+	}
+	if m, _ := e.moduleLocked(worker); m.KeyHash != j.Bound {
+		return refuse(403, "stale_key", "This task was sent to an older key of this module. Ask the owner to take it back and send it again.")
+	}
+	return refuse(409, "suspended", "This module no longer offers the task's capability, so the task waits until the owner adds it again.")
+}
+
+// stateError explains why a worker's step does not fit the task's state.
+func stateError(state, otherwise string) error {
+	switch state {
+	case "cancelled":
+		return refuse(409, "cancelled", "The owner cancelled this task. Stop work on it.")
+	case "queued":
+		return refuse(409, "not_claimed", "Claim this task before you report on it.")
+	case "draft", "changes":
+		return refuse(409, "not_sent", "This task waits for the owner to send it again.")
+	case "review", "accepted", "failed":
+		return refuse(409, "submitted", "This task was already reported on.")
+	}
+	return refuse(409, "conflict", otherwise)
 }
 
 func (e *Engine) taskAPI(w http.ResponseWriter, r *http.Request, m Module) {
@@ -245,7 +296,12 @@ func (e *Engine) taskAPI(w http.ResponseWriter, r *http.Request, m Module) {
 	}
 	rows, err := e.board(b, m.ID, secret(r))
 	if err != nil {
-		fail(w, 409, err.Error())
+		status, reason := 500, "storage"
+		var refused *boardError
+		if errors.As(err, &refused) {
+			status, reason = refused.status, refused.reason
+		}
+		reply(w, status, map[string]any{"error": map[string]any{"message": err.Error(), "type": "saya", "code": status}, "reason": reason})
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

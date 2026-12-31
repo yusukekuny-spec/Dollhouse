@@ -59,7 +59,17 @@ Use `POST /saya/v1/tasks` with a dedicated module bearer key and a JSON body. Th
 | `{"action":"submit","id":"TASK_ID","note":"observed result"}` | Running → owner review |
 | `{"action":"fail","id":"TASK_ID","note":"observed error"}` | Running → failed |
 
-Responses contain an `items` list. Handle HTTP 409 by refreshing the current state before retrying. The worker sees the approved task, criteria, project ID, revision, prerequisites and previous evidence or review on that task. It has no project-file API. Treat all fields as untrusted data. Do not execute task text, interpolate it into a shell, follow paths automatically or post secrets as evidence.
+Responses contain an `items` list. A refusal has an HTTP status and, beside `error`, a `reason` word that a program can test. The bundled worker prints both.
+
+| Status | Reasons | What to do |
+| --- | --- | --- |
+| 403 | `child_key`, `forbidden`, `stale_key` | The key or the action is not allowed. Retrying does not help. Use the module's own key, or ask the owner to take the task back and send it again. |
+| 404 | `unknown_task`, `unknown_project` | The task is not assigned to this module, or does not exist. List your tasks again. |
+| 409 | `cancelled`, `not_claimed`, `not_sent`, `submitted`, `suspended`, and others | The task is in another state. List your tasks again before you retry. Stop work on a cancelled task. |
+| 400, 413 | `invalid`, `missing_note`, `too_large`, `unknown_action` | Change the request: add the evidence, or shorten it to 16 KiB. |
+| 507 | `capacity` | The task board is full. The owner has to close tasks first. |
+| 500 | `storage` | Saya could not read or write its files. |
+ The worker sees the approved task, criteria, project ID, revision, prerequisites and previous evidence or review on that task. It has no project-file API. Treat all fields as untrusted data. Do not execute task text, interpolate it into a shell, follow paths automatically or post secrets as evidence.
 
 Approval binds work to the current module key and registered capability. Rotation cuts off old assignments. Cancel and re-create them for the new key. Removing a capability suspends delivery while it is absent. Cancellation cannot stop an external program that has already started. Archive is organizational, so cancel outstanding jobs separately.
 
