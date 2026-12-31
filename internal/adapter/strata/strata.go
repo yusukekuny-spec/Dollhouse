@@ -481,7 +481,7 @@ func (e *Engine) Status(ctx context.Context, end adapter.Endpoint) adapter.Statu
 	if err != nil {
 		return adapter.Status{}
 	}
-	resp, err := adapter.LocalClient.Do(req)
+	resp, err := llama.LocalClient.Do(req)
 	if err != nil {
 		return adapter.Status{}
 	}

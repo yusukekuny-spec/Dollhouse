@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"dollhouse/engine/internal/adapter"
+	"dollhouse/engine/internal/llama"
 )
 
 // sendTest asks the engine for one short answer. A health check is not enough:
@@ -34,7 +35,7 @@ func sendTest(ctx context.Context, end adapter.Endpoint, model string) (tokensPe
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+end.Key)
 	begin := time.Now()
-	resp, err := adapter.LocalClient.Do(req)
+	resp, err := llama.LocalClient.Do(req)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return 0, errors.New("the test message got no answer within 2 minutes")
