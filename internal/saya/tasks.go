@@ -130,15 +130,36 @@ func refuse(status int, reason, text string) error {
 	return &boardError{status: status, reason: reason, text: text}
 }
 
+// readBoard reads work.json. A damaged file is set aside under a dated name,
+// and the copy that the last good save kept takes its place, as for saya.json.
+// Callers hold projectMu.
 func (e *Engine) readBoard() ([]assignment, error) {
 	var jobs []assignment
-	data, err := os.ReadFile(filepath.Join(string(e.Home), "work.json"))
+	path := filepath.Join(string(e.Home), "work.json")
+	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return []assignment{}, nil
 	}
-	if err != nil || json.Unmarshal(data, &jobs) != nil {
+	if err != nil {
 		return nil, refuse(500, "storage", "Saya cannot read the task board file work.json. The file was left as it is.")
 	}
+	why := json.Unmarshal(data, &jobs)
+	if why == nil {
+		return jobs, nil
+	}
+	jobs = nil
+	back, err := os.ReadFile(path + ".bak")
+	if err != nil || json.Unmarshal(back, &jobs) != nil {
+		return nil, refuse(500, "storage", "The task board file work.json is damaged, and Saya has no good copy of it. The file was left as it is.")
+	}
+	damaged := path + ".damaged-" + time.Now().Format("20060102-150405")
+	if err := os.Rename(path, damaged); err != nil {
+		return nil, refuse(500, "storage", "The task board file work.json is damaged, and Saya could not set it aside. The file was left as it is.")
+	}
+	if err := e.putBoard(back); err != nil {
+		return nil, err
+	}
+	e.problem("The task board file work.json was damaged and was kept as "+filepath.Base(damaged)+". Saya went back to the copy from the last good save, so the latest task changes may be missing.", why)
 	return jobs, nil
 }
 
@@ -163,7 +184,15 @@ func (e *Engine) writeBoard(jobs []assignment, limit int) error {
 	if len(data) > limit {
 		return refuse(507, "capacity", fmt.Sprintf("The task board file has reached its %d MiB limit, so this change was not saved.", boardLimit>>20))
 	}
-	f, err := os.CreateTemp(string(e.Home), ".work-*")
+	return e.putBoard(data)
+}
+
+// putBoard writes work.json beside the old file first, and makes the old
+// file, which parsed when it was read, the backup work.json.bak.
+func (e *Engine) putBoard(data []byte) error {
+	dir := string(e.Home)
+	path := filepath.Join(dir, "work.json")
+	f, err := os.CreateTemp(dir, ".work-*")
 	if err != nil {
 		return err
 	}
@@ -172,8 +201,9 @@ func (e *Engine) writeBoard(jobs []assignment, limit int) error {
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	if err = os.Rename(f.Name(), filepath.Join(string(e.Home), "work.json")); err == nil {
-		syncDir(string(e.Home))
+	keepCopy(path, filepath.Join(dir, ".work-backup"), path+".bak")
+	if err = os.Rename(f.Name(), path); err == nil {
+		syncDir(dir)
 	}
 	return err
 }
@@ -197,7 +227,7 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 	}
 	var p gameProject
 	if worker == "" {
-		p, err = projectRead(filepath.Join(string(e.Home), "projects"), b.Project)
+		p, err = e.openProject(filepath.Join(string(e.Home), "projects"), b.Project)
 		if err != nil {
 			return nil, refuse(404, "unknown_project", "Saya cannot open this project. It may have been removed, or its file may be damaged.")
 		}

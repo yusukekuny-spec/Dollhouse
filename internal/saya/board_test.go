@@ -653,3 +653,91 @@ func TestMilestonesKeepTheirIDs(t *testing.T) {
 		t.Errorf("a task for a milestone the project lacks: %d %s", code, out)
 	}
 }
+
+// Crash leftovers of the task board, the window and project saves are swept.
+func TestSweepTakesEveryHalfWrittenFile(t *testing.T) {
+	h := Home(t.TempDir())
+	os.MkdirAll(filepath.Join(string(h), "projects"), 0o700)
+	old := time.Now().Add(-time.Hour)
+	left := []string{
+		filepath.Join(string(h), ".work-123"),
+		filepath.Join(string(h), ".work-backup"),
+		filepath.Join(string(h), ".window-123"),
+		filepath.Join(string(h), "projects", ".saving-123"),
+	}
+	for _, f := range left {
+		os.WriteFile(f, []byte("{"), 0o600)
+		os.Chtimes(f, old, old)
+	}
+	fresh := filepath.Join(string(h), ".work-456") // another start of Saya may be writing it
+	os.WriteFile(fresh, []byte("{"), 0o600)
+	h.sweep()
+	for _, f := range left {
+		if _, err := os.Stat(f); err == nil {
+			t.Errorf("a crash leftover stays for ever: %s", f)
+		}
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Error("a file that is being written was swept")
+	}
+}
+
+// A damaged work.json falls back to the copy the last good save kept, sets
+// the damaged file aside and says so, instead of stopping the whole board.
+func TestDamagedBoardHasACopyToGoBackTo(t *testing.T) {
+	e, p, rows := boardEngine(t)
+	x := workItem{Task: "second", Criteria: "nodes", Module: "fyia", Capability: "godot.inspect"}
+	if _, err := e.board(workRequest{Project: p.ID, Revision: p.Revision, Action: "plan", Items: []workItem{x}}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(string(e.Home), "work.json")
+	os.WriteFile(path, []byte(`[{"id":`), 0o600) // a disk fault or a hand edit
+	got, err := e.board(workRequest{Project: p.ID, Action: "list"}, "", "")
+	if err != nil || len(got) != 1 || got[0].ID != rows[0].ID {
+		t.Fatalf("after damage: %v %v", got, err)
+	}
+	if kept, _ := filepath.Glob(path + ".damaged-*"); len(kept) != 1 {
+		t.Errorf("the damaged file was not kept: %v", kept)
+	}
+	if n := len(e.events); n == 0 || e.events[n-1].Kind != "problem" || !strings.Contains(e.events[n-1].Text, "work.json was damaged") {
+		t.Errorf("no problem was noted: %+v", e.events)
+	}
+	if _, err := e.board(workRequest{Project: p.ID, Action: "list"}, "", ""); err != nil {
+		t.Errorf("the restored board does not read: %v", err)
+	}
+	// With no good copy, the file stays as it is and the refusal says so.
+	os.WriteFile(path, []byte(`[{"id":`), 0o600)
+	os.WriteFile(path+".bak", []byte(`{`), 0o600)
+	_, err = e.board(workRequest{Project: p.ID, Action: "list"}, "", "")
+	if b, ok := err.(*boardError); !ok || b.status != 500 || b.reason != "storage" {
+		t.Errorf("no good copy: %v", err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != `[{"id":` {
+		t.Error("the damaged file was changed")
+	}
+}
+
+// A damaged project file falls back to its last good copy in the same way.
+func TestDamagedProjectHasACopyToGoBackTo(t *testing.T) {
+	r := newBoardRig(t)
+	p := r.project("Corsairs")
+	p.Decisions = []string{"Pirates sail at dawn"}
+	var saved gameProject
+	json.Unmarshal([]byte(r.mustOwner("projects", p)), &saved)
+	path := filepath.Join(string(r.e.Home), "projects", p.ID+".json")
+	os.WriteFile(path, []byte(`{"id":`), 0o600)
+	code, out := ask(t, "GET", r.url+"/api/projects/"+p.ID, "", "Cookie", r.cookie, "X-Saya", r.token)
+	var back gameProject
+	if json.Unmarshal([]byte(out), &back); code != 200 || back.Revision != 1 || back.Title != "Corsairs" {
+		t.Fatalf("after damage: %d %s", code, out)
+	}
+	if kept, _ := filepath.Glob(path + ".damaged-*"); len(kept) != 1 {
+		t.Errorf("the damaged file was not kept: %v", kept)
+	}
+	// Saving again from the copy works, and a good file becomes the backup.
+	back.Title = "Corsairs, again"
+	r.mustOwner("projects", back)
+	if b, err := projectParse(path+".bak", p.ID); err != nil || b.Revision != 1 {
+		t.Errorf("backup after the next save: %+v %v", b, err)
+	}
+}

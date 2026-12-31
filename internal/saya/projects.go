@@ -47,11 +47,15 @@ var (
 )
 
 func projectRead(dir, id string) (gameProject, error) {
-	var p gameProject
 	if !projectID.MatchString(id) {
-		return p, errors.New("invalid project ID")
+		return gameProject{}, errors.New("invalid project ID")
 	}
-	path := filepath.Join(dir, id+".json")
+	return projectParse(filepath.Join(dir, id+".json"), id)
+}
+
+// projectParse reads one project file, which must be the project with this ID.
+func projectParse(path, id string) (gameProject, error) {
+	var p gameProject
 	stat, err := os.Lstat(path)
 	if err != nil || !stat.Mode().IsRegular() || stat.Size() > 2<<20 {
 		return p, errors.New("cannot open this project file")
@@ -77,18 +81,51 @@ func projectWrite(dir string, p gameProject) error {
 	if err = errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
 		return err
 	}
-	if err = os.Rename(tmp.Name(), filepath.Join(dir, p.ID+".json")); err == nil {
+	path := filepath.Join(dir, p.ID+".json")
+	if _, err := projectParse(path, p.ID); err == nil { // only a good file becomes the backup
+		keepCopy(path, filepath.Join(dir, ".saving-backup"), path+".bak")
+	}
+	if err = os.Rename(tmp.Name(), path); err == nil {
 		syncDir(dir)
 	}
 	return err
+}
+
+// openProject reads a project. When its file is damaged and the copy that its
+// last good save kept is fine, the damaged file is set aside under a dated
+// name, the copy takes its place and a problem says so. Callers hold projectMu.
+func (e *Engine) openProject(dir, id string) (gameProject, error) {
+	p, err := projectRead(dir, id)
+	if err == nil {
+		return p, nil
+	}
+	if !projectID.MatchString(id) {
+		return p, err
+	}
+	path := filepath.Join(dir, id+".json")
+	if _, gone := os.Lstat(path); gone != nil {
+		return p, err
+	}
+	back, bad := projectParse(path+".bak", id)
+	if bad != nil {
+		return p, err
+	}
+	damaged := path + ".damaged-" + time.Now().Format("20060102-150405")
+	if os.Rename(path, damaged) != nil || projectWrite(dir, back) != nil {
+		return p, err
+	}
+	e.problem("The project file "+filepath.Base(path)+" was damaged and was kept as "+filepath.Base(damaged)+". Saya went back to the copy from the last good save, so the latest changes to that project may be missing.", err)
+	return back, nil
 }
 
 func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	dir := filepath.Join(string(e.Home), "projects")
 	if r.Method == "GET" {
+		e.projectMu.Lock()
+		defer e.projectMu.Unlock()
 		if id := r.PathValue("id"); id != "" {
-			p, err := projectRead(dir, id)
+			p, err := e.openProject(dir, id)
 			if err != nil {
 				fail(w, 404, err.Error())
 				return
@@ -107,7 +144,7 @@ func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 			if !strings.HasSuffix(file.Name(), ".json") {
 				continue
 			}
-			p, err := projectRead(dir, strings.TrimSuffix(file.Name(), ".json"))
+			p, err := e.openProject(dir, strings.TrimSuffix(file.Name(), ".json"))
 			if err != nil {
 				skipped++
 				continue
@@ -171,7 +208,7 @@ func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 		}
 		p.ID = hex.EncodeToString(id[:])
 	} else {
-		old, err := projectRead(dir, p.ID)
+		old, err := e.openProject(dir, p.ID)
 		if err != nil || old.Revision != p.Revision {
 			fail(w, 409, "Project changed or unavailable. Copy your edits before reopening it.")
 			return
