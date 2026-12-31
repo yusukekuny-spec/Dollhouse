@@ -95,3 +95,43 @@ func TestMoveInNeedsADesktop(t *testing.T) {
 		}
 	}
 }
+
+// A Saya from a package or an AppImage never copies itself into the user's
+// programs, where it would hide the package's menu entry and its updates
+// (review lane 5, M1).
+func TestPackagedSayaStaysWhereItIs(t *testing.T) {
+	t.Setenv("APPDIR", "/tmp/.mount_SayaAb12")
+	for self, want := range map[string]bool{
+		"/usr/lib/saya/saya":                 true,
+		"/tmp/.mount_SayaAb12/usr/bin/saya":  true,
+		"/tmp/.mount_SayaAb12x/usr/bin/saya": false,
+		"/home/me/Downloads/saya":            false,
+		"/home/me/.local/bin/saya":           false,
+	} {
+		if got := packaged(self); got != want {
+			t.Errorf("packaged(%q) = %v, want %v", self, got, want)
+		}
+	}
+}
+
+// "saya serve" says how to open the window in a way that opens the right Saya.
+func TestServeSaysHowToOpenTheWindow(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("APPDIR", "")
+	t.Setenv("APPIMAGE", "")
+	cases := map[string]string{
+		"/usr/lib/saya/saya":                      "To open the window, open Saya from your applications menu, or run saya.",
+		filepath.Join(h, ".local", "bin", "saya"): "To open the window, open Saya from your applications menu, or run " + filepath.Join(h, ".local", "bin", "saya") + ".",
+		"/home/me/Downloads/saya":                 `To open the window, run "/home/me/Downloads/saya" without arguments.`,
+	}
+	for self, want := range cases {
+		if got := openHint(self); got != want {
+			t.Errorf("openHint(%q) = %q, want %q", self, got, want)
+		}
+	}
+	t.Setenv("APPIMAGE", "/home/me/Saya-0.10.1-x86_64.AppImage")
+	if got := openHint("/tmp/.mount_SayaAb12/usr/bin/saya"); got != "To open the window, open Saya-0.10.1-x86_64.AppImage again." {
+		t.Errorf("under the AppImage: %q", got)
+	}
+}

@@ -24,7 +24,7 @@ import (
 // copy, so the download can be deleted. When that is not possible, Saya simply
 // runs from where it is.
 func moveIn(home saya.Home, args []string) {
-	if os.Getenv("SAYA_STAY") != "" || !hasDesktop(os.Getenv) {
+	if self, _ := os.Executable(); os.Getenv("SAYA_STAY") != "" || !hasDesktop(os.Getenv) || packaged(self) {
 		return
 	}
 	bin, how, err := install()
@@ -48,6 +48,28 @@ func moveIn(home saya.Home, args []string) {
 		err = syscall.Exec(bin, append([]string{bin, "open"}, args...), env)
 		fmt.Fprintln(os.Stderr, "Saya could not start from", bin+":", err)
 	}
+}
+
+// packaged says whether the program at self came with a package or an
+// AppImage, which keep it up to date and own its menu entry. A copy in the
+// user's own programs would hide both.
+func packaged(self string) bool {
+	appdir := os.Getenv("APPDIR")
+	return strings.HasPrefix(self, "/usr/") || (appdir != "" && strings.HasPrefix(self, filepath.Clean(appdir)+"/"))
+}
+
+// openHint says how to open the window of a Saya that runs without one.
+func openHint(self string) string {
+	switch {
+	case os.Getenv("APPIMAGE") != "":
+		return "To open the window, open " + filepath.Base(os.Getenv("APPIMAGE")) + " again."
+	case packaged(self):
+		return "To open the window, open Saya from your applications menu, or run saya."
+	}
+	if h, err := os.UserHomeDir(); err == nil && self == filepath.Join(h, ".local", "bin", "saya") {
+		return "To open the window, open Saya from your applications menu, or run " + self + "."
+	}
+	return fmt.Sprintf("To open the window, run %q without arguments.", self)
 }
 
 // hasDesktop says whether there is a screen to show a menu on. Over SSH or

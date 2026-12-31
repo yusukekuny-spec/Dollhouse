@@ -154,7 +154,7 @@ CGO_ENABLED=0 go build -o saya ./cmd/saya
 SAYA_STAY=1 ./saya
 ```
 
-`SAYA_STAY=1` opens the interface without installing the executable. It still uses the normal data directory. For an isolated session, set `SAYA_HOME` to a separate directory as well.
+`SAYA_STAY=1` opens the interface without installing the executable. It still uses the normal data directory. For an isolated session, set `SAYA_HOME` to a separate directory as well. A Saya that runs from `/usr/` or from inside an AppImage never installs a copy of itself, because the package or the AppImage keeps it up to date.
 
 | Command | What it does |
 | --- | --- |

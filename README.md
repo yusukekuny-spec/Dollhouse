@@ -67,7 +67,7 @@ Paste this block into Bash to download the package, verify its checksum, install
 <details>
 <summary>Older shortcuts, automatic startup and removal</summary>
 
-**Upgrading from a Chromium shortcut?** Choose **Quit Saya**, then unpin the old shortcut. After installation, launch `/usr/bin/saya` and pin the new window. If two menu entries appear, open the packaged one with `gtk-launch io.github.yusukekuny_spec.Saya`.
+**Upgrading from a Chromium shortcut?** Choose **Quit Saya**, then unpin the old shortcut. After installation, launch `/usr/bin/saya` and pin the new window. If the menu still opens an older Saya that you once downloaded, quit it and remove its copy: `rm -f ~/.local/bin/saya ~/.local/share/applications/io.github.yusukekuny_spec.Saya.desktop ~/.local/share/applications/saya.desktop`. The packaged menu entry then opens `/usr/bin/saya`.
 
 To run at login, quit Saya and run `systemctl --user enable --now saya.service`. To remove the package, stop and disable the service if enabled, then run `sudo pacman -R saya-cachyos`.
 

@@ -361,7 +361,8 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 		// The window's code works for 30 seconds, and then the address has no use.
 		showWindow(os.Stdout, desktopOpener(home, "desktop"), at, at+news())
 	} else {
-		fmt.Printf("To open the window, run %q without arguments.\n", os.Args[0])
+		self, _ := os.Executable()
+		fmt.Println(openHint(self))
 	}
 	select {
 	case <-ctx.Done():
