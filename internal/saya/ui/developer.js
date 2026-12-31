@@ -41,20 +41,29 @@ const Developer = (() => {
     const available = Object.entries(routes).flatMap(([id,v])=>(v.offers||[]).map(c=>[id,c,id+" · "+c,"Describe how to verify the output."]));
     const choices=[...profiles,...available];
     const names=Object.fromEntries(items.map(x=>[x.id,line(x)]));
+    const waits=["draft","changes","failed"], closed=["accepted","cancelled"];
     const card=x=>{
       const blocked=(x.after||[]).filter(id=>!items.some(j=>j.id===id&&j.state==="accepted"));
+      const dead=blocked.filter(id=>items.some(j=>j.id===id&&j.state==="cancelled"));
+      const waiting=items.filter(j=>(j.after||[]).includes(x.id)&&waits.includes(j.state));
+      const others=items.filter(j=>j.id!==x.id&&!closed.includes(j.state));
+      const replace=x.state!=="accepted"&&others.length&&(x.state!=="cancelled"||waiting.length)?`<details><summary>Replace this task</summary>
+        <p>${x.state==="cancelled"?"The tasks that wait for this cancelled task will wait for the replacement instead.":"This task is cancelled"+(waiting.length?", and the tasks that wait for it will wait for the replacement instead.":".")}</p>
+        <select id="sup-${x.id}" aria-label="Replacement task">${others.map(j=>`<option value="${j.id}">${line(j)}</option>`).join("")}</select>
+        ${btn("taskAction","Replace","supersede/"+x.id)}</details>`:"";
       const canSend=routes[x.module]?.offers?.includes(x.capability)&&module(x.module)?.has_key;
       const action=(a,t)=>btn("taskAction",t,a+"/"+x.id);
       return `<details class="sheet pad"><summary>${esc(x.state)} · ${line(x)}</summary>
         <p>${esc(x.module)} · ${esc(x.capability)} · ${esc(x.id)} · revision ${x.revision}</p>
         <pre>${esc(x.task)}</pre><b>Acceptance criteria</b><pre>${esc(x.criteria)}</pre>
-        ${blocked.length?"<p>Waiting for "+blocked.map(id=>names[id]).join(", ")+"</p>":""}
+        ${waits.includes(x.state)&&dead.length?"<p>A prerequisite was cancelled: "+dead.map(id=>names[id]).join(", ")+". This task cannot be sent until the cancelled task is replaced. Open it and choose Replace this task, or cancel this task.</p>":blocked.length?"<p>Waiting for "+blocked.map(id=>names[id]).join(", ")+"</p>":""}
         ${x.evidence?"<b>Module evidence</b><pre>"+esc(x.evidence)+"</pre>":""}
         ${x.review?"<b>Owner review</b><pre>"+esc(x.review)+"</pre>":""}
         ${x.state==="review"?`<textarea id="qa-${x.id}" placeholder="What did you verify? Record any gaps."></textarea>`:""}
         <div class="acts">${["draft","changes","failed"].includes(x.state) && !blocked.length ? canSend?action("dispatch","Approve and send"):"Configure a key and capability in Workshop first.":""}
         ${x.state==="review"?action("accept","Accept")+action("return","Request changes")+(x.qa?"QA task "+esc(x.qa):x.module!=="reviewer"?action("qa","Draft independent QA"):""):""}
-        ${["cancelled","accepted"].includes(x.state)?"":action("cancel","Cancel task")}</div></details>`;
+        ${["queued","running"].includes(x.state)?action("requeue","Take back"):""}
+        ${closed.includes(x.state)?"":action("cancel","Cancel task")}</div>${replace}</details>`;
     };
     render("Developer · "+project.title,`<div class="acts">${btn("openProject","Back to project",project.id)}${btn("refreshTasks","Refresh")}</div>
       <p>Draft work first. Only approved tasks are shared. Caro and scene authoring use a manual handoff. A module must claim a task and submit evidence before you can accept it.</p>
@@ -129,7 +138,16 @@ const Developer = (() => {
       if(action==="dispatch"&&!confirm("Send the displayed task, acceptance criteria, dependency IDs and any previous evidence or review to "+x.module+"?"))return;
       if(action==="accept"&&!confirm("Accept the submitted evidence and unlock dependent work?"))return;
       if(action==="cancel"&&!confirm("Cancel delivery? This cannot stop external work already started."))return;
-      await post({action,id,note:$("qa-"+id)?.value||""});await refresh();
+      if(action==="requeue"&&!(await sure("Take this task back?","It goes back to draft with its evidence and history, so you can send it again, for example to a new key. A program already working on it is not stopped, and what it reports for this task is refused.","Take back")))return;
+      let replacement;
+      if(action==="supersede"){
+        replacement=$("sup-"+id).value;
+        const n=items.filter(j=>(j.after||[]).includes(id)&&["draft","changes","failed"].includes(j.state)).length;
+        const name=(items.find(j=>j.id===replacement)?.task||"").slice(0,85);
+        const what=n?(n===1?"The task that waits for it":"The "+n+" tasks that wait for it")+" will wait for “"+name+"” instead.":"No other task waits for it.";
+        if(!(await sure("Replace this task?",(x.state==="cancelled"?"":"It is cancelled. ")+what,"Replace")))return;
+      }
+      await post({action,id,note:$("qa-"+id)?.value||"",replacement});await refresh();
     }
   });
   return async(p,show,brief)=>{project=p;render=show;prompt=brief;await refresh();};

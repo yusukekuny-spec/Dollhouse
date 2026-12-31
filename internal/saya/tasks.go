@@ -41,6 +41,8 @@ type workRequest struct {
 	ID       string
 	Items    []workItem
 	Note     string
+	// Replacement names the open task that takes over a superseded one.
+	Replacement string
 }
 
 // The board is one file. Open tasks are capped, and new tasks stop at three
@@ -287,6 +289,18 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 			if b.Action == "return" {
 				j.State = "changes"
 			}
+		case "requeue":
+			// A crashed worker or a new key leaves a task that nobody can finish.
+			// It goes back to draft with its evidence and history, free of the old key.
+			if j.State != "queued" && j.State != "running" {
+				return nil, refuse(409, "not_sent", "Only a task that was sent, and not yet reported on, can be taken back.")
+			}
+			j.State, j.Bound = "draft", ""
+		case "supersede":
+			if err := supersede(jobs, i, b.Replacement, now); err != nil {
+				return nil, err
+			}
+			return []workItem{j.workItem}, save()
 		case "cancel":
 			if j.State == "accepted" || j.State == "cancelled" {
 				return nil, refuse(409, "closed", "This task is already "+j.State+".")
@@ -299,6 +313,68 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 		return []workItem{j.workItem}, save()
 	}
 	return nil, refuse(404, "unknown_task", "There is no such task in this project.")
+}
+
+// supersede cancels jobs[i] and has every task that still waits for it wait
+// for the replacement instead. The replacement is an open task of the same
+// project that does not itself wait, directly or not, for the task it
+// replaces or for one of the re-linked tasks.
+func supersede(jobs []assignment, i int, with string, now time.Time) error {
+	old := &jobs[i]
+	if old.State == "accepted" {
+		return refuse(409, "closed", "An accepted task needs no replacement.")
+	}
+	k := slices.IndexFunc(jobs, func(x assignment) bool { return x.ID == with })
+	if k < 0 || k == i || jobs[k].Project != old.Project {
+		return refuse(400, "invalid", "Choose another task of the same project as the replacement.")
+	}
+	if !openTask(jobs[k]) {
+		return refuse(409, "closed", "Choose an open task as the replacement.")
+	}
+	var waiting []int
+	for n, x := range jobs {
+		if x.Project == old.Project && slices.Contains(x.After, old.ID) && (x.State == "draft" || x.State == "changes" || x.State == "failed") {
+			waiting = append(waiting, n)
+		}
+	}
+	// What the replacement waits for, directly or not.
+	before := map[string]bool{}
+	for next := slices.Clone(jobs[k].After); len(next) > 0; {
+		id := next[len(next)-1]
+		next = next[:len(next)-1]
+		if before[id] {
+			continue
+		}
+		before[id] = true
+		for _, x := range jobs {
+			if x.Project == old.Project && x.ID == id {
+				next = append(next, x.After...)
+			}
+		}
+	}
+	if before[old.ID] {
+		return refuse(409, "cycle", "The replacement waits for the task it would replace.")
+	}
+	for _, n := range waiting {
+		if n == k || before[jobs[n].ID] {
+			return refuse(409, "cycle", "The replacement waits for a task that waits for this one, so the two would wait for each other.")
+		}
+	}
+	for _, n := range waiting {
+		x := &jobs[n]
+		after := []string{}
+		for _, id := range x.After {
+			if id == old.ID {
+				id = with
+			}
+			if !slices.Contains(after, id) {
+				after = append(after, id)
+			}
+		}
+		x.After, x.Updated = after, now
+	}
+	old.State, old.Updated = "cancelled", now
+	return nil
 }
 
 // workerMay says why a module may not touch a task, or nothing when it may.

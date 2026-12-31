@@ -31,3 +31,50 @@ test("planning accepts only declared targets and data fields",()=>{
  assert.equal(parse(JSON.stringify([x]),choices).length,1);
  for(const wrong of [{module:"fyia"},{command:"run"},{criteria:""}])assert.throws(()=>parse(JSON.stringify([{...x,...wrong}]),choices));
 });
+
+// Developer with a stubbed page and API: board is what the server holds.
+function developer(board, routes={demo:{offers:["sample.check"]}}) {
+ const posts=[], asked=[], fields={};
+ const field=id=>fields[id]||(fields[id]={value:"",dispatchEvent(){}});
+ const ctx={acts:{},S:{models:[],modules:Object.keys(routes).map(id=>({id,has_key:true}))},
+  esc:s=>String(s??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";"),btn:(a,t,id="")=>`<button data-act="${a}" data-id="${id}">${t}</button>`,
+  module:id=>ctx.S.modules.find(m=>m.id===id),confirm:()=>true,Event:class{},document:{querySelectorAll:()=>[]},$:field,
+  sure:async(title,text)=>{asked.push(title+" "+text);return ctx.yes;},yes:true,
+  async send(path,body){
+   if(path==="registry")return routes;
+   posts.push(body);
+   if(body.action==="plan")body.items.forEach(x=>board.push({after:[],...x,id:"t"+board.length,state:"draft",revision:1}));
+   return {items:board};
+  }};
+ vm.createContext(ctx);
+ vm.runInContext(read("developer.js")+";globalThis.Developer=Developer",ctx);
+ const page={html:""};
+ const open=(project={id:"p",revision:1,title:"Corsairs",brief:{scope:"dock"},steps:[]},brief="# brief")=>ctx.Developer(project,(t,h)=>{page.html=h;},brief);
+ return {ctx,posts,asked,fields:field,page,open};
+}
+const task=(id,state,after=[],more={})=>({id,state,after,module:"demo",capability:"sample.check",task:"Task "+id,criteria:"done",revision:1,...more});
+
+test("a cancelled prerequisite is named, and Replace re-links the waiting task",async()=>{
+ const d=developer([task("a","cancelled"),task("b","draft",["a"]),task("c","draft")]);
+ await d.open();
+ assert.match(d.page.html,/A prerequisite was cancelled: Task a\. This task cannot be sent/);
+ assert.match(d.page.html,/id="sup-a"/);
+ d.fields("sup-a").value="c";
+ await d.ctx.acts.taskAction("supersede/a");
+ assert.deepEqual(JSON.parse(JSON.stringify(d.posts.at(-2))),{project:"p",revision:1,action:"supersede",id:"a",note:"",replacement:"c"});
+ assert.match(d.asked.at(-1),/^Replace this task\? The task that waits for it will wait for “Task c” instead\./);
+});
+
+test("Take back asks first and sends nothing on Cancel",async()=>{
+ const d=developer([task("a","running",[],{module:"demo"})]);
+ await d.open();
+ assert.match(d.page.html,/data-act="taskAction" data-id="requeue\/a"/);
+ d.ctx.yes=false;
+ const before=d.posts.length;
+ await d.ctx.acts.taskAction("requeue/a");
+ assert.equal(d.posts.length,before);
+ assert.match(d.asked.at(-1),/^Take this task back\?/);
+ d.ctx.yes=true;
+ await d.ctx.acts.taskAction("requeue/a");
+ assert.equal(d.posts.at(-2).action,"requeue");
+});

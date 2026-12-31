@@ -314,3 +314,112 @@ func TestBoardSubmitNearSizeLimitKeepsEvidence(t *testing.T) {
 		t.Error("evidence was escaped on disk")
 	}
 }
+
+// A task whose worker crashed, or whose key was replaced, can be taken back
+// to draft and sent again; its evidence stays and the old key is let go.
+func TestStrandedAssignmentCanBeRequeued(t *testing.T) {
+	r := newBoardRig(t)
+	key := r.register("demo", "sample.check")
+	p := r.project("Corsairs slice")
+	r.do(p, "plan", map[string]any{"chain": true, "items": []any{
+		boardItem("demo", "sample.check", "Build the dock scene"),
+		boardItem("demo", "sample.check", "Place the ship on the dock"),
+	}})
+	first := r.list(p)[0].ID
+	step := func(k, action, note string) {
+		t.Helper()
+		r.must(r.worker(k, map[string]any{"action": action, "id": first, "note": note}))
+	}
+	r.do(p, "dispatch", map[string]any{"id": first})
+	step(key, "claim", "")
+	step(key, "submit", "dock v1")
+	r.do(p, "return", map[string]any{"id": first, "note": "Add the crates"})
+	r.do(p, "dispatch", map[string]any{"id": first})
+	step(key, "claim", "")
+	// The worker's computer is reinstalled and the owner makes a new key.
+	var k struct{ Key string }
+	json.Unmarshal([]byte(r.mustOwner("modules/demo/key", map[string]any{})), &k)
+	code, _, out := r.tasks(p, "requeue", map[string]any{"id": "000000000000"})
+	if c, why := refusal(t, code, out); c != 404 || why != "unknown_task" {
+		t.Errorf("requeue of an unknown task: %d %q", c, why)
+	}
+	x := r.do(p, "requeue", map[string]any{"id": first})[0]
+	if x.State != "draft" || x.Evidence != "dock v1" || x.Review != "Add the crates" {
+		t.Errorf("requeued task: %+v", x)
+	}
+	code, out = r.worker(k.Key, map[string]any{"action": "submit", "id": first, "note": "late"})
+	if c, why := refusal(t, code, out); c != 404 || why != "unknown_task" {
+		t.Errorf("a submit after a requeue: %d %q", c, why)
+	}
+	code, _, out = r.tasks(p, "requeue", map[string]any{"id": first})
+	if c, why := refusal(t, code, out); c != 409 || why != "not_sent" {
+		t.Errorf("requeue of a draft: %d %q", c, why)
+	}
+	r.do(p, "dispatch", map[string]any{"id": first})
+	step(k.Key, "claim", "")
+	step(k.Key, "submit", "dock v2")
+
+	// Taking back works with the module gone, too.
+	r.do(p, "return", map[string]any{"id": first, "note": "Once more"})
+	r.do(p, "dispatch", map[string]any{"id": first})
+	if err := r.e.RemoveModule("demo"); err != nil {
+		t.Fatal(err)
+	}
+	if x := r.do(p, "requeue", map[string]any{"id": first})[0]; x.State != "draft" {
+		t.Errorf("requeue after removing the module: %s", x.State)
+	}
+}
+
+// Superseding a task cancels it and has every task still waiting for it wait
+// for the replacement, in one step. Loops and other projects are refused.
+func TestSupersedeRelinksWaitingTasks(t *testing.T) {
+	r := newBoardRig(t)
+	r.register("demo", "sample.check")
+	p := r.project("Corsairs")
+	r.do(p, "plan", map[string]any{"chain": true, "items": []any{
+		boardItem("demo", "sample.check", "A"), boardItem("demo", "sample.check", "B"), boardItem("demo", "sample.check", "C"),
+	}})
+	r.do(p, "plan", map[string]any{"items": []any{boardItem("demo", "sample.check", "A again")}})
+	rows := r.list(p)
+	a, b, c, again := rows[0].ID, rows[1].ID, rows[2].ID, rows[3].ID
+	other := r.project("Another game")
+	r.do(other, "plan", map[string]any{"items": []any{boardItem("demo", "sample.check", "elsewhere")}})
+	elsewhere := r.list(other)[0].ID
+
+	refused := func(id, with string, status int, reason string) {
+		t.Helper()
+		code, _, out := r.tasks(p, "supersede", map[string]any{"id": id, "replacement": with})
+		if s, why := refusal(t, code, out); s != status || why != reason {
+			t.Errorf("supersede %s with %s: got %d %q, want %d %q", id, with, s, why, status, reason)
+		}
+	}
+	refused(b, c, 409, "cycle") // C waits for B
+	refused(a, elsewhere, 400, "invalid")
+	refused(a, a, 400, "invalid")
+	refused(a, "000000000000", 400, "invalid")
+	rows = r.list(p)
+	for _, x := range rows {
+		if x.State != "draft" {
+			t.Fatalf("a refused supersede changed %s to %s", x.ID, x.State)
+		}
+	}
+
+	if x := r.do(p, "supersede", map[string]any{"id": a, "replacement": again})[0]; x.State != "cancelled" {
+		t.Errorf("superseded task is %s", x.State)
+	}
+	for _, x := range r.list(p) {
+		if x.ID == b && (len(x.After) != 1 || x.After[0] != again) {
+			t.Errorf("B waits for %v, want %s", x.After, again)
+		}
+	}
+	// A cancelled prerequisite can be replaced later, too.
+	r.do(p, "plan", map[string]any{"items": []any{boardItem("demo", "sample.check", "B again")}})
+	bAgain := r.list(p)[4].ID
+	r.do(p, "cancel", map[string]any{"id": b})
+	r.do(p, "supersede", map[string]any{"id": b, "replacement": bAgain})
+	for _, x := range r.list(p) {
+		if x.ID == c && (len(x.After) != 1 || x.After[0] != bAgain) {
+			t.Errorf("C waits for %v, want %s", x.After, bAgain)
+		}
+	}
+}

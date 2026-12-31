@@ -28,6 +28,6 @@ Start with a trusted worker on the same machine and small, inspectable tasks. Ke
 - Specialist tools run only with explicit operator input. Their dependencies, GPU outputs, real Godot projects, live model plans and Plasma behavior require local validation. A successful worker exchange says nothing about asset quality.
 - Fyia authoring and Caro generation are manual handoffs. Templates describe intended work and do not certify an installed adapter.
 - The independent review gate checks identity, evidence and acceptance state. It does not inspect a 3D file, grade gameplay or prove that two different humans participated.
-- A task has no automatic lease expiry. Cancel and replace abandoned assignments. Revocation cannot stop an external process. Projects and task history are private files, not encrypted storage.
+- A task has no automatic lease expiry. Take back an abandoned assignment and send it again, or replace it with another task. Revocation cannot stop an external process. Projects and task history are private files, not encrypted storage.
 - The worker kit does not isolate a third-party executable. Use a trusted checkout and an account with only the permissions it needs. Keep private content out of submitted evidence.
 - A module key also provides the standard Saya module API. Separate task-only credentials, retention controls and per-process isolation should precede any untrusted marketplace.

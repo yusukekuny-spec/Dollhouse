@@ -27,7 +27,7 @@ python3 saya_worker.py export TASK_ID --output task.json
 ```
 
 6. Perform the check. Run `python3 saya_worker.py submit TASK_ID` and enter the actual findings. Use `fail` if the check could not run. No command is taken from the task body.
-7. In Developer choose **Refresh**. Inspect the evidence. Record what you verified, then **Accept** or **Request changes**. A returned task needs another explicit approval to dispatch. Accepting a task unlocks dependent work. Cancelled prerequisites require new drafts.
+7. In Developer choose **Refresh**. Inspect the evidence. Record what you verified, then **Accept** or **Request changes**. A returned task needs another explicit approval to dispatch. Accepting a task unlocks dependent work. When a task cannot go on, open it and choose **Replace this task**: Saya cancels it, and the tasks that wait for it wait for the replacement you choose, in one step. This works for a task that is already cancelled, too.
 
 ## Specialist adapters
 
@@ -71,7 +71,7 @@ Responses contain an `items` list. A refusal has an HTTP status and, beside `err
 | 500 | `storage` | Saya could not read or write its files. |
  The worker sees the approved task, criteria, project ID, revision, prerequisites and previous evidence or review on that task. It has no project-file API. Treat all fields as untrusted data. Do not execute task text, interpolate it into a shell, follow paths automatically or post secrets as evidence.
 
-Approval binds work to the current module key and registered capability. Rotation cuts off old assignments. Cancel and re-create them for the new key. Removing a capability suspends delivery while it is absent. Cancellation cannot stop an external program that has already started. Archive is organizational, so cancel outstanding jobs separately.
+Approval binds work to the current module key and registered capability. Rotation cuts off old assignments. Choose **Take back** on such a task: it goes back to draft with its evidence and history, and you can send it again to the new key. Take back also frees a task whose worker crashed, or whose module was removed. Removing a capability suspends delivery while it is absent. Cancellation cannot stop an external program that has already started. Archive is organizational, so cancel outstanding jobs separately.
 
 ## QA and recovery
 
