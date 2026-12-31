@@ -115,13 +115,7 @@ func run(args []string) error {
 	}
 	switch command {
 	case "quit":
-		r, err := saya.FindRunning(home)
-		if err != nil {
-			return err
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return r.Quit(ctx)
+		return quit(home)
 	case "open":
 		moveIn(home, args)
 		err := serveBound(home, *port, *network, *bind, *from, true)
@@ -233,7 +227,17 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 	}
 	if !waitForLock(take, wait, 200*time.Millisecond, func() { fmt.Println("Waiting for the earlier Saya to finish…") }) {
 		if window {
-			if at := windowOfRunning(home, 10*time.Second); at != "" {
+			if at, version := windowOfRunning(home, 10*time.Second); at != "" {
+				if newer(saya.Version, version) { // as when a package was upgraded while Saya ran
+					older := "An older Saya"
+					if version != "" {
+						older = "Saya " + version
+					}
+					fmt.Printf("%s is still running, so it opens. Quit it and open Saya again to use Saya %s.\n", older, saya.Version)
+					if hasDesktop(os.Getenv) {
+						notify(older+" is still running", "Quit it and open Saya again to use Saya "+saya.Version+".")
+					}
+				}
 				// Without a desktop, as on a server, the address is enough.
 				showWindow(os.Stdout, desktopOpener(home, "attached"), at, at)
 				return nil
@@ -590,6 +594,24 @@ func briefly(cmd *exec.Cmd, wait time.Duration) error {
 	}
 }
 
+// quit stops the Saya that runs with this folder. That none runs is no
+// failure: there is nothing to stop.
+func quit(home saya.Home) error {
+	r, err := saya.FindRunning(home)
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err = r.Quit(ctx); err == nil {
+			return nil
+		}
+	}
+	if !lockTaken(home) { // no Saya holds the folder, whatever an old control file says
+		fmt.Println("Saya is not running.")
+		return nil
+	}
+	return fmt.Errorf("Saya is running, but it did not answer: %w", err)
+}
+
 // lockTaken says whether a Saya runs with this folder. It holds the lock for
 // no longer than it takes to ask.
 func lockTaken(home saya.Home) bool {
@@ -601,6 +623,14 @@ func lockTaken(home saya.Home) bool {
 	return syscall.Flock(int(lock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) != nil
 }
 
+// gb writes an amount of memory as the window does: 15.7 GB, or 128 GB from 100 on.
+func gb(bytes uint64) string {
+	if g := machine.GiB(bytes); g < 100 {
+		return fmt.Sprintf("%.1f GB", g)
+	}
+	return fmt.Sprintf("%.0f GB", machine.GiB(bytes))
+}
+
 // check reads the computer itself rather than starting an engine, which
 // could change Saya's records while another Saya runs with them.
 func check(home saya.Home, source machine.Source) error {
@@ -609,9 +639,9 @@ func check(home saya.Home, source machine.Source) error {
 	}
 	m := machine.Scan(source, home.Models())
 	builds := llama.Suitable(m)
-	fmt.Printf("System     %s\nProcessor  %s, %d cores\nMemory     %.0f GiB\nDrive      %.0f GB free\n", m.OS.Name, m.CPU.Model, m.CPU.Cores, machine.GiB(m.Memory.Usable()), float64(m.Disk.Free)/1e9)
+	fmt.Printf("System     %s\nProcessor  %s, %d cores\nMemory     %s\nDrive      %.0f GB free\n", m.OS.Name, m.CPU.Model, m.CPU.Cores, gb(m.Memory.Usable()), float64(m.Disk.Free)/1e9)
 	for _, c := range m.Cards {
-		fmt.Printf("Card       %s, %.0f GiB\n", c.Name, machine.GiB(c.Memory))
+		fmt.Printf("Card       %s, %s\n", c.Name, gb(c.Memory))
 		if c.Problem != "" {
 			fmt.Println("           " + c.Problem)
 		}

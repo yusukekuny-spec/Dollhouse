@@ -82,7 +82,7 @@ const Developer = (() => {
         ${waits.includes(x.state)&&dead.length?"<p>A prerequisite was cancelled: "+dead.map(id=>names[id]).join(", ")+". This task cannot be sent until the cancelled task is replaced. Open it and choose Replace this task, or cancel this task.</p>":blocked.length?"<p>Waiting for "+blocked.map(id=>names[id]).join(", ")+"</p>":""}
         ${x.evidence?"<b>"+(x.review_of?"Reviewer's report":"Module evidence")+"</b><pre>"+esc(x.evidence)+"</pre>":""}
         ${x.review?"<b>Owner review</b><pre>"+esc(x.review)+"</pre>":""}
-        ${x.state==="review"?`<textarea id="qa-${x.id}" placeholder="What did you verify? Record any gaps."></textarea>`:""}
+        ${x.state==="review"?`<textarea id="qa-${x.id}" aria-label="What you verified" placeholder="What did you verify? Record any gaps."></textarea>`:""}
         <div class="acts">${["draft","changes","failed"].includes(x.state) && !blocked.length ? canSend?action("dispatch","Approve and send"):"Configure a key and capability in Workshop first.":""}
         ${x.state==="review"?action("accept","Accept")+action("return","Request changes")+(live?"QA task "+esc(x.qa):!x.review_of&&x.capability!=="qa.review"?(x.qa_required?"This submission needs its own independent review before you accept it. ":"")+reviewers(x)+action("qa","Draft independent QA"):""):""}
         ${["queued","running"].includes(x.state)?action("requeue","Take back"):""}
@@ -101,7 +101,7 @@ const Developer = (() => {
         ${btn("storePlan","Save as sequential drafts")}</details>
       <h3>New task</h3>
       <div class="field"><label for="route">Target or template</label><select id="route">${choices.map(([id,c,name],n)=>`<option value="${n}">${esc(name)} · ${esc(c)}</option>`).join("")}</select></div>
-      <textarea id="taskBody" maxlength="12000" placeholder="Describe the work and the context to share."></textarea>
+      <textarea id="taskBody" maxlength="12000" aria-label="The work and its context" placeholder="Describe the work and the context to share."></textarea>
       <div class="acts">${btn("insertBrief","Append project brief")}</div><p id="taskNote" role="status"></p>
       <label for="criteria">What counts as done?</label><textarea maxlength="1500" id="criteria"></textarea>
       <h3>Prerequisites</h3>${items.filter(x=>x.state!=="cancelled").map(x=>`<p><label><input type="checkbox" name="after" value="${x.id}"> ${line(x)}</label></p>`).join("")}

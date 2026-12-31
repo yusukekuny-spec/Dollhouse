@@ -133,3 +133,38 @@ test("names, paths and messages are shown as text on every page", () => {
     assert.ok(html.includes("&lt;img src=x onerror=alert(1)&gt;"), `${tab} ${view}: the names were not drawn at all`);
   }
 });
+
+const firstStart = () => JSON.parse(readFileSync(new URL("testdata/state-first-start-no-gpu-16gb.json", import.meta.url), "utf8"));
+const text = (html) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+test("when no model fits, the first page does not ask to pick one and gives memory one way", () => {
+  const w = load();
+  w.page.live.onmessage({ data: JSON.stringify(firstStart()) });
+  const intro = w.$("f-intro").innerHTML, page = text(w.$("f-model").innerHTML + w.$("f-details").innerHTML);
+  assert.doesNotMatch(intro, /Pick a model|press the button/);
+  assert.match(intro, /None of its own models fits this computer/);
+  assert.match(page, /This computer has 15\.7 GB\./);
+  assert.match(page, /15\.7 GB of system memory/);
+  assert.doesNotMatch(page, /has 16 GB/);
+});
+
+test("the setup step is shown as text", () => {
+  const S = firstStart();
+  S.beginning = true;
+  S.jobs = [{ id: "setup", title: "Setting up", step: "Getting " + hostile, done: 0, total: 0 }];
+  const w = load();
+  w.page.live.onmessage({ data: JSON.stringify(S) });
+  assert.ok(!w.$("f-now").innerHTML.includes(hostile), w.$("f-now").innerHTML);
+  assert.match(w.$("f-now").innerHTML, /&lt;img/);
+});
+
+test("the goals say what this computer gets", () => {
+  const S = hostileState(); // no graphics card
+  let html = text(draw(S, "saya", "settings"));
+  assert.match(html, /Good for most work\. One conversation at a time\./);
+  assert.match(html, /Up to four modules can ask at the same moment\./);
+  S.computer.cards = [{ name: "Radeon RX 7900 XTX", total: 24560, free: 24000, models: 0, place: 1 }];
+  html = text(draw(S, "saya", "settings"));
+  assert.match(html, /Two conversations at once\./);
+  assert.match(html, /Up to eight modules/);
+});

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -104,7 +106,7 @@ func versionIn(program []byte) string {
 		}
 		start := i + j + len(mark)
 		end := start
-		for end < len(program) && (program[end] == '.' || program[end] >= '0' && program[end] <= '9') {
+		for end < len(program) && versionByte(program[end]) {
 			end++
 		}
 		if i+j > 0 && program[i+j-1] == 0 && end > start && end+1 < len(program) && program[end] == ';' && program[end+1] == 0 {
@@ -114,22 +116,54 @@ func versionIn(program []byte) string {
 	}
 }
 
+// versionByte says whether c may be part of a version, such as 0.10.1-rc.2.
+func versionByte(c byte) bool {
+	return c == '.' || c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z'
+}
+
 // newer says whether version a comes after version b, comparing each number.
+// A release candidate, such as 0.10.1-rc.2, comes before its release 0.10.1.
 func newer(a, b string) bool {
+	a, ca, _ := strings.Cut(a, "-")
+	b, cb, _ := strings.Cut(b, "-")
+	if c := compareParts(a, b); c != 0 {
+		return c > 0
+	}
+	switch {
+	case ca == cb:
+		return false
+	case ca == "": // the release itself
+		return true
+	case cb == "":
+		return false
+	}
+	return compareParts(ca, cb) > 0
+}
+
+// compareParts compares two versions part by part: numbers by their value,
+// other words, such as "rc", by their letters.
+func compareParts(a, b string) int {
 	x, y := strings.Split(a, "."), strings.Split(b, ".")
 	for i := 0; i < max(len(x), len(y)); i++ {
-		var m, n int
+		var p, q string
 		if i < len(x) {
-			fmt.Sscan(x[i], &m)
+			p = x[i]
 		}
 		if i < len(y) {
-			fmt.Sscan(y[i], &n)
+			q = y[i]
 		}
-		if m != n {
-			return m > n
+		m, err1 := strconv.Atoi(cmp.Or(p, "0"))
+		n, err2 := strconv.Atoi(cmp.Or(q, "0"))
+		switch {
+		case err1 == nil && err2 == nil:
+			if m != n {
+				return cmp.Compare(m, n)
+			}
+		case p != q:
+			return strings.Compare(p, q)
 		}
 	}
-	return false
+	return 0
 }
 
 // install copies the program to the user's own programs and adds a menu entry.
@@ -207,19 +241,19 @@ func replace(path string, data []byte, mode os.FileMode) error {
 }
 
 // windowOfRunning asks the Saya that runs for an address that opens its
-// window, and waits until it answers.
-func windowOfRunning(home saya.Home, wait time.Duration) string {
+// window, and its version, and waits until it answers.
+func windowOfRunning(home saya.Home, wait time.Duration) (at, version string) {
 	for end := time.Now().Add(wait); ; time.Sleep(200 * time.Millisecond) {
 		if r, err := saya.FindRunning(home); err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			at, err := r.WindowAddress(ctx)
 			cancel()
 			if err == nil {
-				return at
+				return at, r.Version
 			}
 		}
 		if time.Now().After(end) {
-			return ""
+			return "", ""
 		}
 	}
 }

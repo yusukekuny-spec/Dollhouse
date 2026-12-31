@@ -1,7 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,10 +120,57 @@ func TestCheckChangesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Drive      50 GB free") || !strings.Contains(out, "Card       none found") {
+	if !strings.Contains(out, "Drive      50 GB free") || !strings.Contains(out, "Card       none found") || strings.Contains(out, "GiB") {
 		t.Fatalf("check printed:\n%s", out)
 	}
 	if _, err := os.Stat(home); err == nil {
 		t.Fatal("check made Saya's folder")
+	}
+}
+
+// "saya quit" with no Saya running says so in a sentence, also when a Saya
+// that was killed left its control file behind (review lane 5, L4).
+func TestQuitWhenSayaIsNotRunning(t *testing.T) {
+	home := saya.Home(t.TempDir())
+	var err error
+	if out := stdout(t, func() { err = quit(home) }); err != nil || out != "Saya is not running.\n" {
+		t.Errorf("without a control file: printed %q, error %v", out, err)
+	}
+	gone, _ := net.Listen("tcp", "127.0.0.1:0")
+	gone.Close()
+	b, _ := json.Marshal(map[string]string{"address": "http://" + gone.Addr().String(), "secret": "old"})
+	os.WriteFile(filepath.Join(string(home), "saya.control"), b, 0o600)
+	if out := stdout(t, func() { err = quit(home) }); err != nil || out != "Saya is not running.\n" {
+		t.Errorf("with a control file left behind: printed %q, error %v", out, err)
+	}
+}
+
+// Opening a newer Saya while an older one runs opens the older one's window,
+// and says that the older one is still running (review lane 5, L5).
+func TestNewerSayaSaysThatAnOlderOneRuns(t *testing.T) {
+	t.Setenv("DISPLAY", "")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	home := saya.Home(t.TempDir())
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Saya 0.10.0 and older name no version.
+		json.NewEncoder(w).Encode(map[string]string{"address": "http://" + r.Host + "/open?c=old"})
+	}))
+	defer old.Close()
+	b, _ := json.Marshal(map[string]string{"address": old.URL, "secret": "s"})
+	os.WriteFile(filepath.Join(string(home), "saya.control"), b, 0o600)
+	lock, err := os.OpenFile(home.Lock(), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	out := stdout(t, func() { err = serveBound(home, 0, false, "", "", true) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "An older Saya is still running, so it opens. Quit it and open Saya again to use Saya "+saya.Version+".") || !strings.Contains(out, "within 30 seconds: "+old.URL+"/open?c=old") {
+		t.Errorf("printed %q", out)
 	}
 }

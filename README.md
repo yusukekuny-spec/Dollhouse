@@ -32,7 +32,7 @@
 
 ## Get started
 
-Quit any running copy of Saya before installing. Choose one format. Both use the same data folder.
+Quit any running copy of Saya before installing. If an older Saya still runs when you open the new one, the older one opens and Saya says so. Choose one format. Both use the same data folder.
 
 ### CachyOS
 
