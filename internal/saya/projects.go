@@ -14,7 +14,9 @@ import (
 	"time"
 )
 
+// A milestone keeps its ID once it has one, so that tasks can name it.
 type milestone struct {
+	ID    string `json:"id,omitempty"`
 	Task  string `json:"task"`
 	Owner string `json:"owner"`
 	Done  bool   `json:"done"`
@@ -39,7 +41,10 @@ type gameProject struct {
 	Archived  bool              `json:"archived"`
 }
 
-var projectID = regexp.MustCompile("^[0-9a-f]{32}$")
+var (
+	projectID   = regexp.MustCompile("^[0-9a-f]{32}$")
+	milestoneID = regexp.MustCompile("^[0-9a-f]{12}$")
+)
 
 func projectRead(dir, id string) (gameProject, error) {
 	var p gameProject
@@ -134,11 +139,21 @@ func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	for _, x := range p.Steps {
+	seen := map[string]bool{}
+	for i, x := range p.Steps {
 		if strings.TrimSpace(x.Task) == "" || len(x.Task) > 2000 || len(x.Owner) > 256 {
 			fail(w, 400, "Each milestone needs a short description.")
 			return
 		}
+		if x.ID == "" { // a new milestone, or one saved before milestones had IDs
+			x.ID = newID()
+			p.Steps[i].ID = x.ID
+		}
+		if !milestoneID.MatchString(x.ID) || seen[x.ID] {
+			fail(w, 400, "Each milestone needs its own ID. Open the project again and redo the change.")
+			return
+		}
+		seen[x.ID] = true
 	}
 	for _, x := range p.Brief {
 		if len(x) > 32768 {

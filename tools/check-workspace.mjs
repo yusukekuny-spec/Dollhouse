@@ -94,3 +94,18 @@ test("a task's history is listed with its notes",async()=>{
  assert.match(d.page.html,/History · 2 steps/);
  assert.match(d.page.html,/demo · running → review<pre>rig_v1 &#60;glb&#62;<\/pre>/);
 });
+
+test("drafting from milestones twice drafts each milestone once",async()=>{
+ const board=[];
+ const d=developer(board);
+ const project={id:"p",revision:2,title:"Corsairs",brief:{scope:"dock"},steps:[{id:"m1",task:"Dock scene",owner:"demo",done:false},{id:"m2",task:"Boarding",owner:"demo",done:false}]};
+ await d.open(project);
+ await d.ctx.acts.planSteps();
+ await assert.rejects(d.ctx.acts.planSteps(),/Every unfinished milestone has tasks already/);
+ project.steps.push({id:"m3",task:"Storm",owner:"demo",done:false});
+ await d.ctx.acts.planSteps();
+ assert.deepEqual(board.map(x=>x.task+"@"+x.milestone),["Dock scene@m1","Boarding@m2","Storm@m3"]);
+ const old=developer([]);
+ await old.open({...project,steps:[{task:"Old",owner:"demo",done:false}]});
+ await assert.rejects(old.ctx.acts.planSteps(),/Save the project in Manager once/);
+});

@@ -113,7 +113,7 @@ Developer’s optional local planner receives the saved brief and target names. 
 
 The built-in Manager is available before engine setup. The Manager API example under Modules is a separate integration slot. Projects are JSON files under `projects/` in the Saya data directory. Back up that folder before moving to another machine. Archive keeps the project and its decision history. Save explicitly before closing the window. Concurrent edits are rejected if the saved revision has changed.
 
-A review uses the chosen local chat model. It includes unsaved brief fields, the decision history and milestone descriptions. Suggestions remain in the window until you leave the project or save it. Copy useful comments into Resume notes before saving. Assigning a milestone records intent only.
+A review uses the chosen local chat model. It includes unsaved brief fields, the decision history and milestone descriptions. Suggestions remain in the window until you leave the project or save it. Copy useful comments into Resume notes before saving. Assigning a milestone records intent only. Each milestone gets an ID when the project is saved, and a task drafted from it keeps that ID.
 
 ## Module messaging
 

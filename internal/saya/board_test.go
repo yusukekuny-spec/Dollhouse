@@ -614,3 +614,42 @@ func TestTaskHistoryIsBounded(t *testing.T) {
 		t.Errorf("%d steps, a note of %d bytes", len(j.History), len(j.History[0].Note))
 	}
 }
+
+// Milestones get IDs when the project is saved, also those of a project file
+// written before milestones had IDs, and keep them; a task names its milestone.
+func TestMilestonesKeepTheirIDs(t *testing.T) {
+	r := newBoardRig(t)
+	r.register("demo", "sample.check")
+	p := r.project("Corsairs")
+	// A file saved by an earlier Saya: milestones without IDs.
+	p.Steps = []milestone{{Task: "Dock scene", Owner: "demo"}, {Task: "Boarding", Owner: "demo"}}
+	if err := projectWrite(filepath.Join(string(r.e.Home), "projects"), p); err != nil {
+		t.Fatal(err)
+	}
+	var saved gameProject
+	json.Unmarshal([]byte(r.mustOwner("projects", p)), &saved)
+	if len(saved.Steps) != 2 || !milestoneID.MatchString(saved.Steps[0].ID) || saved.Steps[0].ID == saved.Steps[1].ID {
+		t.Fatalf("milestones after the first save: %+v", saved.Steps)
+	}
+	saved.Steps = append(saved.Steps, milestone{Task: "Storm"})
+	var again gameProject
+	json.Unmarshal([]byte(r.mustOwner("projects", saved)), &again)
+	if again.Steps[0].ID != saved.Steps[0].ID || again.Steps[1].ID != saved.Steps[1].ID || again.Steps[2].ID == "" {
+		t.Errorf("IDs changed: %+v then %+v", saved.Steps, again.Steps)
+	}
+	bad := again
+	bad.Steps = []milestone{again.Steps[0], again.Steps[0]}
+	if code, out := r.owner("projects", bad); code != 400 {
+		t.Errorf("two milestones with one ID: %d %s", code, out)
+	}
+	x := boardItem("demo", "sample.check", "Dock scene")
+	x["milestone"] = again.Steps[0].ID
+	r.do(again, "plan", map[string]any{"items": []any{x}})
+	if got := r.list(again)[0].Milestone; got != again.Steps[0].ID {
+		t.Errorf("the task names milestone %q", got)
+	}
+	x["milestone"] = "000000000000"
+	if code, _, out := r.tasks(again, "plan", map[string]any{"items": []any{x}}); code != 400 {
+		t.Errorf("a task for a milestone the project lacks: %d %s", code, out)
+	}
+}

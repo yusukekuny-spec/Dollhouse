@@ -41,6 +41,7 @@ const Developer = (() => {
     const available = Object.entries(routes).flatMap(([id,v])=>(v.offers||[]).map(c=>[id,c,id+" · "+c,"Describe how to verify the output."]));
     const choices=[...profiles,...available];
     const names=Object.fromEntries(items.map(x=>[x.id,line(x)]));
+    const milestones=Object.fromEntries((project.steps||[]).filter(x=>x.id).map(x=>[x.id,x.task]));
     const waits=["draft","changes","failed"], closed=["accepted","cancelled"];
     const card=x=>{
       const blocked=(x.after||[]).filter(id=>!items.some(j=>j.id===id&&j.state==="accepted"));
@@ -55,7 +56,7 @@ const Developer = (() => {
       const action=(a,t)=>btn("taskAction",t,a+"/"+x.id);
       const live=items.some(j=>j.id===x.qa&&j.state!=="cancelled");
       return `<details class="sheet pad"><summary>${esc(x.state)} · ${line(x)}</summary>
-        <p>${esc(x.module)} · ${esc(x.capability)} · ${esc(x.id)} · revision ${x.revision}</p>
+        <p>${esc(x.module)} · ${esc(x.capability)} · ${esc(x.id)} · revision ${x.revision}${milestones[x.milestone]?" · milestone: "+esc(milestones[x.milestone].slice(0,85)):""}</p>
         ${x.review_of?`<b>Saya's instruction to the reviewer</b><pre>${esc(x.task)}</pre>
         <b>Brief of the reviewed task</b> (${esc(x.review_of)})<pre>${esc(x.brief)}</pre><b>Acceptance criteria</b><pre>${esc(x.criteria)}</pre>
         <b>Evidence under review</b><p>Written by the worker under review, not by Saya. The reviewer checks it as a claim.</p><pre>${esc(x.worker_evidence)}</pre>`
@@ -124,18 +125,23 @@ const Developer = (() => {
     refreshTasks:refresh,
     insertBrief(){ $("taskBody").value+="\n\n"+prompt; $("taskBody").dispatchEvent(new Event("input",{bubbles:true})); },
     async planSteps(){
-      const pending=(project.steps||[]).filter(x=>!x.done && x.owner!=="Me");
-      if(!pending.length) throw Error("Add an unfinished milestone first.");
+      const open=(project.steps||[]).filter(x=>!x.done && x.owner!=="Me");
+      if(!open.length) throw Error("Add an unfinished milestone first.");
+      if(open.some(x=>!x.id)) throw Error("Save the project in Manager once, so that its milestones get their IDs, then draft from them.");
+      // A milestone with open or accepted tasks is drafted already.
+      const drafted=new Set(items.filter(j=>j.milestone&&j.state!=="cancelled").map(j=>j.milestone));
+      const pending=open.filter(x=>!drafted.has(x.id));
+      if(!pending.length) throw Error("Every unfinished milestone has tasks already. Add a milestone, or cancel its tasks, to draft it again.");
       if(!confirm("Create a sequential draft for each unfinished milestone? Unassigned tasks use the selected target."))return;
       const options=[...profiles,...Object.entries(routes).flatMap(([id,v])=>(v.offers||[]).map(c=>[id,c,id,"Provide output and verification."]))];
-      const items=pending.map(x=>{
+      const drafts=pending.map(x=>{
         const chosen=options[Number($("route").value)];
         const target=!x.owner || x.owner===chosen[0]?chosen:options.find(o=>o[0]===x.owner);
         if(!target)throw Error("Register a capability for "+x.owner+" first.");
         const [module,capability,,criteria]=target;
-        return {module,capability,task:x.task,criteria};
+        return {module,capability,task:x.task,criteria,milestone:x.id};
       });
-      await post({action:"plan",chain:true,items});await refresh();
+      await post({action:"plan",chain:true,items:drafts});await refresh();
     },
     async taskAction(value){
       const [action,id]=value.split("/");

@@ -42,6 +42,8 @@ type workItem struct {
 	// History keeps the latest steps of the task, so that an earlier round's
 	// evidence and the reason it was returned stay readable.
 	History []transition `json:"history,omitempty"`
+	// Milestone is the ID of the project milestone the task was drafted for.
+	Milestone string `json:"milestone,omitempty"`
 }
 
 // transition is one step: when, by whom (the owner or a module), from and
@@ -255,6 +257,9 @@ func (e *Engine) board(b workRequest, worker, key string) ([]workItem, error) {
 			}
 			if strings.TrimSpace(x.Task) == "" || len(x.Task) > 16384 || strings.TrimSpace(x.Criteria) == "" || len(x.Criteria) > 4096 || len(x.Module) > 128 || !capabilityName.MatchString(x.Capability) || len(x.After) > 100 {
 				return nil, refuse(400, "invalid", "Each task needs a capability, a brief of up to 16 KiB and acceptance criteria of up to 4 KiB.")
+			}
+			if x.Milestone != "" && !slices.ContainsFunc(p.Steps, func(m milestone) bool { return m.ID == x.Milestone }) {
+				return nil, refuse(400, "invalid", "A task's milestone must be one of the project's milestones. Save the project, then try again.")
 			}
 			for _, id := range x.After {
 				if !slices.ContainsFunc(jobs, func(j assignment) bool { return j.Project == p.ID && j.ID == id && j.State != "cancelled" }) {

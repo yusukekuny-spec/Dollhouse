@@ -121,7 +121,7 @@ Without a registered tray, closing a desktop session requests shutdown. A separa
 
 1. Open **Manager → Develop a game**. A title is enough to save a project.
 2. Pick a Piya interview depth. Quick asks 20 questions. Exhaustive adds follow-ups for up to 400. Turn off irrelevant topics and **Save project** before you leave.
-3. In **Developer**, draft tasks from milestones or preview a plan from a local model. Check the proposed target and exactly what you want to share.
+3. In **Developer**, draft tasks from milestones or preview a plan from a local model. Check the proposed target and exactly what you want to share. Each task remembers its milestone, so drafting from milestones again drafts only the milestones that have no open or accepted tasks yet.
 4. Open **Module Workshop** to add a worker. Return to the task, choose **Approve and send**, then refresh for evidence. Accept it, request changes or draft a separate QA review.
 
 [Follow the first worker walkthrough](docs/MODULES.md) · [Read the readiness review](docs/READINESS.md)

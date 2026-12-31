@@ -24,7 +24,7 @@
   const leave = () => !busy && (!dirty || confirm("Discard unsaved project edits?"));
   function taskRow(x) {
     const owners = [...new Set(["", "Me", ...S.modules.map(m => m.id), x.owner])];
-    return `<div class="row milestone"><input type="checkbox" aria-label="Completed" ${x.done?"checked":""}>
+    return `<div class="row milestone" data-id="${esc(x.id||"")}"><input type="checkbox" aria-label="Completed" ${x.done?"checked":""}>
       <input class="grow" aria-label="Milestone" placeholder="Describe the next step" maxlength="500" value="${esc(x.task)}">
       <select aria-label="Planned owner">${owners.map(id => `<option value="${esc(id)}" ${x.owner===id?"selected":""}>${esc(id ? module(id)?.name || id : "Unassigned")}</option>`).join("")}</select>
       <button type="button" class="b" data-remove>Remove</button></div>`;
@@ -62,7 +62,7 @@
     if ($("decision").value.trim()) decisions.push($("decision").value.trim());
     return {...project, title:$("projectTitle").value.trim(), decisions,
       brief:Object.fromEntries(fields.map(([k])=>[k,$("brief-"+k).value])),
-      steps:[...$("steps").children].map(row=>({task:row.children[1].value.trim(),owner:row.children[2].value,done:row.children[0].checked}))};
+      steps:[...$("steps").children].map(row=>({id:row.dataset.id||undefined,task:row.children[1].value.trim(),owner:row.children[2].value,done:row.children[0].checked}))};
   }
   function brief() {
     const p = values();
