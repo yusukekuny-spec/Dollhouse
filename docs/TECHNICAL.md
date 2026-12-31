@@ -185,10 +185,18 @@ Description=Saya local AI engine
 ExecStart=%h/.local/bin/saya serve
 Restart=on-failure
 TimeoutStopSec=240
+UMask=0077
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+KeyringMode=private
 
 [Install]
 WantedBy=default.target
 ```
+
+The last six lines keep Saya's files private and take away abilities Saya does not use; they leave graphics cards and module commands working. `NoNewPrivileges` and `ProtectSystem` are left out on purpose: the first stops `sudo` inside module commands, and the second needs testing on your system first.
 
 For a server that should run at boot and after logout, enable lingering for your account with `loginctl enable-linger "$USER"` if your administrator allows it. This affects all your user services.
 
