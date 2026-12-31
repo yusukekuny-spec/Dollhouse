@@ -540,3 +540,60 @@ func TestLastingFailure(t *testing.T) {
 		}
 	}
 }
+
+// Qwen 4 has loaded on Caldera here. When a Muse Glimmer pack then makes
+// Caldera stop at start, only that pack is set aside: Caldera ran here, so
+// the working Qwen 4 pack is still offered on it (L1-H1).
+func TestOneModelsStartFailureLeavesCalderaForTheOthers(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenPack)
+	writePack(t, filepath.Join(e.Home.Models(), "d/Muse-Glimmer-1.5-30B-STQ-3.50bpw-Attn4.00.basalt"), "museglimmer")
+	e.Rescan()
+	if err := e.Load(packID); err != nil {
+		t.Fatalf("Qwen 4 does not load on Caldera: %v", err)
+	}
+	if err := e.Unload(packID); err != nil {
+		t.Fatal(err)
+	}
+	museID := ""
+	for _, m := range e.models {
+		if m.Info.Arch == "museglimmer" {
+			museID = m.ID
+		}
+	}
+	breakPacks(t, e, "start") // Caldera stops at start, for Muse Glimmer only in this story
+	if err := e.Load(museID); err == nil {
+		t.Fatal("the broken Muse Glimmer start loaded")
+	}
+	os.Remove(filepath.Join(e.Packs.Folder("caldera"), "bin", "broken"))
+	e.mu.Lock()
+	broken, why := e.packFaultLocked(), e.unfitWhyLocked(e.models[slices.IndexFunc(e.models, func(m library.Model) bool { return m.ID == museID })])
+	e.mu.Unlock()
+	if broken != "" {
+		t.Errorf("Caldera is kept as not working here after one model failed to start: %s", broken)
+	}
+	if why == "" {
+		t.Error("the Muse Glimmer pack that failed is not set aside")
+	}
+	if o := offer(e, entry(t, "qwen4-35b")); o.Engine != "caldera" {
+		t.Errorf("after Muse Glimmer failed once, Qwen 4 (which ran on Caldera here) is offered on %s %s (%.0f GB): %s",
+			o.Engine, o.Variant, float64(o.Download)/1e9, o.Why)
+	}
+}
+
+// An engine that has never loaded a model here, and stops at start, is
+// still taken as not running on this computer.
+func TestStartFailureOfANewEngineIsTheEngines(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenPack)
+	breakPacks(t, e, "start")
+	if err := e.Load(packID); err == nil {
+		t.Fatal("the broken start loaded")
+	}
+	e.mu.Lock()
+	broken := e.packFaultLocked()
+	e.mu.Unlock()
+	if broken == "" {
+		t.Error("Caldera, which never loaded a model here, is not kept as not working after it stopped at start")
+	}
+}

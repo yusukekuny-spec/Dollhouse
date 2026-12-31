@@ -10,7 +10,7 @@ Saya re-reads GGUF metadata before launching llama.cpp or comparing builds. If a
 
 ## Models and hardware
 
-Saya considers the GPU, driver, available graphics memory and system RAM when recommending a download. The table shows which engine Saya tries first on common configurations when the model fits. An available fallback may be used if setup, loading or answer checks fail.
+Saya considers the GPU, driver, available graphics memory and system RAM when recommending a download. The table shows which engine Saya tries first on common configurations when the model fits. An available fallback may be used if setup, loading or answer checks fail. Once Caldera or Basalt has loaded a model on this computer, a later model that makes it stop while starting is set aside on its own, and the engine stays in use for the others. Before that first load, such a stop means the engine does not run here, and llama.cpp takes over.
 
 | Hardware | Qwen 4 35B | Muse Glimmer 1.5 |
 | --- | --- | --- |

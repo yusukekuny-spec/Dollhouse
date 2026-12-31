@@ -985,11 +985,13 @@ func (e *Engine) startModel(r *running, m library.Model) error {
 	failed := []string{m.ID}
 	for err != nil && (m.Pack || m.Runner != "") && e.ctx.Err() == nil {
 		// Another pack of the same model comes next, and llama.cpp with a GGUF file
-		// last. When the engine itself failed, no other pack is worth a try.
+		// last. When the engine itself failed, no other pack is worth a try; but
+		// an engine that has loaded a model here runs here, and only this file
+		// is set aside.
 		switch kind := loadKind(err); {
 		case kind == "file":
 			e.markUnfit(m, err)
-		case kind == "engine" && m.Pack:
+		case kind == "engine" && m.Pack && e.engineFault(e.choice().Engine):
 			e.setPackFault(err)
 		case kind == "engine":
 			e.markUnfit(m, err)
@@ -1366,14 +1368,44 @@ func (e *Engine) plainWith(m library.Model, s Settings) llama.Recipe {
 // provenKeyLocked names a passed answer check. Wrong answers come from the
 // file, the engine, the card and its driver, or the kernel, and not from the goal.
 func (e *Engine) provenKeyLocked(m library.Model) string {
-	engine := e.engineOfLocked(m)
+	return "answers/" + e.fileOfLocked(m) + "/" + e.provenOnLocked(e.engineOfLocked(m))
+}
+
+// provenOnLocked is the end of a passed check's name: the engine and its
+// version, the card it runs on, the card's driver and the kernel.
+func (e *Engine) provenOnLocked(engine string) string {
 	var card machine.Card
-	if c := basalt.Choose(e.computer); m.Pack && c.Card >= 0 {
-		card = e.computer.Cards[c.Card]
-	} else if m.Runner == "strata" {
+	if c := basalt.Choose(e.computer); engine == "strata" {
 		card, _ = strataCard(e.computer)
+	} else if engine != "" && engine == c.Engine && c.Card >= 0 {
+		card = e.computer.Cards[c.Card]
 	}
-	return strings.Join([]string{"answers", e.fileOfLocked(m), engine + "-" + e.engineVersion(engine), card.PCIID, card.Name, card.Arch, card.Driver, e.computer.OS.Kernel}, "/")
+	return strings.Join([]string{engine + "-" + e.engineVersion(engine), card.PCIID, card.Name, card.Arch, card.Driver, e.computer.OS.Kernel}, "/")
+}
+
+// loadedHereLocked says whether an engine has loaded a model here and passed
+// its answer check, with this version, card, driver and kernel. Such an engine
+// runs on this computer, so when it later stops while one model starts, that
+// model is at fault, not the engine.
+func (e *Engine) loadedHereLocked(engine string) bool {
+	if engine == "" {
+		return false
+	}
+	on := "/" + e.provenOnLocked(engine)
+	for key, ok := range e.state.Proven {
+		if ok && strings.HasPrefix(key, "answers/") && strings.HasSuffix(key, on) {
+			return true
+		}
+	}
+	return false
+}
+
+// engineFault says whether a start that failed with an engine fault counts
+// against the engine itself: only while it has never loaded a model here.
+func (e *Engine) engineFault(engine string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.loadedHereLocked(engine)
 }
 
 // migrateLocked moves what was kept under this computer's old fingerprint to
