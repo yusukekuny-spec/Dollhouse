@@ -50,6 +50,7 @@ type running struct {
 	busy     int
 	reload   time.Duration // how long loading it took, for choosing what to unload; see scheduling.go
 	used     time.Time
+	loaded   time.Time // when it became ready
 	gate     *gate
 	speed    llama.Speed // of the last real reply
 }
@@ -127,7 +128,8 @@ type Engine struct {
 	struggling   bool            // critical stalls held: new models and promises are refused
 	critStreak   int             // critical readings in a row
 	critCalm     int             // calm readings in a row, while struggling
-	toldDisk     bool            // the user was told the disk is stalling
+	toldDisk     time.Time       // when the user was told that something else keeps the disk busy
+	ownDisk      time.Time       // when Saya itself last kept the disk busy
 	toldStruggle bool            // the user was told whether allocations are refused
 	wants        int             // callers waiting for the room; tuning pauses for them
 	grew         time.Time       // when grow last looked
@@ -1089,6 +1091,7 @@ func (e *Engine) start(r *running, m library.Model) {
 		r.state = "ready"
 		r.reload = time.Since(begin)
 		r.used = time.Now()
+		r.loaded = r.used
 		small := ""
 		if r.squeezed {
 			small = " with less graphics memory than it could use"
@@ -1723,6 +1726,10 @@ var autoTuneQuiet = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minu
 // moduleQuiet is how long after a module's last request Saya does not tune by itself.
 const moduleQuiet = 5 * time.Minute
 
+// ownDisk is how long after Saya's own disk work a busy disk still counts as
+// its doing: the kernel's ten second average needs that long to fall.
+const ownDisk = time.Minute
+
 // housekeeping runs every few seconds.
 func (e *Engine) housekeeping() {
 	now := time.Now()
@@ -1797,12 +1804,29 @@ func (e *Engine) housekeeping() {
 			e.noteLocked("note", "The computer is calm again, so tuning can start.")
 		}
 	}
-	// A stalling disk is worth one look per struggle, not every reading.
-	if st.Disk != e.toldDisk {
-		e.toldDisk = st.Disk
-		if st.Disk {
-			e.noteLocked("note", "The disk is stalling too, so Saya is looking at what reads and writes, and adds no disk work of its own.")
+	// Loading a model or a download keeps the disk busy, and the kernel's
+	// numbers stay high for a while after it. That is not worth a warning.
+	// Tuning loads the model again for every step, so it says so once.
+	// Any other stall is told at most once an hour.
+	own := e.tuning != nil || e.warming || len(e.jobs) > 0
+	for _, r := range e.running {
+		own = own || r.state == "loading" || now.Sub(r.loaded) < ownDisk
+	}
+	if own {
+		e.ownDisk = now
+	}
+	switch t := e.tuning; {
+	case !st.Disk:
+	case t != nil && !t.toldDisk:
+		t.toldDisk = true
+		what := "tries different settings"
+		if t.update {
+			what = "tests the new version"
 		}
+		e.noteLocked("note", "The disk is busy because Saya loads the model again and again while it %s. This is normal.", what)
+	case now.Sub(e.toldDisk) > time.Hour && now.Sub(e.ownDisk) >= ownDisk:
+		e.toldDisk = now
+		e.noteLocked("note", "The disk is very busy, but not because Saya is loading a model. Models may load or answer more slowly until it is calm.")
 	}
 	if struggle != e.toldStruggle {
 		e.toldStruggle = struggle

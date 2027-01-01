@@ -207,3 +207,58 @@ func TestABusyDiskKeepsEveryModel(t *testing.T) {
 		t.Errorf("expected both models still loaded, found %d", len(e.running))
 	}
 }
+
+// The disk is busy while Saya loads models, and that is no reason to warn.
+// Tuning explains it once. Only a stall that Saya does not cause is a warning.
+func TestABusyDiskIsToldOnce(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	useKnobs(t, knobs{ReplyMS: 50})
+	give(t, e, qwenGGUF, qwenPack)
+	if err := e.Load(ggufID); err != nil {
+		t.Fatal(err)
+	}
+	busy, calm := monitor.Pressure{IO: monitor.Resource{SomeAvg10: 60, FullAvg10: 60}}, monitor.Pressure{}
+	now := calm
+	old := pressureReading
+	pressureReading = func() (monitor.Pressure, error) { return now, nil }
+	t.Cleanup(func() { pressureReading = old })
+	flap := func() { // the numbers rise and fall with every load
+		for range 3 {
+			now = busy
+			e.housekeeping()
+			now = calm
+			e.housekeeping()
+		}
+	}
+	said := func(part string) (n int) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		for _, ev := range e.events {
+			if strings.Contains(ev.Text, part) {
+				n++
+			}
+		}
+		return n
+	}
+	set := func(f func()) { e.mu.Lock(); f(); e.mu.Unlock() }
+
+	flap() // just after the load
+	if n := said("The disk is"); n != 0 {
+		t.Errorf("%d notes about the disk after an ordinary load", n)
+	}
+	set(func() { e.tuning = &tuning{model: ggufID, cancel: func() {}} })
+	flap()
+	set(func() { e.tuning = nil })
+	flap() // the numbers fall slowly after the last step
+	if n, m := said("This is normal"), said("The disk is"); n != 1 || m != 1 {
+		t.Errorf("tuning explained the busy disk %d times, with %d notes in all; want 1", n, m)
+	}
+	set(func() {
+		e.ownDisk = time.Now().Add(-2 * ownDisk)
+		e.running[ggufID].loaded = e.ownDisk
+	})
+	flap()
+	if n := said("not because Saya"); n != 1 {
+		t.Errorf("a stall of another program was told %d times, want 1", n)
+	}
+}

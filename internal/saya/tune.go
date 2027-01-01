@@ -46,6 +46,7 @@ type tuning struct {
 	started  time.Time
 	holds    bool      // it holds the room
 	asked    time.Time // a request was turned away while it held the room
+	toldDisk bool      // the user was told why the disk is busy
 }
 
 // Tune looks for the fastest settings of a model in the background. When Saya started it by
