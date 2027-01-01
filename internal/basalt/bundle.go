@@ -22,7 +22,7 @@ func (r Runtime) Carries(chip string) bool {
 		return false
 	}
 	defer z.Close()
-	return suits(&z.Reader, chip)
+	return r.suits(&z.Reader, chip)
 }
 
 func (r Runtime) program() string {
@@ -33,9 +33,9 @@ func (r Runtime) program() string {
 	return self
 }
 
-func suits(z *zip.Reader, chip string) bool {
+func (r Runtime) suits(z *zip.Reader, chip string) bool {
 	f := strings.Fields(z.Comment)
-	return len(f) > 2 && f[0] == "caldera" && f[1] == calderaVersion && slices.Contains(f[2:], chip)
+	return len(f) > 2 && f[0] == "caldera" && f[1] == r.commit() && slices.Contains(f[2:], chip)
 }
 
 // bundled puts the ready Caldera at dir, if the program carries one for the chip.
@@ -45,7 +45,7 @@ func (r Runtime) bundled(dir, chip string) (bool, error) {
 		return false, nil // nothing behind the program
 	}
 	defer z.Close()
-	if !suits(&z.Reader, chip) {
+	if !r.suits(&z.Reader, chip) {
 		return false, nil
 	}
 	work := dir + ".incoming"

@@ -33,9 +33,9 @@ func TestTidy(t *testing.T) {
 	cpu, _ := BuildByID("cpu")
 	vulkan, _ := BuildByID("vulkan")
 	cuda12, _ := BuildByID("cuda12")
-	mine := ".download-cpu-" + cpu.Pieces[0].file() + ".part"
-	recent := ".download-vulkan-" + vulkan.Pieces[0].file() + ".part"
-	stale := ".download-cuda12-" + cuda12.Pieces[0].file() + ".part"
+	mine := ".download-cpu-" + fileOf(cpu.Pieces[0]) + ".part"
+	recent := ".download-vulkan-" + fileOf(vulkan.Pieces[0]) + ".part"
+	stale := ".download-cuda12-" + fileOf(cuda12.Pieces[0]) + ".part"
 	touch(t, filepath.Join(here, mine), 30*24*time.Hour)
 	touch(t, filepath.Join(here, recent), time.Hour)
 	touch(t, filepath.Join(here, stale), 30*24*time.Hour)
@@ -76,7 +76,7 @@ func TestInstallLeavesNoPieces(t *testing.T) {
 	const file = "llama-test.tar.gz"
 	os.WriteFile(filepath.Join(from, file), buf.Bytes(), 0o644)
 	sum := sha256.Sum256(buf.Bytes())
-	b := Build{ID: "test", Pieces: []Piece{{"https://example.invalid/" + file, uint64(buf.Len()), hex.EncodeToString(sum[:])}}}
+	b := Build{ID: "test", Pieces: []Piece{{URL: "https://example.invalid/" + file, Size: uint64(buf.Len()), SHA256: hex.EncodeToString(sum[:])}}}
 	r := Runtime{Dir: t.TempDir()}
 	touch(t, filepath.Join(r.Dir, Version, ".download-test-"+file+".part"), 0)
 

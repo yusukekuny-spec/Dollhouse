@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Saya 0.10 local task client. Task text never becomes a command."""
+"""Saya local task client. Task text never becomes a command."""
 import argparse
 import getpass
 import http.client
@@ -257,14 +257,179 @@ print(json.dumps(result, indent=2))
 
 def inspect_scene(repo, project, env=None):
     """Reads the open scene tree through Fyia's editor client, run by Fyia's own Python."""
+    game = godot_project(project)
+    server, python = fyia_python(repo, game)
+    if subprocess.run([str(python), "-I", "-c", FYIA_INSPECT, str(server), str(game)], env=env).returncode != 0:
+        raise ValueError("Fyia could not inspect the scene. Its message above says why.")
+
+
+# Runs under Fyia's own Python too: Fyia's server folder, the Godot project, the
+# task's ID and how many minutes it may take; the task's text comes on standard
+# input. Fyia's own agent does the work in the open editor, by the strict rules
+# it has for tasks from outside: it saves a checkpoint first, and asks in its
+# dock before a step that runs code. Prints one line of JSON at the end.
+FYIA_SCENE = r"""
+import asyncio, json, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+HOLD, WAIT = 600, 60
+
+def say(text):
+    print(text, file=sys.stderr, flush=True)
+
+try:
+    from fyia_mcp.editor_client import EditorClient, EditorTimeout
+    from fyia_mcp.envelope import FyiaError
+
+    def good(r, other):
+        if not isinstance(r, dict) or not r.get("ok"):
+            r = r if isinstance(r, dict) else {}
+            raise FyiaError(r.get("error") or other, r.get("next_hint") or "")
+        return r
+
+    async def work(project, task, minutes, text):
+        editor = EditorClient(Path(project), needs=("tool.call", "chat.task", "chat.wait", "chat.reserve", "chat.transcript", "editor.state"))
+        name, held, turn, ended = "Saya task " + task, "", 0, False
+
+        async def hold():
+            r = good(await editor.call("chat.reserve", {"holder": name, "seconds": HOLD, "token": held}), "The Fyia dock is not free.")
+            return r.get("holder_token") or held
+
+        async def tool(tool_name, **args):
+            return await editor.call("tool.call", {"name": tool_name, "args": args, "holder": held})
+
+        try:
+            if good(await editor.call("editor.state", {}), "Godot did not say what is open.").get("playing"):
+                raise FyiaError("The game is running in Godot.", "Stop it, then try again.")
+            held = await hold()
+            await tool("get_godot_errors", clear=True)
+            seen = good(await editor.call("chat.transcript", {"since": 2 ** 31}), "Fyia's dock does not answer.").get("next", 0)
+            turn = int(good(await editor.call("chat.task", {"text": text, "source": name, "url": "", "holder": held}, retry=False),
+                            "Fyia did not start the task.")["turn"])
+            say("Fyia works on it in the open Godot editor. Watch its dock: it asks there before it runs code. Ctrl-C stops it.")
+            end, renewed, stopping = time.monotonic() + minutes * 60, time.monotonic(), False
+            event, checkpoint = None, 0
+            while event is None:
+                try:
+                    event = good(await editor.call("chat.wait", {"turn": turn}, timeout=WAIT), "Fyia lost the task.")["event"]
+                except EditorTimeout:
+                    pass
+                news = await editor.call("chat.transcript", {"since": seen})
+                seen = news.get("next", seen)
+                for e in news.get("events", []):
+                    if int(e.get("turn") or 0) != turn:
+                        continue
+                    if e.get("kind") == "turn_start":
+                        checkpoint = int(e.get("checkpoint") or 0)
+                    elif e.get("kind") == "confirm":
+                        say("Fyia asks in its dock: %s" % e.get("text", ""))
+                    elif e.get("kind") == "notice":
+                        say("Fyia: %s" % e.get("text", ""))
+                now = time.monotonic()
+                if event is None and now > end and not stopping:
+                    say("The time is up, so Fyia is asked to stop.")
+                    await editor.call("chat.cancel", {"turn": turn}, retry=False)
+                    stopping, end = True, now + 120
+                elif event is None and now > end:
+                    raise FyiaError("Fyia did not stop when asked.", "Press Stop in its dock.")
+                elif event is None and now - renewed > HOLD / 3:
+                    renewed = now
+                    try:
+                        held = await hold()
+                    except FyiaError:
+                        pass   # the turn holds the dock itself
+            ended = True
+            if event.get("kind") == "error":
+                raise FyiaError("Fyia stopped with an error: %s" % event.get("error", ""), event.get("next_hint") or "")
+            held = await hold()
+            await editor.call("editor.save_all", {}, retry=False)
+            out = {"status": event.get("status", "done"), "text": event.get("text", ""), "steps": event.get("steps", 0),
+                   "checkpoint": checkpoint, "timed_out": stopping}
+            changes = await tool("checkpoint", action="diff", id=checkpoint) if checkpoint else {}
+            out["changes"] = changes.get("changes") if changes.get("ok") else None
+            errors = await tool("get_godot_errors", clear=False)
+            out["errors"] = ["%s: %s" % (e.get("level", "ERROR"), e.get("message", "")) for e in errors.get("errors", [])][:10]
+            return out
+        finally:
+            if turn and not ended:
+                try:
+                    await asyncio.wait_for(editor.call("chat.cancel", {"turn": turn}, retry=False), 5)
+                except Exception:
+                    pass
+            if held:
+                try:
+                    await asyncio.wait_for(editor.call("chat.release", {"token": held}), 5)
+                except Exception:
+                    pass
+            await editor.close()
+
+    print(json.dumps(asyncio.run(work(sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.stdin.read()))))
+except KeyboardInterrupt:
+    say("Stopped.")
+    sys.exit(3)
+except Exception as error:
+    say(" ".join(x for x in (str(error), getattr(error, "hint", "")) if x) or type(error).__name__)
+    sys.exit(3)
+"""
+
+
+def fyia_python(repo, game):
+    """Fyia's server folder and its own Python, which has the packages it needs."""
     server = (Path(repo)/"server").resolve(strict=True)
     python = server/".venv"/"bin"/"python"
-    game = godot_project(project)
     if not python.is_file():
         raise ValueError("Fyia's own Python environment is missing (server/.venv in the Fyia folder). "
                          "Run ./fyia.sh status --project %s in the Fyia folder once, then try again." % game)
-    if subprocess.run([str(python), "-I", "-c", FYIA_INSPECT, str(server), str(game)], env=env).returncode != 0:
-        raise ValueError("Fyia could not inspect the scene. Its message above says why.")
+    return server, python
+
+
+def scene_text(task):
+    """What Fyia's agent is asked to do. A review sent back by the owner comes last."""
+    parts = [str(task.get("task") or "").strip(), "It is done when: " + str(task.get("criteria") or "").strip()]
+    if task.get("review"):
+        parts.append("The owner looked at an earlier try and wrote: " + str(task["review"]).strip())
+    return "\n\n".join(parts)
+
+
+def edit_scene(repo, project, task, minutes, env=None):
+    """Lets Fyia's agent do the task in the open Godot project, and prints what it changed as suggested evidence."""
+    game = godot_project(project)
+    server, python = fyia_python(repo, game)
+    with subprocess.Popen([str(python), "-I", "-c", FYIA_SCENE, str(server), str(game), str(task["id"]), str(minutes)],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env) as proc:
+        try:
+            output, _ = proc.communicate(scene_text(task))
+        except KeyboardInterrupt:
+            try:
+                proc.wait(15)   # it got Ctrl-C too, and tells Fyia to stop first
+            except (KeyboardInterrupt, subprocess.TimeoutExpired):
+                proc.kill()
+            raise
+    try:
+        result = json.loads(output.strip().splitlines()[-1]) if proc.returncode == 0 else None
+    except (ValueError, IndexError):
+        result = None
+    if not isinstance(result, dict):
+        raise ValueError("Fyia did not finish the task. Its message above says why. Look at the project before you report.")
+    changes, errors, mark = result.get("changes"), result.get("errors") or [], result.get("checkpoint")
+    print("\nSuggested evidence. Check it in Godot, then send it with submit:")
+    if result.get("status") != "done" or result.get("timed_out"):
+        print("Fyia stopped before the end (%s)." % ("the time was up" if result.get("timed_out") else result.get("status")))
+    print("Fyia took %s steps and says:" % result.get("steps", 0))
+    print(quote(result.get("text") or "(nothing)"))
+    if changes:
+        print("Changed files (A added, M changed, D deleted):")
+        for line in changes[:60]:
+            print("  " + str(line))
+        if len(changes) > 60:
+            print("  and %d more" % (len(changes) - 60))
+    elif changes is None:
+        print("Fyia saved no checkpoint, so the changed files are not known. Look at them in Godot or git.")
+    else:
+        print("No file was changed.")
+    print("Godot's errors since the start: %s" % ("; ".join(errors) if errors else "none"))
+    if mark:
+        print("\nTo take all of it back, ask Fyia in its dock to restore checkpoint %s." % mark)
 
 
 def main():
@@ -279,6 +444,7 @@ def main():
     parser.add_argument("--adapter", choices=["fyia", "misa", "sadi"])
     parser.add_argument("--json", action="store_true", help="list: print the tasks as JSON")
     parser.add_argument("--note-file", help="submit, fail: read the evidence from this file")
+    parser.add_argument("--minutes", type=float, default=30, help="run: how long Fyia may work on a scene (30)")
     parser.add_argument("--pass", dest="passed", action="append", default=[], metavar="NAME",
                         help="run: also give the tool this setting, such as HF_TOKEN")
     args = parser.parse_args()
@@ -310,20 +476,25 @@ def main():
         with os.fdopen(fd, "w") as f:
             json.dump(task, f, indent=2)
         return
-    capabilities = {"misa": "character.create", "sadi": "cinematic.create", "fyia": "godot.inspect"}
+    capabilities = {"misa": ("character.create",), "sadi": ("cinematic.create",), "fyia": ("godot.inspect", "godot.scene")}
     game = args.game or (args.input if args.adapter == "fyia" else None)
     if not args.repo or args.adapter not in capabilities or not game or (args.adapter != "fyia" and not args.input):
         parser.error("Choose a trusted --repo, an --adapter, your Godot project with --game and, for Misa and Sadi, the --input picture or clip.")
-    if task["module"] != args.adapter or capabilities[args.adapter] != task["capability"]:
+    if task["module"] != args.adapter or task["capability"] not in capabilities[args.adapter]:
         parser.error("Adapter does not match the assigned module and capability.")
     # Paths are checked before anything runs.
     argv = None if args.adapter == "fyia" else command(args.adapter, args.repo, args.input, game)
     game = godot_project(game)
     print(describe(task))
-    if input("Use this local tool? It may download dependencies and write assets into %s. Type RUN: " % game) != "RUN":
+    scene = args.adapter == "fyia" and task["capability"] == "godot.scene"
+    ask = ("Let Fyia's agent do this in the open Godot project %s? It saves your open scenes and a checkpoint first. Type RUN: "
+           if scene else "Use this local tool? It may download dependencies and write assets into %s. Type RUN: ")
+    if input(ask % game) != "RUN":
         return
     env = adapter_env(args.passed)
-    if args.adapter == "fyia":
+    if scene:
+        edit_scene(args.repo, game, task, min(max(args.minutes, 1), 240), env)
+    elif args.adapter == "fyia":
         inspect_scene(args.repo, game, env)
     elif args.adapter == "misa":
         run_misa(argv, env)

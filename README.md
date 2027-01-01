@@ -2,7 +2,7 @@
 
 <p align="center"><b>Plan a game, run local AI and share approved work with your own tools.</b></p>
 
-<p align="center">0.10.0 preview · Linux x86-64 · CachyOS and AppImage</p>
+<p align="center">0.11.0 preview · Linux x86-64 · CachyOS and AppImage</p>
 
 <p align="center">
   <a href="https://github.com/yusukekuny-spec/Saya/releases">Downloads</a> ·
@@ -36,12 +36,12 @@ Quit any running copy of Saya before installing. If an older Saya still runs whe
 
 ### CachyOS
 
-[**Download Saya for CachyOS**](https://github.com/yusukekuny-spec/Saya/releases/download/v0.10.0-rc.1/saya-cachyos-0.10.0-1-x86_64.pkg.tar.zst) · Recommended
+[**Download Saya for CachyOS**](https://github.com/yusukekuny-spec/Saya/releases/download/v0.11.0/saya-cachyos-0.11.0-1-x86_64.pkg.tar.zst) · Recommended
 
 Save it to Downloads, then run this command and open **Saya** from the applications menu.
 
 ```bash
-sudo pacman -U ~/Downloads/saya-cachyos-0.10.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ~/Downloads/saya-cachyos-0.11.0-1-x86_64.pkg.tar.zst
 ```
 
 <details>
@@ -55,9 +55,10 @@ Paste this block into Bash to download the package, verify its checksum, install
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   cd "$work"
-  pkg=saya-cachyos-0.10.0-1-x86_64.pkg.tar.zst
-  curl -fL -o "$pkg" "https://github.com/yusukekuny-spec/Saya/releases/download/v0.10.0-rc.1/saya-cachyos-0.10.0-1-x86_64.pkg.tar.zst"
-  echo "98fac8910aca335eace48f005129cb3a6439aee60f841bde89d19572d083f69f  $pkg" | sha256sum -c -
+  pkg=saya-cachyos-0.11.0-1-x86_64.pkg.tar.zst
+  from=https://github.com/yusukekuny-spec/Saya/releases/download/v0.11.0
+  curl -fLO "$from/$pkg" -O "$from/SHA256SUMS"
+  sha256sum -c --ignore-missing SHA256SUMS
   sudo pacman -U "./$pkg"
 ) && /usr/bin/saya
 ```
@@ -75,7 +76,7 @@ To run at login, quit Saya and run `systemctl --user enable --now saya.service`.
 
 ### AppImage
 
-[Download the AppImage](https://github.com/yusukekuny-spec/Saya/releases/download/v0.10.0-rc.1/Saya-0.10.0-x86_64.AppImage)
+[Download the AppImage](https://github.com/yusukekuny-spec/Saya/releases/download/v0.11.0/Saya-0.11.0-x86_64.AppImage)
 
 In your file manager, open **Properties → Permissions**, allow execution, then double-click Saya.
 
@@ -87,12 +88,13 @@ Requires Python 3, PyGObject, GTK 4 and WebKitGTK 6.0 for its own window. Withou
 From the download folder, run the following in Bash.
 
 ```bash
-echo "5a959d33d8c591763d7e0a8e7f2160081d6140e93a984164863091f16e2e031a  Saya-0.10.0-x86_64.AppImage" | sha256sum -c - &&
-chmod +x Saya-0.10.0-x86_64.AppImage &&
-./Saya-0.10.0-x86_64.AppImage
+curl -fLO https://github.com/yusukekuny-spec/Saya/releases/download/v0.11.0/SHA256SUMS &&
+sha256sum -c --ignore-missing SHA256SUMS &&
+chmod +x Saya-0.11.0-x86_64.AppImage &&
+./Saya-0.11.0-x86_64.AppImage
 ```
 
-If FUSE is unavailable, run `./Saya-0.10.0-x86_64.AppImage --appimage-extract-and-run`.
+If FUSE is unavailable, run `./Saya-0.11.0-x86_64.AppImage --appimage-extract-and-run`.
 
 
 
@@ -102,9 +104,13 @@ On CachyOS install them with `sudo pacman -S --needed python-gobject gtk4 webkit
 
 ### Your first chat
 
-1. Review the suggested model, engine and download size. Both packages fetch engines and weights during setup. Caldera builds locally and needs Git and a C++ compiler.
+1. Review the suggested model, engine and download size. Engines and weights are downloaded during setup. Caldera comes ready-made for the Radeon RX 7900 and RX 6800/6900 families (gfx1100 and gfx1030). For other Radeon cards Saya builds it on your computer, which needs Git and a C++ compiler and can take up to an hour.
 2. Choose **Set everything up**. If interrupted, reopen Saya to resume. Already have weights? Go to **Settings → Advanced → More folders with models** and add one folder per line.
 3. Open **Chat** and ask a question.
+
+### Newer engines
+
+When a newer Caldera, Basalt, Strata or llama.cpp is known, Saya offers it on **Home**. **Test and update** installs it beside the one you have, asks both the same questions with your own model and measures both. Saya switches only when the answers are as good and a typical job takes at most 15% longer. **Settings → Advanced → Engines** shows the versions and has **Go back**. There you can also let Saya do this by itself, or stop it from looking. To find newer versions it reads a [public list](internal/pin/engines.json) once a day and sends nothing about you.
 
 ### KDE Plasma system tray
 
@@ -126,7 +132,7 @@ Without a registered tray, closing a desktop session requests shutdown. A separa
 
 [Follow the first worker walkthrough](docs/MODULES.md) · [Read the readiness review](docs/READINESS.md)
 
-**What runs today?** The bundled Python client supports a Fyia scene inspection, Misa image input and Sadi clip input when those tools are installed. Caro and Fyia scene authoring use manual handoffs. You control execution and review.
+**What runs today?** The bundled Python client supports Fyia scene inspection and scene editing in the open Godot editor, Misa image input and Sadi clip input when those tools are installed. Caro uses manual handoffs. You control execution and review.
 
 ## Diagnose a problem
 
@@ -140,6 +146,6 @@ Saya calls connected apps **modules**. Open the app’s module tab, choose **Mak
 | --- | --- |
 | Base URL | The **Address** on the module tab, usually `http://127.0.0.1:8411/v1` |
 | API key | The key you just created |
-| Model | `auto` to follow Saya’s selection |
+| Model | `auto` to follow Saya’s selection. A name that Saya does not have means the same. |
 
 [Try a chat request](docs/TECHNICAL.md#connect-an-application) · [Run without a desktop](docs/TECHNICAL.md#run-without-a-desktop) · [Troubleshooting](docs/TECHNICAL.md#troubleshooting) · [Build from source](docs/TECHNICAL.md#build-from-source)

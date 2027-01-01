@@ -36,12 +36,12 @@ type unfitView struct {
 // engineVersion is part of what a failure depends on: a new version gets a fresh try.
 func (e *Engine) engineVersion(engine string) string {
 	if engine == "strata" {
-		return e.strataBase.Info().Version
+		return e.strata().Info().Version
 	}
-	if v := basalt.Version(engine); v != "" {
+	if v := e.Packs.Version(engine); v != "" {
 		return v
 	}
-	return llama.Version
+	return e.Runtime.Version()
 }
 
 // faultKeyLocked names this computer and an engine's version, so that a new

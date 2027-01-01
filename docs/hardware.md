@@ -17,9 +17,8 @@ undervolt or change how a card is driven.
   weights fit the memory the cards have free, and tuning measures before it
   keeps a change. When a build does not fit, Saya falls back to a smaller
   one on its own; the plan says which.
-- **Caldera is preferred here.** Saya builds Caldera for gfx1100 on this
-  computer the first time, which can take up to an hour; the published
-  downloads do not contain it. It runs both Qwen 4 — the target is a 24 GB GPU
+- **Caldera is preferred here.** The published downloads carry a
+  ready Caldera for gfx1100, so setup does not compile it. It runs both Qwen 4 — the target is a 24 GB GPU
   with host memory available — and Muse Glimmer. Basalt needs an NVIDIA
   Blackwell card and is not an option.
 - **128 GB of system memory** is room enough for a model's expert tables to

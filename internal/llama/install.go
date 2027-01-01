@@ -25,22 +25,17 @@ import (
 	"dollhouse/engine/internal/choose"
 	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/machine"
+	"dollhouse/engine/internal/pin"
 )
 
-// Version is fixed, and so is the fingerprint of every file below. It runs both
-// Qwen 4 (from b12969) and Muse Glimmer 1.5 (pictures from b13489).
-const Version = "b13718"
-
-const releases = "https://github.com/ggml-org/llama.cpp/releases/download/" + Version + "/"
+// Version is the version this Saya was made with; see internal/pin for the
+// files. Qwen 4 needs at least b12969 and Muse Glimmer 1.5 with pictures b13489.
+var Version = pin.BuiltIn(pin.Llama).Version
 
 // Piece is one file of an installation.
-type Piece struct {
-	URL    string
-	Size   uint64
-	SHA256 string
-}
+type Piece = pin.Piece
 
-func (p Piece) file() string { return p.URL[strings.LastIndex(p.URL, "/")+1:] }
+func fileOf(p Piece) string { return p.URL[strings.LastIndex(p.URL, "/")+1:] }
 
 // Build is llama.cpp made for one kind of hardware.
 type Build struct {
@@ -58,33 +53,24 @@ func (b Build) Size() uint64 {
 	return n
 }
 
-const pypi = "https://files.pythonhosted.org/packages/"
+// Builds are all the builds Saya can install, in the version it was made with.
+// NVIDIA's own libraries are not in llama.cpp's Linux files, so they come from
+// NVIDIA's packages on PyPI.
+var Builds = buildsOf(pin.BuiltIn(pin.Llama))
 
-// Builds are all the builds Saya can install. NVIDIA's own libraries are
-// not in llama.cpp's Linux files, so they come from NVIDIA's packages on PyPI.
-var Builds = []Build{
-	{"cuda13", "NVIDIA CUDA 13", "amd64", []Piece{
-		{releases + "llama-b13718-bin-ubuntu-cuda-13.5-x64.tar.gz", 227636349, "1bb9605c179a7833c8fb1ae0904bb828df5b2dfb22ac2fd86b1d70c9d63367de"},
-		{pypi + "88/50/3e587a53bc63b696945a9d40b61c30d4bf96d811883fd84f0b745a3981ce/nvidia_cuda_runtime-13.5.76-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", 2510506, "9b23c3a1cfd00e47ab730c5f74c5ae75521feb803bf4e65b7870e8b6bbff5f13"},
-		{pypi + "04/00/2e4c5fea10635a4c722f5d6e6b854ab6846ece521c0f78c6fe873a84e937/nvidia_cublas-13.11.0.59-py3-none-manylinux1_x86_64.manylinux_2_5_x86_64.whl", 401110711, "f174229685d908a1c98313d1ac6c9acb7e5072d6c8c3830c237deb8ea3789ad8"},
-	}},
-	{"cuda12", "NVIDIA CUDA 12", "amd64", []Piece{
-		{releases + "llama-b13718-bin-ubuntu-cuda-12.8-x64.tar.gz", 244412626, "6b957dfd604038f21d3173ef71cf99f723b7f87168b056dab8a62518e65ee7f7"},
-		{pypi + "bc/46/a92db19b8309581092a3add7e6fceb4c301a3fd233969856a8cbf042cd3c/nvidia_cuda_runtime_cu12-12.9.79-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", 3493179, "25bba2dfb01d48a9b59ca474a1ac43c6ebf7011f1b0b8cc44f54eb6ac48a96c3"},
-		{pypi + "7b/ea/9b6c36aef90766eebb4763aded157039e797ae9789c9c216e960d1d3cd47/nvidia_cublas_cu12-12.9.3.13-py3-none-manylinux_2_27_x86_64.whl", 581217458, "d7d51055f161b317c7105ddaae90e71eda059026074ffef93cf7cde2886bfe72"},
-	}},
-	{"vulkan", "Vulkan", "amd64", []Piece{
-		{releases + "llama-b13718-bin-ubuntu-vulkan-x64.tar.gz", 29525458, "9ca5934106f32a8ddaf6d73553c91fae6402bb880bc48e373e087f0de7037a81"},
-	}},
-	{"cpu", "Processor only", "amd64", []Piece{
-		{releases + "llama-b13718-bin-ubuntu-x64.tar.gz", 24831735, "0aeb71e7a2227da4e52ce64b9af50a5eb7d232730f846cd3d586392cbd50e0ff"},
-	}},
-	{"vulkan-arm", "Vulkan", "arm64", []Piece{
-		{releases + "llama-b13718-bin-ubuntu-vulkan-arm64.tar.gz", 24955973, "518447a5f2f35ebe0435269cf0ef2d04dc4113c653fc04afe138370775f4fe18"},
-	}},
-	{"cpu-arm", "Processor only", "arm64", []Piece{
-		{releases + "llama-b13718-bin-ubuntu-arm64.tar.gz", 20265659, "1c5379eb3ff660da4472248c08b17ea96bba4b433c4350ce69fe2aa017d7891b"},
-	}},
+func buildsOf(r pin.Release) []Build {
+	list := []Build{
+		{ID: "cuda13", Name: "NVIDIA CUDA 13", Arch: "amd64"},
+		{ID: "cuda12", Name: "NVIDIA CUDA 12", Arch: "amd64"},
+		{ID: "vulkan", Name: "Vulkan", Arch: "amd64"},
+		{ID: "cpu", Name: "Processor only", Arch: "amd64"},
+		{ID: "vulkan-arm", Name: "Vulkan", Arch: "arm64"},
+		{ID: "cpu-arm", Name: "Processor only", Arch: "arm64"},
+	}
+	for i := range list {
+		list[i].Pieces = r.Files[list[i].ID]
+	}
+	return list
 }
 
 func BuildByID(id string) (Build, bool) {
@@ -137,10 +123,35 @@ func Suitable(m machine.Machine) []string {
 }
 
 // Runtime is the folder with the installed builds.
-type Runtime struct{ Dir string }
+type Runtime struct {
+	Dir string
+	// Pins says which version is in use, nil for the one Saya was made with.
+	Pins *pin.Active
+}
+
+// Version is the version in use.
+func (r Runtime) Version() string { return r.Pins.Get(pin.Llama).Version }
+
+// Builds are the builds of the version in use.
+func (r Runtime) Builds() []Build {
+	if r.Pins == nil {
+		return Builds
+	}
+	return buildsOf(r.Pins.Get(pin.Llama))
+}
+
+// BuildByID is a build in the version in use.
+func (r Runtime) BuildByID(id string) (Build, bool) {
+	list := r.Builds()
+	i := slices.IndexFunc(list, func(b Build) bool { return b.ID == id })
+	if i < 0 {
+		return Build{}, false
+	}
+	return list[i], true
+}
 
 // Folder is where a build is, or would be.
-func (r Runtime) Folder(build string) string { return filepath.Join(r.Dir, Version, build) }
+func (r Runtime) Folder(build string) string { return filepath.Join(r.Dir, r.Version(), build) }
 
 func (r Runtime) Program(build string) string { return filepath.Join(r.Folder(build), "llama-server") }
 
@@ -193,14 +204,14 @@ func (r Runtime) Install(ctx context.Context, b Build, from string, progress fun
 		// Each piece is downloaded beside the build's folder, not into work:
 		// work is removed whenever Install fails, and with it the .part file
 		// that the next try would carry on from.
-		file := filepath.Join(filepath.Dir(dest), ".download-"+b.ID+"-"+p.file())
+		file := filepath.Join(filepath.Dir(dest), ".download-"+b.ID+"-"+fileOf(p))
 		if from != "" {
-			err = adapter.CopyVerified(filepath.Join(from, p.file()), file, p.SHA256)
+			err = adapter.CopyVerified(filepath.Join(from, fileOf(p)), file, p.SHA256)
 		} else {
 			err = Fetch(ctx, p.URL, file, p.Size, p.SHA256, func(n uint64) { progress(before + n) })
 		}
 		if err != nil {
-			return fmt.Errorf("%s: %w", p.file(), err)
+			return fmt.Errorf("%s: %w", fileOf(p), err)
 		}
 		if i == 0 {
 			err = adapter.Untar(file, tree)
@@ -211,7 +222,7 @@ func (r Runtime) Install(ctx context.Context, b Build, from string, progress fun
 			err = libraries(file, tree)
 		}
 		if err != nil {
-			return fmt.Errorf("%s could not be unpacked: %w", p.file(), fault.Sort(err))
+			return fmt.Errorf("%s could not be unpacked: %w", fileOf(p), fault.Sort(err))
 		}
 		os.Remove(file)
 		os.Remove(file + ".part")
@@ -237,16 +248,16 @@ var Abandoned = 7 * 24 * time.Hour
 func (r Runtime) tidy(b Build) {
 	mine, known := map[string]bool{}, map[string]bool{}
 	for _, p := range b.Pieces {
-		mine[".download-"+b.ID+"-"+p.file()] = true
+		mine[".download-"+b.ID+"-"+fileOf(p)] = true
 	}
-	for _, o := range Builds {
+	for _, o := range r.Builds() {
 		for _, p := range o.Pieces {
-			known[".download-"+o.ID+"-"+p.file()] = true
+			known[".download-"+o.ID+"-"+fileOf(p)] = true
 		}
 	}
 	versions, _ := os.ReadDir(r.Dir)
 	for _, v := range versions {
-		here := v.Name() == Version
+		here := v.Name() == r.Version()
 		if !v.IsDir() {
 			continue
 		}

@@ -294,10 +294,10 @@ function sayaFrame() {
 function fillSaya() {
   const on = loaded(), ready = on.filter((m) => m.state !== "loading"), wait = on.find((m) => m.state === "loading");
   const usable = S.models.some((m) => !m.error);
-  const say = wait ? `Starting ${esc(wait.name)}. This can take a minute.` : S.tuning ? `Making ${esc(S.tuning.name)} faster. ${S.tuning.auto ? "You can use it at any time." : "Requests wait until it is done."}` : ready.length ? `Ready. ${ready.map((m) => esc(m.name)).join(", ")} ${ready.length > 1 ? "are" : "is"} running.` : usable ? "Ready. A model starts by itself when it is needed." : "Get a model to begin.";
+  const say = wait ? `Starting ${esc(wait.name)}. This can take a minute.` : S.tuning?.update ? `Testing ${esc(S.tuning.name)}. ${S.tuning.auto ? "You can use Saya at any time." : "Requests wait until it is done."}` : S.tuning ? `Making ${esc(S.tuning.name)} faster. ${S.tuning.auto ? "You can use it at any time." : "Requests wait until it is done."}` : ready.length ? `Ready. ${ready.map((m) => esc(m.name)).join(", ")} ${ready.length > 1 ? "are" : "is"} running.` : usable ? "Ready. A model starts by itself when it is needed." : "Get a model to begin.";
   put("say", say);
   put("headacts", `${view === "talk" ? "" : usable ? btn("view", "Chat", "talk", "go") : view === "models" ? "" : btn("view", "Get a model", "models", "go")}${btn("quit", "Quit Saya")}`);
-  put("busy", (S.jobs.length ? `<section class="sheet pad">${jobs()}</section>` : "") + missing() + tuning() + unfit());
+  put("busy", (S.jobs.length ? `<section class="sheet pad">${jobs()}</section>` : "") + pending() + missing() + tuning() + newer() + unfit());
   if (view === "overview" || (view === "talk" && justSetUp)) put("keepnote", closingNote());
   if (view === "overview") {
     put("memory", memory());
@@ -319,6 +319,18 @@ function missing() {
   if ((!b && S.ready) || S.jobs.length) return "";
   return `<section class="sheet pad row"><div class="grow"><h3>${b ? esc(b.name) + " is not set up yet" : "The engine is not set up yet"}</h3><p class="soft">${b ? "It is the fastest engine for your card." : "Saya needs it to run models."}</p></div>${btn("engineonly", "Set up", "", "go")}</section>`;
 }
+// A large second download waits for the user's yes.
+function pending() {
+  const p = S.pending;
+  if (!p || S.jobs.length) return "";
+  return `<section class="sheet pad" role="alert"><h3>${esc(p.name)} did not work here as planned</h3><p>Saya can get another version of it, ${esc(p.variant)} on ${esc(p.engine)}. That is <b class="num">${size(p.download)}</b> more to download.</p>${fold("pending", "What did not work", `<p class="small soft">${esc(p.why)}</p>`)}<div class="acts" style="margin-top:14px">${btn("pendingyes", "Download it", "", "go")}${btn("pendingno", "Not now")}</div></section>`;
+}
+// Newer engines that are worth a test, unless the user wants no word of them.
+function newer() {
+  const list = (S.engines || []).filter((x) => x.newer && !x.refused);
+  if (!list.length || S.tuning || S.jobs.length || ["off", "auto"].includes(S.settings.engine_updates)) return "";
+  return list.map((x) => `<section class="sheet pad row"><div class="grow"><h3>A newer ${esc(x.name)} is ready to test</h3><p class="soft">Saya gets version ${esc(x.newer)}, compares it with the one you have and keeps the better one. This takes some minutes, and requests wait during the test.</p></div>${btn("engineupdate", "Test and update", x.id, "go")}</section>`).join("");
+}
 // What did not work on this computer, with a way to try it again.
 function unfit() {
   const list = S.unfit || [];
@@ -328,6 +340,7 @@ function unfit() {
 function tuning() {
   const t = S.tuning;
   if (!t) return "";
+  if (t.update) return `<section class="sheet pad"><div class="row"><h3>Testing ${esc(t.name)}</h3>${btn("stoptune", "Stop")}</div><progress aria-label="Testing"></progress><p class="soft">${esc(t.step)}</p></section>`;
   return `<section class="sheet pad"><div class="row"><h3>Making ${esc(t.name)} faster</h3>${btn("stoptune", "Stop")}</div><progress ${t.planned ? `max="${t.planned}" value="${t.trials.length}"` : ""} aria-label="Tuning"></progress><p class="soft">${esc(t.step)}${t.planned ? `, step ${Math.min(t.trials.length + 1, t.planned)} of ${t.planned}` : ""}</p>${t.trials.length ? fold("trials", "Results so far", trials(t.trials)) : ""}</section>`;
 }
 const trials = (list) => `<div class="wide"><table style="margin-top:12px"><tr><th>What was tried</th><th class="right">Reads, words/s</th><th class="right">Writes, words/s</th><th class="right">Whole job</th><th></th></tr>${list.map((x, i) => `<tr><td>${esc(x.label)}${x.note ? `<div class="small soft">${esc(x.note)}</div>` : ""}</td><td class="right num">${x.speed.read ? speed(x.speed.read * perToken) : ""}</td><td class="right num">${x.speed.write ? speed(x.speed.write * perToken) : ""}</td><td class="right num">${i && x.speed.write ? (x.gain >= 0 ? "+" : "−") + Math.abs(x.gain * 100).toFixed(0) + "%" : ""}</td><td>${x.kept ? '<span class="tag good">Kept</span>' : ""}</td></tr>`).join("")}</table></div>`;
@@ -500,13 +513,19 @@ function settingsFrame() {
     <div class="field"><label for="s-context">Longest conversation</label><div class="hint" id="s-context-hint">In tokens. 0 lets Saya decide.</div><input type="number" id="s-context" aria-describedby="s-context-hint" min="0" max="1048576" value="${s.context}"></div></div>
     <div class="field"><label for="s-folders">More folders with models</label><div class="hint" id="s-folders-hint">One on each line.</div><textarea id="s-folders" aria-describedby="s-folders-hint" rows="2">${esc(s.folders.join("\n"))}</textarea></div>
     <div class="acts"><button class="b go">Save</button><span class="small saved" id="s-saved2" role="status"></span></div></form></section>
-    <section><h2>Engines</h2><p>Saya uses the first one that can run a model on your card.</p><div class="sheet rows" id="engines"></div></section>
+    <section><h2>Engines</h2><p>Saya uses the first one that can run a model on your card.</p><div class="sheet rows" id="engines"></div>
+    <form class="form" data-form="updates" style="margin-top:14px"><div class="field"><label for="s-updates">Newer engines</label><div class="hint" id="s-updates-hint">Saya tests a newer engine beside the one you have, and only uses it when its answers are as good and it is not clearly slower. To find one, it reads a public list once a day and sends nothing about you.</div><select id="s-updates" aria-describedby="s-updates-hint">${[["ask", "Tell me, and I decide"], ["auto", "Test and use them when nobody is using Saya"], ["off", "Do not look for them"]].map(([k, v]) => `<option value="${k}" ${(s.engine_updates || "ask") === k ? "selected" : ""}>${v}</option>`).join("")}</select></div></form><div class="acts" style="margin-top:10px">${btn("enginecheck", "Look now")}</div></section>
     <section><h2>Other AI programs</h2><p>Saya can also start and stop another AI program, such as an image generator, and share the memory with it. It must have an address that works like OpenAI's.</p>
     <div id="servers">${S.models.filter((m) => m.server).map((m) => `<div class="row" style="margin-bottom:8px"><b>${esc(m.name)}</b>${btn("dropserver", "Remove", m.id)}</div>`).join("")}</div>
     ${fold("server", "Add a program", `<form class="form" data-form="server"><div class="field"><label for="v-name">Name</label><input type="text" id="v-name" required></div><div class="field"><label for="v-command">Command that starts it</label><div class="hint" id="v-command-hint">Write {port} where the port number belongs.</div><input type="text" id="v-command" aria-describedby="v-command-hint" placeholder="/home/me/tool/run.sh --port {port}" required></div><div class="field"><label for="v-health">Page that answers when it is ready</label><input type="text" id="v-health" value="/health"></div><div class="two"><div class="field"><label for="v-vram">Graphics memory, GB</label><input type="number" id="v-vram" min="0" step="0.5" value="0"></div><div class="field"><label for="v-ram">System memory, GB</label><input type="number" id="v-ram" min="0" step="0.5" value="0"></div></div><div><button class="b go">Add</button></div></form>`)}</section>`)}
     <section><h2>About</h2><dl class="facts"><dt>Version</dt><dd>${esc(S.version)}</dd><dt>Address for modules</dt><dd class="path">${esc(S.address)}/v1</dd><dt>Folder</dt><dd class="path">${esc(S.folder)}</dd></dl></section>`;
 }
-const engines = () => S.builds.map((b) => `<div class="row"><div class="grow"><div class="name"><h3>${esc(b.name)}</h3>${b.installed ? '<span class="tag good">Set up</span>' : b.id ? '<span class="tag">Not set up</span>' : '<span class="tag">Does not fit</span>'}${b.main ? '<span class="tag first">Used first</span>' : ""}</div><p class="small soft">${esc(b.why || (b.main ? "The fastest engine for your card." : "Last resort, and for GGUF files."))}</p></div>${b.id && !b.installed && !job("setup") ? btn("engineonly", b.why ? "Try again" : "Set up", b.id) : ""}</div>`).join("");
+const engines = () => S.builds.map((b) => `<div class="row"><div class="grow"><div class="name"><h3>${esc(b.name)}</h3>${b.installed ? '<span class="tag good">Set up</span>' : b.id ? '<span class="tag">Not set up</span>' : '<span class="tag">Does not fit</span>'}${b.main ? '<span class="tag first">Used first</span>' : ""}</div><p class="small soft">${esc(b.why || (b.main ? "The fastest engine for your card." : "Last resort, and for GGUF files."))}</p></div>${b.id && !b.installed && !job("setup") ? btn("engineonly", b.why ? "Try again" : "Set up", b.id) : ""}</div>`).join("") + versions();
+// The engines that are set up, with their versions and the way back.
+function versions() {
+  const still = S.tuning || S.jobs.length ? "disabled" : "";
+  return (S.engines || []).map((x) => `<div class="row"><div class="grow"><b>${esc(x.name)}</b> <span class="num soft">version ${esc(x.version)}</span>${x.result ? `<p class="small soft">${esc(x.result)}</p>` : ""}</div>${x.newer ? btn("engineupdate", `${x.refused ? "Test again" : "Test and update"}: ${x.newer}`, x.id, x.refused ? "" : "go", still) : ""}${x.before ? btn("engineundo", "Go back to " + x.before, x.id, "", still) : ""}</div>`).join("");
+}
 
 // --- modules
 
@@ -670,6 +689,11 @@ const acts = {
   unload: (id) => send(path("models", id, "unload")),
   async tune(id) { await send(path("models", id, "tune")); toast("Tuning has started. It takes a few minutes."); scrollTo(0, 0); },
   stoptune: () => send("tuning/cancel"),
+  async pendingyes() { await send("pending", { yes: true }); toast("The download has started."); },
+  pendingno: () => send("pending", { yes: false }),
+  async engineupdate(id) { await send("engines/update", { id }); toast("Saya gets the newer engine and tests it."); scrollTo(0, 0); },
+  async engineundo(id) { await send("engines/undo", { id }); toast("The other version is in use."); },
+  async enginecheck() { await send("engines/check"); const n = S.engines.filter((x) => x.newer && !x.refused).length; toast(n ? "There is something newer." : "Saya has looked. Anything newer shows up here."); },
   async default(id) { await send("settings", { ...S.settings, default: id }); toast("This is now the default model."); },
   async rescan() { await send("rescan"); toast("The list is up to date."); },
   endlease: (id) => send(path("leases", id, "end")),
@@ -704,7 +728,7 @@ document.addEventListener("click", async (e) => {
   fail(null);
   try { await acts[b.dataset.act](b.dataset.id); } catch (x) { if ($("workspace")?.open) { $("panelStatus").textContent = x.message; $("panelStatus").scrollIntoView({block:"nearest"}); return; } fail({ act: b.dataset.act, id: b.dataset.id, text: x.message }); }
 });
-document.addEventListener("change", (e) => { if (e.target.form?.dataset.form === "settings") e.target.form.requestSubmit(); });
+document.addEventListener("change", (e) => { if (["settings", "updates"].includes(e.target.form?.dataset.form)) e.target.form.requestSubmit(); });
 document.addEventListener("change", (e) => { if (e.target.name === "first") { picked = e.target.value; draw(); } });
 document.addEventListener("toggle", (e) => { const k = e.target.dataset?.fold; if (k) open[e.target.open ? "add" : "delete"](k); }, true);
 document.addEventListener("keydown", (e) => { if (e.target.id === "t-text" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.target.form.requestSubmit(); } });
@@ -721,6 +745,7 @@ const forms = {
     await send("settings", { ...S.settings, goal, auto_tune: $("s-tune").checked, keep_running: $("s-keep").checked });
     $("s-saved").textContent = saved(again);
   },
+  async updates() { await send("settings", { ...S.settings, engine_updates: val("s-updates") }); toast("Saved."); },
   async settings2() {
     const context = Number(val("s-context")) || 0, again = context !== S.settings.context && restarts();
     $("s-saved2").textContent = "";

@@ -1,14 +1,68 @@
+# Publishes the version in internal/saya/http.go as a prerelease, when that
+# version has no release yet. Raising the version on main starts it.
 name: Linux release
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/release-linux.yml']
+    paths: ['packaging/cachyos/PKGBUILD', '.github/workflows/release-linux.yml']
 permissions:
   contents: read
+concurrency:
+  group: release
 jobs:
-  build:
+  version:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      wanted: ${{ steps.v.outputs.wanted }}
+      caldera: ${{ steps.v.outputs.caldera }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^const Version = "\([^"]*\)"/\1/p' internal/saya/http.go)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -qx "pkgver=$version" packaging/cachyos/PKGBUILD
+          test -f "docs/releases/$version.md"
+          wanted=true
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" --silent 2>/dev/null; then wanted=false; echo "v$version is out already"; fi
+          commit=$(python3 -c 'import json; print(json.load(open("internal/pin/engines.json"))["engines"]["caldera"]["version"])')
+          printf 'version=%s\nwanted=%s\ncaldera=%s\n' "$version" "$wanted" "$commit" >> "$GITHUB_OUTPUT"
+  caldera:
+    needs: version
+    if: needs.version.outputs.wanted == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: caldera.zip
+          key: caldera-${{ needs.version.outputs.caldera }}-${{ hashFiles('scripts/build-caldera.sh', 'scripts/caldera-zip.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/share/swift
+          df -h "$RUNNER_TEMP"
+          bash scripts/build-caldera.sh "$RUNNER_TEMP/caldera" "gfx1030 gfx1100" > "$RUNNER_TEMP/build.log" 2>&1 || { tail -n 80 "$RUNNER_TEMP/build.log"; exit 1; }
+          tail -n 6 "$RUNNER_TEMP/build.log"
+          bash scripts/caldera-zip.sh "$RUNNER_TEMP/caldera/src" "gfx1030 gfx1100" caldera.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: caldera
+          path: caldera.zip
+          if-no-files-found: error
+  build:
+    needs: [version, caldera]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -19,21 +73,36 @@ jobs:
         with:
           go-version: '1.25.x'
           cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: caldera
+          path: ${{ runner.temp }}
       - run: |
           for script in internal/saya/ui/*.js; do node --check --input-type=module < "$script"; done
-          bash scripts/release-linux.sh both
+          CALDERA_ZIP="$RUNNER_TEMP/caldera.zip" bash scripts/release-linux.sh both
+      - name: Install the package on Arch and start it
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" archlinux:latest bash -euc '
+            pacman -Syu --noconfirm --needed >/dev/null
+            pacman -U --noconfirm /dist/*.pkg.tar.zst >/dev/null
+            useradd -m anna
+            su anna -c "saya version; saya check" '
       - uses: actions/upload-artifact@v4
         with:
           name: saya-linux
           path: dist/
           if-no-files-found: error
   publish:
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     permissions:
       contents: write
       actions: read
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: saya-linux
@@ -41,20 +110,18 @@ jobs:
       - name: Publish prerelease
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          # Require a green readiness run on the exact source parent, with
-          # only packaging and documentation changes in this release commit.
-          ref=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.parents[0].sha')
-          for attempt in {1..60}; do
-            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/readiness.yml/runs?head_sha=$ref&event=push" --jq '.workflow_runs[0].conclusion // "pending"')
+          # Only a commit whose own Readiness run is green is released.
+          result=pending
+          for attempt in {1..160}; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/readiness.yml/runs?head_sha=$GITHUB_SHA&event=push" --jq '.workflow_runs[0].conclusion // "pending"')
             if [[ "$result" == success ]]; then break; fi
             if [[ "$result" != pending ]]; then echo "Readiness: $result"; exit 1; fi
-            sleep 10
+            sleep 30
           done
           test "$result" = success
-          cd dist
-          sha256sum -c SHA256SUMS
-          gh release create v0.10.0-rc.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Saya 0.10.0 RC 1 · Linux x86-64" \
-            --notes 'Manager and Piya interviews, Developer task plans, Workshop starter kits and independent QA. Use a trusted worker and review evidence before accepting tasks. Fyia scene authoring and Caro use manual handoffs. Live specialist tools and desktop GPU behavior still require local validation. Quit older versions before updating. AppImage requires Python 3, PyGObject, GTK 4 and WebKitGTK 6.0.' \
-            *.AppImage *.pkg.tar.zst SHA256SUMS
+          (cd dist && sha256sum -c SHA256SUMS)
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Saya $VERSION · Linux x86-64" --notes-file "docs/releases/$VERSION.md" \
+            dist/*.AppImage dist/*.pkg.tar.zst dist/SHA256SUMS

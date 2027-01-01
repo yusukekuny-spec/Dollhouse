@@ -94,7 +94,7 @@ func (e *Engine) Setup(from string) error {
 	var total uint64
 	suits := e.suitable()
 	for _, id := range suits {
-		b, ok := llama.BuildByID(id)
+		b, ok := e.Runtime.BuildByID(id)
 		switch {
 		case !ok:
 		case e.Runtime.Installed(id):
@@ -107,7 +107,7 @@ func (e *Engine) Setup(from string) error {
 			total += b.Size()
 		}
 	}
-	if b, ok := llama.BuildByID("cuda13"); ok && packs && c.Engine == basalt.Basalt && computer.OS.Arch == b.Arch &&
+	if b, ok := e.Runtime.BuildByID("cuda13"); ok && packs && c.Engine == basalt.Basalt && computer.OS.Arch == b.Arch &&
 		!slices.Contains(suits, b.ID) && !e.Runtime.Installed(b.ID) {
 		// Basalt takes NVIDIA's libraries from the CUDA 13 build, also when
 		// llama.cpp itself uses another build here.
@@ -115,7 +115,7 @@ func (e *Engine) Setup(from string) error {
 		total += b.Size()
 	}
 	if packs {
-		total += basalt.Size(c.Engine, computer, c.Card)
+		total += e.Packs.Size(c.Engine, computer, c.Card)
 	} else if len(builds) == 0 {
 		return nil
 	}
@@ -183,6 +183,7 @@ func (e *Engine) Setup(from string) error {
 	if first == nil {
 		first = e.refreshDevices(ctx)
 	}
+	e.keepPins()
 	good := "The engine is set up."
 	if n := e.packEngine(); n != "" {
 		good = basalt.Name(n) + " is set up, with llama.cpp as the last resort."
@@ -459,13 +460,91 @@ func (e *Engine) Begin(entryID, variant string) error {
 	if entryID == "" || variant != "" {
 		return e.begin(entryID, variant)
 	}
-	remember := func(id string) error { return e.change(func(s *State) error { s.Unfinished = id; return nil }) }
+	remember := func(id string) error {
+		return e.change(func(s *State) error {
+			if s.Unfinished = id; id != "" {
+				s.Pending = nil // a new start makes a new plan
+			}
+			return nil
+		})
+	}
 	if err := remember(entryID); err != nil {
 		return err
 	}
 	err := e.begin(entryID, variant)
 	if e.ctx.Err() == nil && !carriesOn(err) { // else Saya was closed or a download failed, and it carries on next time
 		remember("")
+	}
+	return err
+}
+
+// askAbove is the size from which Saya asks before it downloads another
+// version of a model, because the first one did not work here.
+const askAbove = 20_000_000_000
+
+// Pending is a large download that waits for the user's yes.
+type Pending struct {
+	Entry    string `json:"entry"`
+	Name     string `json:"name"`
+	Variant  string `json:"variant"`
+	Engine   string `json:"engine"`
+	Download uint64 `json:"download"` // bytes still to get
+	Why      string `json:"why"`      // what did not work
+}
+
+// asksFirst says whether the next download is so large that the user decides,
+// and then keeps the question. One that the drive has no room for is not
+// asked about: that is refused anyway, with what to do about it.
+func (e *Engine) asksFirst(entry library.Entry, o Offer, failed error) bool {
+	left := o.Download
+	repo, files := entry.Repo, []library.File(nil)
+	for i, v := range append(slices.Clone(entry.Packs), entry.Variants...) {
+		if pack := i < len(entry.Packs); v.Name == o.Variant && pack == (o.Engine == basalt.Basalt || o.Engine == basalt.Caldera) {
+			files = v.Files
+			if pack {
+				repo = v.Repo
+			}
+			break
+		}
+	}
+	for _, f := range files {
+		p := filepath.Join(e.Home.Models(), repo, f.Path)
+		for _, x := range []string{p, p + ".part"} {
+			if st, err := os.Stat(x); err == nil {
+				left -= min(left, f.Size, uint64(st.Size()))
+				break
+			}
+		}
+	}
+	e.mu.Lock()
+	free := e.computer.Disk.Free
+	e.mu.Unlock()
+	if left < askAbove || free > 0 && left+(2<<30) > free {
+		return false
+	}
+	p := &Pending{Entry: entry.ID, Name: entry.Name, Variant: o.Variant, Engine: engineName(o.Engine), Download: left, Why: failed.Error()}
+	e.change(func(s *State) error { s.Pending = p; return nil })
+	e.problem(fmt.Sprintf("%s did not work here (%v). Saya can get %s on %s instead, %.1f GB, and waits for your answer.", entry.Name, failed, o.Variant, p.Engine, float64(left)/1e9), failed)
+	return true
+}
+
+// AnswerPending gets the download that Saya asked about, or drops it. The
+// question stays until the download is done, so that one that was interrupted
+// can go on.
+func (e *Engine) AnswerPending(yes bool) error {
+	e.mu.Lock()
+	p := e.state.Pending
+	e.mu.Unlock()
+	if p == nil {
+		return errors.New("there is nothing to answer")
+	}
+	drop := func() error { return e.change(func(s *State) error { s.Pending = nil; return nil }) }
+	if !yes {
+		return drop()
+	}
+	err := e.begin(p.Entry, p.Variant)
+	if e.ctx.Err() == nil && !carriesOn(err) && !errors.Is(err, context.Canceled) {
+		drop()
 	}
 	return err
 }
@@ -495,6 +574,9 @@ func (e *Engine) begin(entryID, variant string) error {
 			err := errors.New(offer.Why)
 			e.note("problem", "%s cannot be used: %v", entry.Name, err)
 			return err
+		}
+		if failed != nil && own && e.asksFirst(entry, offer, failed) {
+			return nil // the window asks, and the answer carries on
 		}
 		if failed != nil {
 			e.problem(fmt.Sprintf("%s did not work here (%v). Saya now gets %s on %s instead, %.1f GB.", entry.Name, failed, variant, engineName(offer.Engine), float64(offer.Download)/1e9), failed)
@@ -536,6 +618,9 @@ func (e *Engine) SaveSettings(s Settings) error {
 	}
 	if s.Mode != "" && !slices.Contains(Modes, s.Mode) {
 		return errors.New("unknown mode")
+	}
+	if s.EngineUpdates != "" && !slices.Contains(UpdateChoices, s.EngineUpdates) {
+		return errors.New("unknown choice for engine updates")
 	}
 	if s.Context != 0 && (s.Context < 1024 || s.Context > 1<<20) {
 		return errors.New("the conversation length must be between 1,024 and 1,048,576")

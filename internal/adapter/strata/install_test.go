@@ -76,7 +76,7 @@ func TestInstallCarriesOnAfterAFailure(t *testing.T) {
 	sum := sha256.Sum256(body)
 	e := NewFor(srv.URL, "strata.tar.gz", hex.EncodeToString(sum[:]), 1)
 	p := adapter.Paths{Engines: t.TempDir()}
-	piece := filepath.Join(p.Engines, "strata", ".download-"+version+"-strata.tar.gz")
+	piece := filepath.Join(p.Engines, "strata", ".download-"+e.Version+"-strata.tar.gz")
 	older := filepath.Join(p.Engines, "strata", ".download-0.2.1-strata.tar.gz.part") // a version replaced since
 	os.MkdirAll(filepath.Dir(older), 0o755)
 	os.WriteFile(older, []byte("x"), 0o644)

@@ -22,7 +22,11 @@ Saya considers the GPU, driver, available graphics memory and system RAM when re
 
 **File formats.** Caldera and Basalt use `.basalt` packs. llama.cpp uses GGUF. Strata manages its own downloads. When the model download of Strata's first start fails, Saya tries again next time rather than deciding that Strata does not run on the computer.
 
-**AMD setup.** The published downloads, the AppImage and the CachyOS package, do not contain Caldera. On a Radeon card Saya builds Caldera on the computer the first time, which needs Git and a C++ compiler and can take up to an hour. A tar archive with Caldera built in for `gfx1100` and `gfx1030` can be made with `scripts/package.sh`, but no release publishes one at present. Runtime libraries and model weights still need large downloads. Caldera and AMD's libraries are set up for one graphics chip. After a card with another chip goes in, Saya sets them up again for the new card. On a Ryzen AI Max, memory set aside for graphics in the BIOS (8 GB or more, and more than the driver may borrow from Linux) counts as the graphics chip's own memory.
+**AMD setup.** The published downloads, the AppImage and the CachyOS package, carry a ready Caldera for `gfx1100` (RX 7900 series) and `gfx1030` (RX 6800 and 6900 series), made by the release workflow with `scripts/build-caldera.sh`. For other Radeon chips, and after an update to a newer Caldera, Saya builds it on the computer, which needs Git and a C++ compiler and can take up to an hour. Runtime libraries and model weights still need large downloads. Caldera and AMD's libraries are set up for one graphics chip. After a card with another chip goes in, Saya sets them up again for the new card. On a Ryzen AI Max, memory set aside for graphics in the BIOS (8 GB or more, and more than the driver may borrow from Linux) counts as the graphics chip's own memory.
+
+**Engine versions.** [internal/pin/engines.json](../internal/pin/engines.json) names the version, size and SHA-256 fingerprint of every engine file. A copy is part of the program, and once a day Saya reads the one on `main`, unless **Newer engines** is set to *Do not look for them*. A list can only name files in the places fixed in [pin.go](../internal/pin/pin.go). `serial` says which of two versions is newer, and `needs` the oldest Saya that can run it. An update is installed beside the version in use, compared with it on one of your models (speed, the answer checks and the private questions) and recorded in `saya.json` in one write at the end, so a power cut leaves a working engine. The version before stays for **Go back**; older ones are removed. A version that fails is not offered again, but can be tested again in Settings. A new Saya goes on with the engines that are there and offers its own as an update.
+
+**A second large download.** When the first choice of a model does not work on a computer and the next one would download 20 GB or more, Saya asks first. Smaller ones follow by themselves.
 
 **NVIDIA setup.** Basalt uses NVIDIA's cuBLAS 13 libraries from llama.cpp's CUDA 13 build, so setup gets that build first (about 630 MB), also when llama.cpp itself uses another build on the computer. If that download fails, Basalt waits for it and the next setup tries again; Saya does not decide that Basalt cannot run there.
 
@@ -53,7 +57,7 @@ When applications compete for memory, Saya can unload a model or reload it with 
 
 ## Connect an application
 
-Open the module's tab, choose **Make a key**, and save the key immediately. Saya displays it once. Use the **Address** shown on that tab and set the model to `auto` to use Saya's default.
+Open the module's tab, choose **Make a key**, and save the key immediately. Saya displays it once. Use the **Address** shown on that tab and set the model to `auto` to use Saya's default. Programs that insist on a name of their own, such as `local` or `gpt-4o`, work too: a name that Saya does not have means the default, and **What happened** says so once.
 
 | Client setting | Value |
 | --- | --- |
@@ -166,7 +170,7 @@ SAYA_STAY=1 ./saya
 | `./saya serve --port 8455` | Listen on a specified port |
 | `./saya --from FOLDER` | Use locally staged llama.cpp downloads with their original filenames |
 
-For a distributable build, follow the prerequisites in [scripts/package.sh](../scripts/package.sh). With Caldera built at the pinned commit for both GPU targets, run `scripts/package.sh /path/to/caldera "gfx1030 gfx1100" dist`. The script writes `Saya.tar.gz` and its SHA-256 checksum to `dist/`. No release publishes this archive at present: releases ship the AppImage and the CachyOS package.
+For a distributable build, follow the prerequisites in [scripts/package.sh](../scripts/package.sh). With Caldera built at the pinned commit for both GPU targets, run `scripts/package.sh /path/to/caldera "gfx1030 gfx1100" dist`. The script writes `Saya.tar.gz` and its SHA-256 checksum to `dist/`. No release publishes this archive at present: releases ship the AppImage and the CachyOS package. To put a ready Caldera into those two, run `scripts/build-caldera.sh WORK "gfx1030 gfx1100"`, then `scripts/caldera-zip.sh WORK/src "gfx1030 gfx1100" caldera.zip`, and set `CALDERA_ZIP=caldera.zip` for `scripts/release-linux.sh`.
 
 ## Run without a desktop
 

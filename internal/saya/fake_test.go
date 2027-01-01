@@ -182,6 +182,9 @@ func fakeServer() {
 				write = 5
 			}
 		}
+		if b, err := os.ReadFile(filepath.Join(dir, "writes")); err == nil { // this copy's own speed
+			write, _ = strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
+		}
 		if strings.HasPrefix(ask, "slow") {
 			time.Sleep(300 * time.Millisecond)
 		}

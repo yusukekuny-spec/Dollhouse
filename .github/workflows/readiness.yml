@@ -56,3 +56,26 @@ jobs:
           cache: false
       - name: Race checker on the engine
         run: go test -race -timeout 35m ./internal/saya/... -skip '^TestTuningDoesNotKeepNoise$'
+  real-model:
+    # The real llama.cpp with a small real model: setup, an answer, an engine
+    # update with its comparison, and going back.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - id: model
+        uses: actions/cache@v4
+        with:
+          path: small.gguf
+          key: smollm2-360m-q4km-2fa3f013
+      - if: steps.model.outputs.cache-hit != 'true'
+        run: curl -fsSL --retry 5 -o small.gguf https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/7be6f65f1db715fe5dc5a4634c0d459b4eed42ec/SmolLM2-360M-Instruct-Q4_K_M.gguf
+      - run: |
+          echo "2fa3f013dcdd7b99f9b237717fa0b12d75bbb89984cc1274be1471a465bac9c2  small.gguf" | sha256sum -c
+          SAYA_REAL_MODEL="$PWD/small.gguf" SAYA_REAL_ANSWER=paris go test ./internal/saya -run '^TestRealModel$' -v -timeout 25m

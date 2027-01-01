@@ -251,6 +251,67 @@ class AdapterTests(Served):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn('"name": "Dock"', out.stdout)
 
+    def scene_editor(self, call):
+        """A stand-in for Fyia's editor client that plays one turn."""
+        fyia = self.fake_fyia("")
+        (fyia/"server"/"fyia_mcp"/"editor_client.py").write_text("""import json
+from .envelope import FyiaError
+class EditorTimeout(FyiaError):
+    pass
+LOG = open(%r, "a")
+class EditorClient:
+    def __init__(self, root, needs=()):
+        self.waits = 0
+    async def close(self):
+        LOG.close()
+    async def call(self, method, params=None, retry=True, timeout=None):
+        LOG.write(json.dumps([method, params, retry]) + "\\n")
+%s
+""" % (str(self.root/"calls"), call))
+        venv = fyia/"server"/".venv"/"bin"
+        venv.mkdir(parents=True)
+        (venv/"python").symlink_to(sys.executable)
+        return fyia
+
+    TURN = """
+        if method == "editor.state": return {"ok": True, "playing": False}
+        if method == "chat.reserve": return {"ok": True, "holder_token": "h1"}
+        if method == "chat.transcript":
+            if params["since"] > 1000: return {"ok": True, "events": [], "next": 7}
+            return {"ok": True, "next": 9, "events": [{"turn": 4, "kind": "turn_start", "checkpoint": 12}, {"turn": 4, "kind": "confirm", "text": "run a script?"}]}
+        if method == "chat.task": return {"ok": True, "turn": 4}
+        if method == "chat.wait":
+            self.waits += 1
+            if self.waits == 1: raise EditorTimeout("not yet")
+            return {"ok": True, "event": {"turn": 4, "kind": "done", "status": "done", "text": "A dock.", "steps": 3}}
+        if method == "tool.call" and params["name"] == "checkpoint":
+            assert params == {"name": "checkpoint", "args": {"action": "diff", "id": 12}, "holder": "h1"}
+            return {"ok": True, "changes": ["A scenes/dock.tscn"]}
+        return {"ok": True}"""
+
+    def test_fyia_edits_a_scene_and_suggests_evidence(self):
+        self.assigned("fyia", "godot.scene")
+        out = self.run_adapter("fyia", self.scene_editor(self.TURN))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        for part in ("A scenes/dock.tscn", "| A dock.", "took 3 steps", "errors since the start: none", "restore checkpoint 12"):
+            self.assertIn(part, out.stdout)
+        self.assertIn("Fyia asks in its dock: run a script?", out.stderr)
+        calls = [json.loads(line) for line in (self.root/"calls").read_text().splitlines()]
+        task = next(c for c in calls if c[0] == "chat.task")
+        self.assertEqual((task[1]["holder"], task[2]), ("h1", False))
+        self.assertIn("It is done when:", task[1]["text"])
+        self.assertEqual(calls[-1][0], "chat.release")
+        self.assertNotIn("chat.cancel", [c[0] for c in calls])
+
+    def test_fyia_without_a_model_says_what_to_do(self):
+        self.assigned("fyia", "godot.scene")
+        out = self.run_adapter("fyia", self.scene_editor(self.TURN.replace('{"ok": True, "turn": 4}',
+            '{"ok": False, "error": "No model is running.", "next_hint": "In the Fyia dock, open Model."}')))
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("No model is running. In the Fyia dock, open Model.", out.stderr)
+        self.assertNotIn("Traceback", out.stderr)
+        self.assertIn('"chat.release"', (self.root/"calls").read_text())
+
 
 class AnswerTests(Served):
     def test_an_unexpected_answer_gives_one_plain_line(self):

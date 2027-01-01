@@ -1,0 +1,117 @@
+{
+  "schema": 1,
+  "engines": {
+    "llama": {
+      "version": "b13880",
+      "serial": 2027010101,
+      "files": {
+        "cuda13": [
+          {
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13880/llama-b13880-bin-ubuntu-cuda-13.5-x64.tar.gz",
+            "size": 229258616,
+            "sha256": "b5ba99671a7593b0d8ab798eb7985f633dd88f669e32b25720e4e90c7876366b"
+          },
+          {
+            "url": "https://files.pythonhosted.org/packages/88/50/3e587a53bc63b696945a9d40b61c30d4bf96d811883fd84f0b745a3981ce/nvidia_cuda_runtime-13.5.76-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+            "size": 2510506,
+            "sha256": "9b23c3a1cfd00e47ab730c5f74c5ae75521feb803bf4e65b7870e8b6bbff5f13"
+          },
+          {
+            "url": "https://files.pythonhosted.org/packages/04/00/2e4c5fea10635a4c722f5d6e6b854ab6846ece521c0f78c6fe873a84e937/nvidia_cublas-13.11.0.59-py3-none-manylinux1_x86_64.manylinux_2_5_x86_64.whl",
+            "size": 401110711,
+            "sha256": "f174229685d908a1c98313d1ac6c9acb7e5072d6c8c3830c237deb8ea3789ad8"
+          }
+        ],
+        "cuda12": [
+          {
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13880/llama-b13880-bin-ubuntu-cuda-12.8-x64.tar.gz",
+            "size": 245417464,
+            "sha256": "dfeb2fefaca387a269491794b9226ec448275d13bebbb88bb4e9210805f28491"
+          },
+          {
+            "url": "https://files.pythonhosted.org/packages/bc/46/a92db19b8309581092a3add7e6fceb4c301a3fd233969856a8cbf042cd3c/nvidia_cuda_runtime_cu12-12.9.79-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+            "size": 3493179,
+            "sha256": "25bba2dfb01d48a9b59ca474a1ac43c6ebf7011f1b0b8cc44f54eb6ac48a96c3"
+          },
+          {
+            "url": "https://files.pythonhosted.org/packages/7b/ea/9b6c36aef90766eebb4763aded157039e797ae9789c9c216e960d1d3cd47/nvidia_cublas_cu12-12.9.3.13-py3-none-manylinux_2_27_x86_64.whl",
+            "size": 581217458,
+            "sha256": "d7d51055f161b317c7105ddaae90e71eda059026074ffef93cf7cde2886bfe72"
+          }
+        ],
+        "vulkan": [
+          {
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13880/llama-b13880-bin-ubuntu-vulkan-x64.tar.gz",
+            "size": 33153923,
+            "sha256": "de8998146335e3b1b3a05833e465219c067ff10b4794c3b100fe20b45f6ddb35"
+          }
+        ],
+        "cpu": [
+          {
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13880/llama-b13880-bin-ubuntu-x64.tar.gz",
+            "size": 24931771,
+            "sha256": "968a0f3ce8e134d4495c13cbe3eedbbbd3f41e5955024181b2bdbf8d9d5cb2f6"
+          }
+        ],
+        "vulkan-arm": [
+          {
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13880/llama-b13880-bin-ubuntu-vulkan-arm64.tar.gz",
+            "size": 28568935,
+            "sha256": "9f9304d0878ad8d49e4eaa488d3b3418b582b349f85d69962712630c348aa38a"
+          }
+        ],
+        "cpu-arm": [
+          {
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13880/llama-b13880-bin-ubuntu-arm64.tar.gz",
+            "size": 20363198,
+            "sha256": "da51e4c1381085255733e5b2fb7b1d240ea63ec28e99ea19f57154dedd96fcb8"
+          }
+        ]
+      }
+    },
+    "basalt": {
+      "version": "v0.12.0",
+      "serial": 2027010101,
+      "files": {
+        "amd64": [
+          {
+            "url": "https://github.com/jesdga95/basalt/releases/download/v0.12.0/basalt-v0.12.0-linux-x64.tar.gz",
+            "size": 88526560,
+            "sha256": "c8366c300cf896b3bf5221b9a15a52dae27735c1429af51ae7b4712e5f948244"
+          }
+        ],
+        "arm64": [
+          {
+            "url": "https://github.com/jesdga95/basalt/releases/download/v0.12.0/basalt-v0.12.0-linux-arm64.tar.gz",
+            "size": 85413390,
+            "sha256": "90a45fb1c242c5e9cdc1ffe568cdab10bcc05a08d92501acb020b53fe53410e4"
+          }
+        ]
+      }
+    },
+    "caldera": {
+      "version": "3d2bc4e328c842641ba590f2f77a7e5319202ffc",
+      "serial": 2027010101
+    },
+    "strata": {
+      "version": "0.2.48",
+      "serial": 2027010101,
+      "files": {
+        "amd64": [
+          {
+            "url": "https://github.com/Niko1221/Strata/releases/download/v0.2.48/strata-control-0.1.100-linux-x86_64.tar.gz",
+            "size": 97513460,
+            "sha256": "6c1d3e57704e67c0ee0646996bb883c764f1bdb54a37b459924371fb970a90f8"
+          }
+        ],
+        "arm64": [
+          {
+            "url": "https://github.com/Niko1221/Strata/releases/download/v0.2.48/strata-control-0.1.100-linux-aarch64.tar.gz",
+            "size": 81073116,
+            "sha256": "093e3049442f768960bcf12edf2e2337e01a7c169e4ee6261075cb0ea126af24"
+          }
+        ]
+      }
+    }
+  }
+}

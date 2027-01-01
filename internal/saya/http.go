@@ -58,6 +58,10 @@ type Snapshot struct {
 	Tuning   *tuningView `json:"tuning"`
 	Events   []Event     `json:"events"`
 	Warnings []string    `json:"warnings"`
+	// Engines are the engines that are set up, with their versions.
+	Engines []engineView `json:"engines"`
+	// Pending is a large second download that waits for the user's yes.
+	Pending *Pending `json:"pending,omitempty"`
 	// Unfit is what failed on this computer and is not tried again until the
 	// user asks with POST /api/unfit/clear.
 	Unfit []unfitView `json:"unfit"`
@@ -158,6 +162,7 @@ type tuningView struct {
 	Model   string    `json:"model"`
 	Name    string    `json:"name"`
 	Auto    bool      `json:"auto"`
+	Update  bool      `json:"update"` // it tests a new engine version
 	Step    string    `json:"step"`
 	Trials  []Trial   `json:"trials"`
 	Planned int       `json:"planned"`
@@ -165,7 +170,7 @@ type tuningView struct {
 }
 
 // Version of Saya.
-const Version = "0.10.1"
+const Version = "0.11.0"
 
 var catalog = library.Catalog()
 
@@ -177,17 +182,17 @@ func (e *Engine) Snapshot() Snapshot {
 	s := Snapshot{Version: Version, Address: e.Address, Folder: string(e.Home), Beginning: e.state.Unfinished != "", Settings: e.state.Settings,
 		Energy: e.energyViewLocked(), Warm: e.warm,
 		Models: []modelView{}, Modules: []moduleView{}, Leases: []lease{}, Jobs: []Job{}, Builds: []buildView{}, Catalog: []catalogView{},
-		Events: append([]Event{}, e.events...), Warnings: append([]string{}, e.computer.Warnings...), Unfit: e.unfitViewsLocked()}
+		Events: append([]Event{}, e.events...), Warnings: append([]string{}, e.computer.Warnings...), Unfit: e.unfitViewsLocked(), Engines: e.engineViewsLocked(), Pending: e.state.Pending}
 	choice := basalt.Choose(e.computer)
 	if choice.Engine != "" {
 		in := e.Packs.Installed(choice.Engine, choice.Chip)
 		s.Ready = in
-		s.Builds = append(s.Builds, buildView{choice.Engine, basalt.Name(choice.Engine), basalt.Size(choice.Engine, e.computer, choice.Card), in, true, choice.Engine == basalt.Caldera && !e.carries, e.packFaultLocked()})
+		s.Builds = append(s.Builds, buildView{choice.Engine, basalt.Name(choice.Engine), e.Packs.Size(choice.Engine, e.computer, choice.Card), in, true, choice.Engine == basalt.Caldera && !e.carries, e.packFaultLocked()})
 	} else {
 		s.Builds = append(s.Builds, buildView{Name: "Basalt or Caldera", Main: true, Why: choice.Why})
 	}
 	for _, id := range suitable {
-		b, _ := llama.BuildByID(id)
+		b, _ := e.Runtime.BuildByID(id)
 		in := e.Runtime.Installed(id)
 		s.Ready = s.Ready || in
 		s.Builds = append(s.Builds, buildView{ID: id, Name: "llama.cpp (" + b.Name + ")", Size: b.Size(), Installed: in})
@@ -311,7 +316,7 @@ func (e *Engine) Snapshot() Snapshot {
 		s.Jobs = append(s.Jobs, *j)
 	}
 	if t := e.tuning; t != nil {
-		s.Tuning = &tuningView{t.model, t.name, t.auto, t.step, append([]Trial{}, t.trials...), t.planned, t.started}
+		s.Tuning = &tuningView{t.model, t.name, t.auto, t.update, t.step, append([]Trial{}, t.trials...), t.planned, t.started}
 	}
 	return s
 }
@@ -782,6 +787,17 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 			done(w, nil)
 		}
 	})
+	api("POST /api/pending", func(w http.ResponseWriter, r *http.Request) {
+		b, ok := read[struct{ Yes bool }](w, r)
+		switch {
+		case !ok:
+		case !b.Yes:
+			done(w, e.AnswerPending(false))
+		default:
+			e.background(func() { e.AnswerPending(true) })
+			done(w, nil)
+		}
+	})
 	api("POST /api/get", func(w http.ResponseWriter, r *http.Request) {
 		if b, ok := read[struct{ Entry, Variant string }](w, r); ok {
 			e.background(func() {
@@ -809,6 +825,23 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 	api("POST /api/models/{id}/unload", func(w http.ResponseWriter, r *http.Request) { done(w, e.Unload(r.PathValue("id"))) })
 	api("POST /api/models/{id}/tune", func(w http.ResponseWriter, r *http.Request) { done(w, e.Tune(r.PathValue("id"), false)) })
 	api("POST /api/tuning/cancel", func(w http.ResponseWriter, r *http.Request) { e.CancelTuning(); done(w, nil) })
+	api("POST /api/engines/{action}", func(w http.ResponseWriter, r *http.Request) {
+		b, ok := read[struct{ ID string }](w, r)
+		if !ok {
+			return
+		}
+		switch r.PathValue("action") {
+		case "check":
+			done(w, e.CheckEngines(r.Context()))
+		case "update": // it takes a while; the window shows how far it is
+			e.background(func() { e.UpdateEngine(b.ID, false) })
+			done(w, nil)
+		case "undo":
+			done(w, e.UndoEngine(b.ID))
+		default:
+			fail(w, http.StatusNotFound, "Saya does not know that.")
+		}
+	})
 	api("GET /api/profiles", func(w http.ResponseWriter, r *http.Request) {
 		list, err := e.Profiles()
 		if err != nil {

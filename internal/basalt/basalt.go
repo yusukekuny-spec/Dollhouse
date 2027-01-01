@@ -27,16 +27,15 @@ import (
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
 	"dollhouse/engine/internal/machine"
+	"dollhouse/engine/internal/pin"
 )
 
 const (
 	Basalt  = "basalt"
 	Caldera = "caldera"
 
-	basaltVersion  = "v0.11.0"
-	calderaVersion = "2d80690e7389a9191f3a02452550c3e4223e6645" // it has no releases, so one state is fixed
-	rocmVersion    = "10.2.0"
-	uvVersion      = "0.11.32"
+	rocmVersion = "10.2.0"
+	uvVersion   = "0.11.32"
 )
 
 // Name is how the engine is called on screen.
@@ -44,21 +43,32 @@ func Name(id string) string {
 	return map[string]string{Basalt: "Basalt", Caldera: "Caldera"}[id]
 }
 
-// Version is part of what a tuning result depends on.
-func Version(id string) string {
-	return map[string]string{Basalt: basaltVersion, Caldera: calderaVersion[:7]}[id]
+// Version is the version in use, which is part of what a tuning result
+// depends on. Caldera has no releases, so its version is a commit.
+func (r Runtime) Version(id string) string {
+	switch id {
+	case Basalt:
+		return r.Pins.Get(pin.Basalt).Version
+	case Caldera:
+		return r.commit()[:7]
+	}
+	return ""
+}
+
+func (r Runtime) commit() string { return r.Pins.Get(pin.Caldera).Version }
+
+// archive is Basalt's file for a kind of processor.
+func (r Runtime) archive(arch string) llama.Piece {
+	if p := r.Pins.Get(pin.Basalt).Files[arch]; len(p) > 0 {
+		return p[0]
+	}
+	return llama.Piece{}
 }
 
 const (
-	releases = "https://github.com/jesdga95/basalt/releases/download/" + basaltVersion + "/basalt-" + basaltVersion
-	uvs      = "https://github.com/astral-sh/uv/releases/download/" + uvVersion + "/uv-"
-	rocms    = "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-"
+	uvs   = "https://github.com/astral-sh/uv/releases/download/" + uvVersion + "/uv-"
+	rocms = "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-"
 )
-
-var archives = map[string]llama.Piece{
-	"amd64": {URL: releases + "-linux-x64.tar.gz", Size: 111094181, SHA256: "393250d0c20e77e64867fb1edc11b9703d5d31d4ea129343b500070515854fdc"},
-	"arm64": {URL: releases + "-linux-arm64.tar.gz", Size: 108422552, SHA256: "bb0a8b880d118b54238ae6a092bdcb74f05839545360c92849776731c3321bdb"},
-}
 
 // uv brings the Python that both servers are written in, without touching the system's own.
 var uv = map[string]llama.Piece{
@@ -166,13 +176,24 @@ type Runtime struct {
 	Dir string
 	// Libraries holds NVIDIA's cuBLAS 13, which llama.cpp's CUDA 13 build brings.
 	Libraries string
+	// LibrariesFrom, when set, says where they are now instead: the folder
+	// changes when llama.cpp is updated.
+	LibrariesFrom func() string
+	// Pins says which versions are in use, nil for those Saya was made with.
+	Pins *pin.Active
 	// Program is the file that may carry a ready Caldera, by default this program.
 	Program string
 }
 
 // Folder is where an engine is, or would be.
 func (r Runtime) Folder(id string) string {
-	return filepath.Join(r.Dir, id+"-"+Version(id))
+	return filepath.Join(r.Dir, id+"-"+r.Version(id))
+}
+func (r Runtime) cublas() string {
+	if r.LibrariesFrom != nil {
+		return r.LibrariesFrom()
+	}
+	return r.Libraries
 }
 func (r Runtime) rocm() string            { return filepath.Join(r.Dir, "rocm-"+rocmVersion) }
 func (r Runtime) uv() string              { return filepath.Join(r.Dir, "uv-"+uvVersion) }
@@ -218,10 +239,10 @@ func (r Runtime) rocmFamily() string {
 }
 
 // Size is how much Install downloads.
-func Size(id string, m machine.Machine, card int) uint64 {
+func (r Runtime) Size(id string, m machine.Machine, card int) uint64 {
 	n := uv[m.OS.Arch].Size
 	if id == Basalt {
-		return n + archives[m.OS.Arch].Size
+		return n + r.archive(m.OS.Arch).Size
 	}
 	return n + rocm[family(m.Cards[card].Arch)].Size
 }
@@ -267,7 +288,7 @@ func (r Runtime) Install(ctx context.Context, id string, m machine.Machine, card
 	dir := r.Folder(id)
 	switch id {
 	case Basalt:
-		if err := bring(archives[m.OS.Arch], "bin", dir, "Getting Basalt"); err != nil {
+		if err := bring(r.archive(m.OS.Arch), "bin", dir, "Getting Basalt"); err != nil {
 			return err
 		}
 		say("Setting up Basalt", before)
@@ -313,8 +334,8 @@ func (r Runtime) libraries(arch string) error {
 	if arch != "amd64" {
 		return nil
 	}
-	list, _ := os.ReadDir(r.Libraries)
-	if r.Libraries != "" && slices.ContainsFunc(list, func(f os.DirEntry) bool { return strings.HasPrefix(f.Name(), "libcublas.so.13") }) {
+	list, _ := os.ReadDir(r.cublas())
+	if r.cublas() != "" && slices.ContainsFunc(list, func(f os.DirEntry) bool { return strings.HasPrefix(f.Name(), "libcublas.so.13") }) {
 		return nil
 	}
 	return fault.Say(fault.Network, "Basalt is waiting for NVIDIA's libraries, which come with llama.cpp's CUDA 13 build. Check the internet connection, then press Try again. Saya also tries again at the next setup.",
@@ -403,7 +424,7 @@ func (r Runtime) build(ctx context.Context, log *os.File, dir, arch string, say 
 		os.RemoveAll(dir)
 		os.MkdirAll(dir, 0o755)
 		// A commit's name is the fingerprint of everything in it, so git itself checks the source.
-		for _, a := range [][]string{{"init", "-q"}, {"fetch", "-q", "--depth", "1", "https://github.com/yassinsolim/caldera", calderaVersion}, {"checkout", "-q", "FETCH_HEAD"}} {
+		for _, a := range [][]string{{"init", "-q"}, {"fetch", "-q", "--depth", "1", "https://github.com/yassinsolim/caldera", r.commit()}, {"checkout", "-q", "FETCH_HEAD"}} {
 			if err := r.run(ctx, log, dir, nil, "git", a...); err != nil {
 				return fault.Or(err, fault.Network)
 			}
@@ -523,7 +544,7 @@ func (r Runtime) environment(id string, device int) []string {
 	if id == Caldera && device >= 0 {
 		env = append(env, "ROCR_VISIBLE_DEVICES="+strconv.Itoa(device))
 	}
-	lib := r.Libraries
+	lib := r.cublas()
 	if id == Caldera {
 		lib = filepath.Join(r.rocm(), "lib")
 	}

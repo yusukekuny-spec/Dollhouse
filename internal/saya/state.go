@@ -31,7 +31,10 @@ type Settings struct {
 	SleepAfter  int      `json:"sleep_after"`    // minutes without use before a model is unloaded, 0 for never
 	Default     string   `json:"default"`        // the model for requests that name none
 	Folders     []string `json:"folders"`        // more places to look for models
-	NoImages    []string `json:"no_images"`      // models that should not load their picture part
+	// EngineUpdates is what to do about a newer engine: "ask", which empty
+	// means too, "auto" to test and use it when idle, or "off".
+	EngineUpdates string   `json:"engine_updates,omitempty"`
+	NoImages      []string `json:"no_images"` // models that should not load their picture part
 }
 
 // Server is an AI program other than llama.cpp that Saya starts and stops.
@@ -90,15 +93,16 @@ type Record struct {
 
 // State is everything that survives a restart.
 type State struct {
-	Registry map[string]manifest `json:"registry,omitempty"`
-	Pins     map[string]string   `json:"pins,omitempty"`
-	Schema   int                 `json:"schema"`
-	Settings Settings            `json:"settings"`
-	Modules  []Module            `json:"modules"`
-	Servers  []Server            `json:"servers"`
-	Tuned    map[string]Record   `json:"tuned"`
-	Proven   map[string]bool     `json:"proven"` // packs that answered properly here
-	Strata   bool                `json:"strata"` // Strata holds Qwen 4 on this computer
+	Registry map[string]manifest  `json:"registry,omitempty"`
+	Pins     map[string]string    `json:"pins,omitempty"`
+	Schema   int                  `json:"schema"`
+	Settings Settings             `json:"settings"`
+	Modules  []Module             `json:"modules"`
+	Servers  []Server             `json:"servers"`
+	Tuned    map[string]Record    `json:"tuned"`
+	Proven   map[string]bool      `json:"proven"`            // packs that answered properly here
+	Engines  map[string]engineUse `json:"engines,omitempty"` // which version of each engine is in use; see updates.go
+	Strata   bool                 `json:"strata"`            // Strata holds Qwen 4 on this computer
 	// Unfit lists the model files that failed here, and PackFault says why Basalt
 	// or Caldera does not work here. Both are kept by computer and engine version,
 	// so that a new card, driver or engine gets a fresh try.
@@ -109,6 +113,8 @@ type State struct {
 	Verified map[string]string `json:"verified,omitempty"`
 	// Unfinished is the known model whose first setup was interrupted.
 	Unfinished string `json:"unfinished,omitempty"`
+	// Pending is a large second download that waits for the user's yes; see setup.go.
+	Pending *Pending `json:"pending,omitempty"`
 	// Spec is what was learned about guessing ahead, by model and kind of
 	// request: see spec.go. Empty until an engine says how its guesses did.
 	Spec map[string]SpecChoice `json:"spec,omitempty"`

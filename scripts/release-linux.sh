@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Build the current checkout, with engine downloads deferred to first setup.
+# CALDERA_ZIP, when set, is a ready Caldera from scripts/caldera-zip.sh that
+# the packages carry; without it Caldera is compiled at the first setup.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -12,6 +14,10 @@ out=$root/dist
 target=${1:-both}
 case "$target" in appimage|cachyos|both) ;; *) echo "Use appimage, cachyos or both" >&2; exit 2;; esac
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$work/saya-bin" ./cmd/saya
+if [[ -n ${CALDERA_ZIP:-} ]]; then
+    unzip -tq "$CALDERA_ZIP"
+    cat "$CALDERA_ZIP" >> "$work/saya-bin"
+fi
 assets=()
 if [[ $target != cachyos ]]; then
     download() {

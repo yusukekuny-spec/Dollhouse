@@ -24,6 +24,7 @@ import (
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
 	"dollhouse/engine/internal/machine"
+	"dollhouse/engine/internal/pin"
 )
 
 // running is a model that is loaded or loading.
@@ -110,20 +111,25 @@ type Engine struct {
 	setups       sync.WaitGroup // setups and downloads that run by themselves; Close waits for them
 	events       []Event
 	strataBase   *strata.Engine
-	unfit        map[string][]Unfit // files that did not fit in memory, until Saya closes; see State.Unfit
-	carries      bool               // this program has a ready Caldera for the card
+	pins         *pin.Active            // which version of each engine is in use; see updates.go
+	offered      map[string]pin.Release // newer versions that Saya knows of
+	checked      time.Time              // when Saya last asked for newer versions
+	updated      time.Time              // when it last tried one by itself
+	unfit        map[string][]Unfit     // files that did not fit in memory, until Saya closes; see State.Unfit
+	carries      bool                   // this program has a ready Caldera for the card
 	fair         *fair
-	last         time.Time // of the last request
-	asked        time.Time // of the last request from a module
-	tuneMisses   int       // automatic tunings in a row that gave way to a request
-	waiting      bool      // the user was told tuning waits for memory pressure
-	struggling   bool      // critical stalls held: new models and promises are refused
-	critStreak   int       // critical readings in a row
-	critCalm     int       // calm readings in a row, while struggling
-	toldDisk     bool      // the user was told the disk is stalling
-	toldStruggle bool      // the user was told whether allocations are refused
-	wants        int       // callers waiting for the room; tuning pauses for them
-	grew         time.Time // when grow last looked
+	last         time.Time       // of the last request
+	asked        time.Time       // of the last request from a module
+	tuneMisses   int             // automatic tunings in a row that gave way to a request
+	unknown      map[string]bool // model names programs asked for that Saya does not have
+	waiting      bool            // the user was told tuning waits for memory pressure
+	struggling   bool            // critical stalls held: new models and promises are refused
+	critStreak   int             // critical readings in a row
+	critCalm     int             // calm readings in a row, while struggling
+	toldDisk     bool            // the user was told the disk is stalling
+	toldStruggle bool            // the user was told whether allocations are refused
+	wants        int             // callers waiting for the room; tuning pauses for them
+	grew         time.Time       // when grow last looked
 	scanning     sync.Mutex
 	// saveMu serializes writes of the state file. It is taken before mu so a
 	// slow disk never holds mu, and so writes land in the order states changed.
@@ -166,11 +172,13 @@ func openEngine(home Home, source machine.Source, readOnly bool) (*Engine, error
 			return u.Reason == "it answers with nonsense on this card"
 		})
 	}
-	e := &Engine{Home: home, readOnly: readOnly, Runtime: llama.Runtime{Dir: home.Engines()}, source: source, state: st, room: make(chan struct{}, 1),
+	pins := &pin.Active{}
+	e := &Engine{Home: home, pins: pins, offered: map[string]pin.Release{}, readOnly: readOnly, Runtime: llama.Runtime{Dir: home.Engines(), Pins: pins}, source: source, state: st, room: make(chan struct{}, 1),
 		running: map[string]*running{}, unfit: map[string][]Unfit{}, bases: map[cardID]int{}, links: map[string]*link{}, jobs: map[string]*Job{},
 		prefixes:   map[string]*prefixTrack{},
-		strataBase: strata.New(), fair: &fair{}, last: time.Now(), door: newDoor()}
-	e.Packs = basalt.Runtime{Dir: home.Engines(), Libraries: e.Runtime.Folder("cuda13")}
+		strataBase: strata.New(), fair: &fair{}, last: time.Now(), checked: time.Now().Add(5*time.Minute - listEvery), door: newDoor()}
+	e.Packs = basalt.Runtime{Dir: home.Engines(), Libraries: e.Runtime.Folder("cuda13"), LibrariesFrom: func() string { return e.Runtime.Folder("cuda13") }, Pins: pins}
+	e.usePins()
 	e.ctx, e.quit = context.WithCancel(context.Background())
 	if !readOnly {
 		e.journal = newJournal(home.Logs())
@@ -196,6 +204,7 @@ func openEngine(home Home, source machine.Source, readOnly bool) (*Engine, error
 			e.Packs.Adopt(c.Engine, c.Chip)
 		}
 	}
+	e.keepPins()
 	e.Rescan()
 	return e, nil
 }
@@ -524,65 +533,85 @@ func (e *Engine) modelLocked(id string) (library.Model, *Server, bool) {
 }
 
 // Pick turns the name in a request into a model. An empty name, "auto" and
-// "saya" mean the module's own choice, then the default.
+// "saya" mean the module's own choice, then the default. So does a name that
+// Saya does not have: many programs insist on a name of their own, such as
+// "local" or "gpt-4o", and mean whatever runs here.
 func (e *Engine) Pick(name, preferred string) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	name = strings.ToLower(strings.TrimSpace(name))
+	id, err := e.usualLocked(preferred)
 	if name == "" || name == "auto" || name == "saya" {
-		for _, id := range []string{preferred, e.state.Settings.Default} {
-			if _, _, ok := e.modelLocked(id); ok {
-				return id, nil
-			}
-		}
-		var newest *running
-		for _, r := range e.running {
-			if r.server == nil && (newest == nil || r.used.After(newest.used)) {
-				newest = r
-			}
-		}
-		if newest != nil {
-			return newest.id, nil
-		}
-		if _, _, ok := e.modelLocked(e.state.Last); ok {
-			return e.state.Last, nil
-		}
-		first := ""
-		for _, m := range e.models { // a pack is faster, when there is an engine for it
-			if m.Error != "" || m.Info.Embedding || e.unfitWhyLocked(m) != "" {
-				continue
-			}
-			if c := basalt.Choose(e.computer); m.Pack && c.Refuses(m) == "" && e.Packs.Installed(c.Engine, c.Chip) {
-				return m.ID, nil
-			}
-			if m.Runner != "" {
-				return m.ID, nil
-			}
-			if first == "" && !m.Pack {
-				first = m.ID
-			}
-		}
-		if first != "" {
-			return first, nil
-		}
-		return "", errors.New("Saya has no model yet. Open Saya and get one first")
+		return id, err
 	}
+	if match := e.namedLocked(name); len(match) > 0 {
+		if slices.Contains(match, id) { // several begin with that name
+			return id, nil
+		}
+		return match[0], nil
+	}
+	if err == nil && !e.unknown[name] && len(e.unknown) < 50 {
+		if e.unknown == nil {
+			e.unknown = map[string]bool{}
+		}
+		e.unknown[name] = true // said once for each name
+		e.noteLocked("note", "A program asked for the model %q. Saya has none of that name, so %s answers.", name[:min(len(name), 60)], id)
+	}
+	return id, err
+}
+
+// usualLocked is the model for a request that names none Saya has.
+func (e *Engine) usualLocked(preferred string) (string, error) {
+	for _, id := range []string{preferred, e.state.Settings.Default} {
+		if _, _, ok := e.modelLocked(id); ok {
+			return id, nil
+		}
+	}
+	var newest *running
+	for _, r := range e.running {
+		if r.server == nil && (newest == nil || r.used.After(newest.used)) {
+			newest = r
+		}
+	}
+	if newest != nil {
+		return newest.id, nil
+	}
+	if _, _, ok := e.modelLocked(e.state.Last); ok {
+		return e.state.Last, nil
+	}
+	first := ""
+	for _, m := range e.models { // a pack is faster, when there is an engine for it
+		if m.Error != "" || m.Info.Embedding || e.unfitWhyLocked(m) != "" {
+			continue
+		}
+		if c := basalt.Choose(e.computer); m.Pack && c.Refuses(m) == "" && e.Packs.Installed(c.Engine, c.Chip) {
+			return m.ID, nil
+		}
+		if m.Runner != "" {
+			return m.ID, nil
+		}
+		if first == "" && !m.Pack {
+			first = m.ID
+		}
+	}
+	if first != "" {
+		return first, nil
+	}
+	return "", errors.New("Saya has no model yet. Open Saya and get one first")
+}
+
+// namedLocked is the model with this name, or else all whose names begin with it.
+func (e *Engine) namedLocked(name string) []string {
 	if _, _, ok := e.modelLocked(name); ok {
-		return name, nil
+		return []string{name}
 	}
-	var have, match []string
+	var match []string
 	for _, m := range e.models {
-		if have = append(have, m.ID); strings.HasPrefix(m.ID, name) && m.Error == "" {
+		if strings.HasPrefix(m.ID, name) && m.Error == "" {
 			match = append(match, m.ID)
 		}
 	}
-	for _, s := range e.state.Servers {
-		have = append(have, s.ID)
-	}
-	if len(match) == 1 {
-		return match[0], nil
-	}
-	return "", fmt.Errorf("there is no model %q; Saya has: %s", name, strings.Join(have, ", "))
+	return match
 }
 
 // --- handing out memory
@@ -1634,9 +1663,9 @@ func goalSize(goal string, big bool) (context, slots int) {
 // tuneKey names a tuning result. It changes when the computer, the model file,
 // the goal or the engine changes, and then the model is tuned again.
 func (e *Engine) tuneKeyLocked(m library.Model) string {
-	version := llama.Version
+	version := e.Runtime.Version()
 	if m.Pack {
-		version = basalt.Version(basalt.Choose(e.computer).Engine)
+		version = e.Packs.Version(basalt.Choose(e.computer).Engine)
 	} else if m.Runner != "" {
 		version = m.Runner + e.strata().Info().Version
 	}
@@ -1745,7 +1774,8 @@ func (e *Engine) housekeeping() {
 	tune := ""
 	stop := e.tuning != nil && e.tuning.auto && stalled
 	quiet := autoTuneQuiet[min(e.tuneMisses, len(autoTuneQuiet)-1)]
-	if s.AutoTune && !stalled && !st.Excessive && e.tuning == nil && e.wants == 0 && !e.warming && len(e.leases) == 0 && now.Sub(e.last) > quiet && now.Sub(e.asked) > moduleQuiet && len(e.jobs) == 0 {
+	idle := !stalled && !st.Excessive && e.tuning == nil && e.wants == 0 && !e.warming && len(e.leases) == 0 && now.Sub(e.last) > quiet && now.Sub(e.asked) > moduleQuiet && len(e.jobs) == 0
+	if s.AutoTune && idle {
 		for _, r := range e.running {
 			if r.server != nil || r.state != "ready" || r.busy > 0 || r.squeezed {
 				continue
@@ -1835,6 +1865,7 @@ func (e *Engine) housekeeping() {
 			e.giveRoom()
 		}
 	}
+	e.updateTick(now, idle)
 	e.warmTick(now) // the computer is calm: load ahead what was used last, if it fits
 	e.checkLinks()
 }

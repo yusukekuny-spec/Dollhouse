@@ -1,7 +1,7 @@
 // Package strata runs Strata (https://github.com/Niko1221/Strata) behind the common commands.
 //
 // The numbers and options here were read from Strata 0.2.37's documents and
-// source on 21 December 2026. They have not been tried on a real card yet.
+// source on 21 December 2026, and compared with 0.2.48 on 1 January 2027. They have not been tried on a real card yet.
 package strata
 
 import (
@@ -27,38 +27,46 @@ import (
 	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/llama"
 	"dollhouse/engine/internal/machine"
+	"dollhouse/engine/internal/pin"
 )
 
 const (
-	version = "0.2.37"
-	release = "https://github.com/Niko1221/Strata/releases/download/v" + version
-	family  = "qwen4-35b-a3b"
-	port    = 18080
-	keyEnv  = "ENGINE_STRATA_KEY"
+	family = "qwen4-35b-a3b"
+	port   = 18080
+	keyEnv = "ENGINE_STRATA_KEY"
 )
 
 // An archive is Strata's own program for one kind of processor. The fingerprints
-// are fixed here, so a changed download is refused.
+// are fixed (see internal/pin), so a changed download is refused.
 type archive struct{ file, sha256 string }
-
-var archives = map[string]archive{
-	"amd64": {"strata-control-0.1.89-linux-x86_64.tar.gz", "f76fff2b277b762dfcae1237a57a59d3e19999c2263652c3d63dec3be849d5c4"},
-	"arm64": {"strata-control-0.1.89-linux-aarch64.tar.gz", "8f15108110dfd85ca5fbe0195b8eccaacae1013ad9cf8e1e1f25c77c380076fe"},
-}
 
 // Engine is the Strata adapter.
 type Engine struct {
-	// Release and Archives are replaced in tests.
+	// Version, Release and Archives belong together; see Use. Tests replace them.
+	Version  string
 	Release  string
 	Archives map[string]archive
 	Port     int
 	Extra    []string // more options for "strata launch"
 }
 
-func New() *Engine { return &Engine{Release: release, Archives: archives, Port: port} }
+func New() *Engine {
+	e := &Engine{Port: port}
+	e.Use(pin.BuiltIn(pin.Strata))
+	return e
+}
 
-func (*Engine) Info() adapter.Info {
-	return adapter.Info{ID: "strata", Name: "Strata", Version: version, Licence: "MIT", Website: "https://github.com/Niko1221/Strata"}
+// Use makes it work with a release of Strata.
+func (e *Engine) Use(r pin.Release) {
+	e.Version, e.Archives = r.Version, map[string]archive{}
+	for arch, p := range r.Files {
+		i := strings.LastIndex(p[0].URL, "/")
+		e.Release, e.Archives[arch] = p[0].URL[:i], archive{p[0].URL[i+1:], p[0].SHA256}
+	}
+}
+
+func (e *Engine) Info() adapter.Info {
+	return adapter.Info{ID: "strata", Name: "Strata", Version: e.Version, Licence: "MIT", Website: "https://github.com/Niko1221/Strata"}
 }
 
 // --- which cards
@@ -191,7 +199,7 @@ func (e *Engine) Configure(m machine.Machine, cards []machine.Card, s adapter.Se
 	if len(cards) == 0 {
 		return adapter.Config{}, errors.New("no card was given")
 	}
-	c := adapter.Config{Engine: "strata", Version: version, Vendor: cards[0].Vendor}
+	c := adapter.Config{Engine: "strata", Version: e.Version, Vendor: cards[0].Vendor}
 	reason := func(f string, a ...any) { c.Reasons = append(c.Reasons, fmt.Sprintf(f, a...)) }
 	warn := func(f string, a ...any) { c.Warnings = append(c.Warnings, fmt.Sprintf(f, a...)) }
 
@@ -303,7 +311,7 @@ func pick(model string, cards int, shared bool, card, ram float64, context, user
 
 // --- install and run
 
-func (*Engine) dir(p adapter.Paths) string { return filepath.Join(p.Engines, "strata", version) }
+func (e *Engine) dir(p adapter.Paths) string { return filepath.Join(p.Engines, "strata", e.Version) }
 
 func (e *Engine) program(p adapter.Paths) string { return filepath.Join(e.dir(p), "bin", "strata") }
 
@@ -325,7 +333,7 @@ func (e *Engine) Install(ctx context.Context, p adapter.Paths, from string, log 
 		return fault.Sort(err)
 	}
 	// Pieces of other versions are of no more use.
-	piece := ".download-" + version + "-" + a.file
+	piece := ".download-" + e.Version + "-" + a.file
 	llama.Tidy(filepath.Dir(dest), func(name string, _ time.Duration) bool { return name == piece })
 	work, err := os.MkdirTemp(filepath.Dir(dest), ".incoming-")
 	if err != nil {
@@ -338,10 +346,10 @@ func (e *Engine) Install(ctx context.Context, p adapter.Paths, from string, log 
 	// the next try carries on from.
 	packed := filepath.Join(filepath.Dir(dest), piece)
 	if from != "" {
-		fmt.Fprintf(log, "Copying Strata %s from %s\n", version, from)
+		fmt.Fprintf(log, "Copying Strata %s from %s\n", e.Version, from)
 		err = adapter.CopyVerified(filepath.Join(from, a.file), packed, a.sha256)
 	} else {
-		fmt.Fprintf(log, "Downloading Strata %s\n", version)
+		fmt.Fprintf(log, "Downloading Strata %s\n", e.Version)
 		err = llama.Fetch(ctx, e.Release+"/"+a.file, packed, 0, a.sha256, func(uint64) {})
 	}
 	if err != nil {

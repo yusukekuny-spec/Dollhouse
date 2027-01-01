@@ -30,6 +30,7 @@ type Trial struct {
 type tuning struct {
 	model, name string
 	auto        bool
+	update      bool // it tests a new engine version; see updates.go
 	// goal, key and settings are decided when the tuning starts: the goal
 	// the mode works toward, where the result is kept, and the settings the
 	// start recipe and the offered changes are built from. A settings change
@@ -334,6 +335,9 @@ func (e *Engine) turnAway() string {
 		return ""
 	}
 	t.asked = time.Now()
+	if t.update {
+		return fmt.Sprintf("Saya is testing %s and answers again when that is done. Try again in %d seconds.", t.name, retryAfter)
+	}
 	return fmt.Sprintf("Saya is tuning %s and lets requests through between two trials. Try again in %d seconds.", t.name, retryAfter)
 }
 
@@ -652,7 +656,7 @@ func (e *Engine) ggufSteps(m library.Model, best llama.Recipe, cards, cores, thr
 	var other []step
 	for _, b := range e.suitable() {
 		if b != best.Build && e.Runtime.Installed(b) {
-			build, _ := llama.BuildByID(b)
+			build, _ := e.Runtime.BuildByID(b)
 			other = append(other, step{"Using " + build.Name, func(r *llama.Recipe) { r.Build = b }})
 		}
 	}

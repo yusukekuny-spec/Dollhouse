@@ -19,6 +19,7 @@ import (
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
 	"dollhouse/engine/internal/machine"
+	"dollhouse/engine/internal/pin"
 )
 
 // Strata runs Qwen 4 on the Radeon RX 6000 series, which Caldera cannot. It
@@ -31,6 +32,9 @@ const (
 
 func (e *Engine) strata() *strata.Engine {
 	s := *e.strataBase // each start gets its own port
+	if r := e.pins.Get(pin.Strata); r.Version != pin.BuiltIn(pin.Strata).Version {
+		s.Use(r)
+	}
 	return &s
 }
 
@@ -115,6 +119,7 @@ func (e *Engine) getStrata() (string, error) {
 	if err == nil {
 		err = e.change(func(s *State) error { s.Strata = true; return nil })
 	}
+	e.keepPins()
 	e.endJob(j, err, "Strata is here. It gets the model when it starts for the first time.")
 	if err != nil {
 		return "", err
@@ -198,12 +203,18 @@ func (e *Engine) runStrata(ctx context.Context, recipe llama.Recipe, log string)
 	})
 	defer timer.Stop()
 	e.stopStrata(s) // a server left from an earlier start would keep the card's memory
-	end, err := s.Start(jobCtx, e.strataPaths(), cfg, "", key, io.MultiWriter(out, stepWriter{func(line string) {
+	show := stepWriter{func(line string) {
 		timer.Reset(limit)
 		e.mu.Lock()
 		j.Step = line
 		e.mu.Unlock()
-	}}))
+	}}
+	// A newer Saya may have been made with another Strata than the one here.
+	if err := s.Install(jobCtx, e.strataPaths(), "", show); err != nil {
+		e.quietJob(j)
+		return nil, err
+	}
+	end, err := s.Start(jobCtx, e.strataPaths(), cfg, "", key, io.MultiWriter(out, show))
 	halt := func() { e.stopStrata(s) }
 	// Its server answers while it loads, and those answers keep the stuck
 	// timer from firing, so a load that never ends is stopped here.

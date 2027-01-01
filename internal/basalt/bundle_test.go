@@ -25,7 +25,7 @@ func TestReadyCaldera(t *testing.T) {
 		os.WriteFile(p, b.Bytes(), 0o755)
 		return p
 	}
-	good := "caldera " + calderaVersion + " gfx1030 gfx1100\n"
+	good := "caldera " + (Runtime{}).commit() + " gfx1030 gfx1100\n"
 	for name, c := range map[string]struct {
 		program, chip string
 		found, fails  bool

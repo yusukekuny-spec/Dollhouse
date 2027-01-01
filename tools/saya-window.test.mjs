@@ -168,3 +168,19 @@ test("the goals say what this computer gets", () => {
   assert.match(html, /Two conversations at once\./);
   assert.match(html, /Up to eight modules/);
 });
+
+test("the window asks before a large second download, and offers a newer engine", () => {
+  const w = load();
+  w.run('S = { jobs: [], tuning: null, settings: {}, pending: { name: "Qwen4", variant: "Q4<", engine: "llama.cpp", download: 29e9, why: "it <b>stopped" }, engines: [{ id: "caldera", name: "Caldera", version: "abc", newer: "def", before: "old" }, { id: "llama", name: "llama.cpp", version: "b1", newer: "b2", refused: true }] }');
+  const ask = w.run("pending()");
+  assert.match(ask, /29\.0 GB/);
+  assert.match(ask, /data-act="pendingyes"/);
+  assert.doesNotMatch(ask, /<b>stopped|Q4</, "text from outside is not escaped");
+  assert.match(w.run("newer()"), /A newer Caldera/);
+  assert.doesNotMatch(w.run("newer()"), /llama/, "a version that failed its test is offered again");
+  assert.match(w.run("versions()"), /Go back to old[\s\S]*Test again: b2/);
+  w.run('S.settings.engine_updates = "off"');
+  assert.equal(w.run("newer()"), "");
+  w.run("S.jobs = [{}]");
+  assert.equal(w.run("pending()"), "");
+});
