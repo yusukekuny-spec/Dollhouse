@@ -18,6 +18,20 @@ test("the essentials are few, and no question is asked twice",()=>{
  assert.equal(piya.topics[3].list[0].q,"Where does the story begin?");
  assert.equal(piya.topics[19].list[4].q,"Who signs off on the build?");
 });
+test("explanations belong to real answers, and the look of a game is drawn",()=>{
+ const art=vm.runInNewContext(read("sketches.js")+";Sketches");
+ const told=piya.essentials.filter(x=>x.about);
+ for(const x of told)for(const o of Object.keys(x.about))assert.ok(x.opts.includes(o),x.key+": "+o);
+ const drawn=["genre","view","style"].flatMap(k=>{
+  const x=piya.essentials.find(y=>y.key===k);
+  for(const o of x.opts)assert.ok(x.about[o]&&art.svg(o),k+": "+o);
+  return x.opts;
+ });
+ assert.deepEqual([...art.names].sort(),[...drawn].sort());
+ for(const n of art.names)assert.doesNotMatch(art.svg(n),/undefined|NaN/,n);
+ // Names are what saved games hold.
+ assert.equal(piya.essentials.find(x=>x.key==="genre").opts.length,14);
+});
 test("options, own words and You decide",()=>{
  const p=blank(), feel=piya.essentials.find(x=>x.key==="feel"), view=piya.essentials.find(x=>x.key==="view");
  for(const o of ["Tense","Scared","Curious"])assert.ok(piya.pick(p,feel,o));

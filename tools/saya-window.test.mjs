@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const ui = new URL("../internal/saya/ui/", import.meta.url);
-const scripts = ["saya.js", "piya.js", "developer.js", "manager.js", "workshop.js"];
+const scripts = ["saya.js", "piya.js", "sketches.js", "developer.js", "manager.js", "workshop.js"];
 
 // A fake element: enough of the DOM for the window's drawing code.
 function element(id) {

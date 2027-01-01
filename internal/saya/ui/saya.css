@@ -216,6 +216,15 @@ input[type=text].g-title:hover, input[type=text].g-title:focus { border-color: v
 .b.chip { border-radius: 99px; font-weight: 550; padding: 6px 15px; }
 .b.chip[aria-pressed=true] { background: var(--act); color: var(--on-act); border-color: transparent; }
 .b.chip[aria-pressed=true]::before { content: "✓ "; }
+.chip.told { text-decoration: underline dotted 1px; text-underline-offset: 4px; text-decoration-color: var(--soft); }
+.chip.told[aria-pressed=true] { text-decoration-color: currentColor; }
+#tip { position: fixed; z-index: 8; width: 264px; max-width: calc(100vw - 16px); background: var(--sheet); color: var(--ink); border: 1px solid var(--soft); border-radius: 12px; overflow: hidden; box-shadow: 0 8px 28px rgb(10 8 12 / .35); pointer-events: none; font-size: 15px; padding-bottom: 12px; }
+#tip[hidden] { display: none; }
+#tip svg { display: block; width: 100%; background: var(--well); }
+#tip b { display: block; padding: 11px 15px 0; } #tip p { padding: 2px 15px 0; color: var(--soft); line-height: 1.4; }
+#tip .a { fill: var(--saya); } #tip .s { fill: var(--other); } #tip .i { fill: var(--ink); } #tip .l { fill: light-dark(#d3cbc2, #3d3748); }
+#tip .line { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+#tip .line.a { stroke: var(--saya); } #tip .line.s { stroke: var(--other); } #tip .line.i { stroke: var(--ink); } #tip .line.l { stroke: light-dark(#d3cbc2, #3d3748); }
 .b.chip.mark { border-style: dashed; color: var(--soft); background: none; }
 .b.chip.mark[aria-pressed=true] { background: var(--well); color: var(--ink); border: 1px solid var(--soft); }
 .q.worded .chip.mark { display: none; }

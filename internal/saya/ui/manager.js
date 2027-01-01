@@ -78,6 +78,7 @@ const Games = (() => {
 
   function draw() {
     turn++;
+    hush();
     if (!host()) return;
     if (!project) return list();
     const p = project, e = Piya.count(p, Piya.essentials), l = Piya.count(p, Piya.remaining(p));
@@ -115,7 +116,7 @@ const Games = (() => {
     const chip = (act, label, on, cls = "") => `<button type="button" class="b chip ${cls}" data-${act}="${esc(label)}" aria-pressed="${on}">${esc(label)}</button>`;
     const other = chosen.filter((o) => o !== Piya.decide && !(x.opts || []).includes(o)); // picked in another version of Saya
     return `<section class="sheet pad q ${words.trim() ? "worded" : ""}" data-q="${x.key}"><h3 id="q-${x.key}">${esc(x.q)}</h3>${x.hint ? `<p class="soft small">${esc(x.hint)}</p>` : ""}
-      <div class="chips" role="group" aria-labelledby="q-${x.key}">${[...(x.opts || []), ...other].map((o) => chip("pick", o, !marked && chosen.includes(o))).join("")}
+      <div class="chips" role="group" aria-labelledby="q-${x.key}">${[...(x.opts || []), ...other].map((o) => chip("pick", o, !marked && chosen.includes(o), x.about?.[o] ? "told" : "")).join("")}
         ${chip("mark", Piya.decide, marked === Piya.decide, "mark")}${x.topic ? chip("mark", Piya.skip, marked === Piya.skip, "mark") : ""}</div>
       <textarea data-text rows="${x.big ? 3 : 1}" maxlength="${x.topic ? 500 : 8000}" aria-label="${esc(x.q)} In your own words" placeholder="${x.opts?.length ? "Add your own words, if you like" : "Your answer"}">${esc(words)}</textarea>${more}</section>`;
   }
@@ -127,6 +128,34 @@ const Games = (() => {
     for (const b of box.querySelectorAll("[data-mark]")) b.setAttribute("aria-pressed", String(marked === b.dataset.mark));
     box.classList.toggle("worded", Boolean(Piya.text(project, key).trim()));
   }
+
+  // --- what an answer means, shown while the user points at it or reaches it with the keyboard
+
+  function tell(b) {
+    const about = b && find(b.closest("[data-q]").dataset.q).about?.[b.dataset.pick];
+    hush();
+    if (!about) return;
+    const tip = $("tip") || document.body.appendChild(Object.assign(document.createElement("div"), { id: "tip" }));
+    tip.setAttribute("role", "tooltip");
+    tip.innerHTML = `${Sketches.svg(b.dataset.pick)}<b>${esc(b.dataset.pick)}</b><p>${esc(about)}</p>`;
+    tip.hidden = false;
+    b.setAttribute("aria-describedby", "tip");
+    const at = b.getBoundingClientRect(), room = tip.offsetHeight + 10;
+    tip.style.left = Math.max(8, Math.min(at.left, innerWidth - tip.offsetWidth - 8)) + "px";
+    tip.style.top = (at.top >= room ? at.top - room : Math.min(at.bottom + 10, innerHeight - room)) + "px";
+  }
+  function hush() {
+    if (!$("tip") || $("tip").hidden) return;
+    $("tip").hidden = true;
+    document.querySelector('[aria-describedby="tip"]')?.removeAttribute("aria-describedby");
+  }
+  const told = (e) => (tab === GAMES && project ? e.target.closest?.(".chip.told") : null);
+  document.addEventListener("mouseover", (e) => { const b = told(e); if (b) tell(b); else hush(); });
+  document.addEventListener("focusin", (e) => { const b = told(e); if (b) tell(b); else hush(); });
+  document.addEventListener("focusout", hush);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hush(); });
+  // The keyboard scrolls to an answer after reaching it, so its explanation moves along.
+  addEventListener("scroll", () => { const b = document.activeElement; if (b?.matches?.(".chip.told:focus-visible")) tell(b); else hush(); }, true);
 
   // --- the essentials
 

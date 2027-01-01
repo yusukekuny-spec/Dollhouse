@@ -17,7 +17,7 @@ const {webkit}=require('playwright'),fs=require('fs'),assert=require("node:asser
    else if(f==='api/workshop/validate')json=data;
    return route.fulfill({json});
  }
- if(!['index.html','saya.js','manager.js','developer.js','piya.js','workshop.js','saya.css'].includes(f))return route.abort();
+ if(!['index.html','saya.js','manager.js','developer.js','piya.js','sketches.js','workshop.js','saya.css'].includes(f))return route.abort();
  return route.fulfill({path:__dirname+'/../internal/saya/ui/'+f});
  });
  await page.addInitScript(()=>{window.EventSource=class{constructor(){window.stream=this}}});
@@ -26,7 +26,8 @@ const {webkit}=require('playwright'),fs=require('fs'),assert=require("node:asser
  const click=async act=>page.locator('[data-act="'+act+'"]').first().click();
  const game=sel=>page.locator('#game '+sel).first();
  await page.locator('#side [data-id="~games"]').click();await page.waitForSelector('#g-list');await click('newGame');await page.fill('#g-title','Demo');
- await page.fill('[data-q="vision"] textarea','first');await game('[data-q="genre"] [data-pick="Puzzle"]').click();
+ await page.fill('[data-q="vision"] textarea','first');await game('[data-q="genre"] [data-pick="Adventure"]').hover();await page.waitForSelector('#tip:has-text("curiosity") svg');await page.mouse.move(5,5);await page.waitForSelector('#tip',{state:'hidden'});
+ await game('[data-q="genre"] [data-pick="Action"]').focus();await page.waitForSelector('#tip:has-text("reflexes")');await game('[data-q="genre"] [data-pick="Puzzle"]').click();
  await game('[data-act="gameView"][data-id="later"]').click();await game('[data-act="gameTopic"][data-id="World"]').click();
  await game('[data-q="3.1"] [data-pick="On foot"]').click();await game('[data-q="3.1"] summary').click();await page.fill('[data-deeper="3.1.0"]','followup');await click('saveProject');
  await page.waitForSelector('#g-saved:has-text("Saved at")');

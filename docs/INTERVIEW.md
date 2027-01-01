@@ -26,6 +26,8 @@ The Manager asks 14 essentials first and keeps 90 questions for later. The split
 
 The camera question is our addition. The guides treat it as part of gameplay, but it changes what every art and scene module has to make.
 
+Answers that not everybody knows, such as kinds of game and cameras, explain themselves when the user points at them or reaches them with the keyboard. Kinds of game, cameras and art styles have a small drawing too. The texts are in `piya.js` and the drawings, which are our own, in `sketches.js`.
+
 ## Later
 
 - **While you prototype:** vision, players, core loop, controls, world, story, combat, levels, progression, multiplayer, technology, production.
