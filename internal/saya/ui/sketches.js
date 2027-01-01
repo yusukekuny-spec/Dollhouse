@@ -50,6 +50,107 @@ const Sketches = (() => {
     "Quiet, few sounds": () => line("M10 50 H70 C76 50 76 42 82 42 S88 58 94 58 S100 50 106 50 H190", "s"),
     "Strong music": () => [22, 44, 70, 52, 84, 60, 36, 74, 48, 28].map((h, n) => box(14 + n * 17, 50 - h / 2, 10, h, n % 3 ? "s" : "a", 4)).join(""),
   };
-  return { has: (name) => Object.hasOwn(art, name), names: Object.keys(art),
-    svg: (name) => (Object.hasOwn(art, name) ? `<svg viewBox="0 0 200 100" aria-hidden="true">${art[name]()}</svg>` : "") };
+
+  // --- for the later questions, by the question's number
+
+  const bar = (x, y, w, full, rest = "l") => box(x, y, w, 9, rest, 4) + box(x, y, w * full, 9, "a", 4);
+  const screen = (inside) => box(10, 6, 180, 88, "l", 6) + inside; // the game's own screen
+  const words = (x, y, list, c = "i") => list.map((w, n) => box(x, y + n * 10, w, 5, c, 2)).join("");
+  const beats = (list) => line("M10 84 H190", "s", 2) + list.map(([x, h, c]) => box(x, 82 - h, 9, h, c || "a", 3)).join("");
+  const graph = (d, more = "") => line("M22 10 V86 H190", "s", 2) + line(d, "a", 4) + more;
+  const tree = (...paths) => dot(26, 50, 8, "s") + paths.join("");
+  const end = (y, c = "a") => dot(174, y, 9, c);
+  const foe = (x, y, c = "s", k = 1.2) => man(x, y, c, k);
+  const speech = (x, y, w, c) => box(x, y, w, 18, c, 6) + shape(`${x + 8},${y + 16} ${x + 20},${y + 16} ${x + 10},${y + 26}`, c);
+  const aim = (x, y, r, c = "a") => `<circle cx="${x}" cy="${y}" r="${r}" class="line ${c}" stroke-width="3"/>` + line(`M${x} ${y - r - 6} V${y - r + 5} M${x} ${y + r - 5} V${y + r + 6} M${x - r - 6} ${y} H${x - r + 5} M${x + r - 5} ${y} H${x + r + 6}`, c);
+  const four = (f) => [0, 1, 2, 3].map((n) => f(22 + n * 42, n)).join("");
+  const caption = (more) => own(box(10, 6, 180, 88, "", 6), "#6f8fa8") + own(shape("10,70 70,34 120,66 160,44 190,64 190,94 10,94", ""), "#49657c") + more;
+  const ball = (colors) => `<circle cx="100" cy="48" r="34" fill="${colors}"/>`;
+
+  const later = {
+    "4.2/One fixed ending": () => tree(line("M36 50 H160", "s"), end(50)),
+    "4.2/Small differences": () => tree(line("M36 50 H130 M130 50 L164 38 M130 50 L164 62", "s"), dot(174, 36, 8, "a"), dot(174, 64, 8, "a")),
+    "4.2/A few different endings": () => tree(line("M36 50 H80 M80 50 L162 18 M80 50 H162 M80 50 L162 82", "s"), end(16), end(50, "i"), end(84, "s")),
+    "4.2/Everything depends on choices": () => tree(line("M34 48 L78 28 M34 52 L78 72 M84 28 L126 14 M84 28 L126 40 M84 72 L126 60 M84 72 L126 86 M132 14 L170 8 M132 14 L170 22 M132 40 L170 34 M132 40 L170 47 M132 60 L170 60 M132 86 L170 74 M132 86 L170 92", "s", 2), ...[8, 22, 34, 47, 60, 74, 92].map((y, n) => dot(176, y, 5, n % 2 ? "i" : "a"))),
+    "6.0/Fast and constant": () => beats([...Array(13)].map((_, n) => [16 + n * 13, 44 + ((n * 17) % 24)])),
+    "6.0/Short bursts with pauses": () => beats([16, 29, 42, 90, 103, 116, 164, 177].map((x, n) => [x, 46 + ((n * 13) % 22)])),
+    "6.0/Slow and careful": () => beats([[30, 60], [92, 66], [154, 58]]),
+    "6.0/Turn by turn": () => beats([[24, 54, "a"], [50, 54, "s"], [76, 54, "a"], [102, 54, "s"], [128, 54, "a"], [154, 54, "s"]]),
+    "6.1/Dodge": () => ground() + foe(140, 82) + line("M128 52 L92 60", "s", 5) + `<g opacity=".3">${man(88, 82, "a")}</g>` + man(40, 82, "a") + line("M76 88 H54 M61 82 L54 88 L61 94", "i"),
+    "6.1/Block": () => ground() + foe(140, 82) + line("M130 54 L100 56", "s", 5) + man(66, 82, "a") + box(82, 42, 9, 36, "i", 4),
+    "6.1/Parry": () => ground() + foe(144, 82) + man(60, 82, "a") + line("M70 60 L104 38", "i", 4) + line("M134 54 L112 20", "s", 5) + line("M100 24 l-6 -8 M110 34 l12 2 M96 38 l-12 -4", "a"),
+    "6.1/Take cover": () => ground() + man(50, 82, "a", 0.85) + box(68, 42, 24, 40, "s", 3) + foe(166, 82) + line("M152 56 H98", "s", 3, "3 7"),
+    "6.1/Keep a distance": () => ground() + man(26, 82, "a") + foe(174, 82) + line("M40 60 H142 M134 54 L142 60 L134 66", "i", 2, "") + line("M34 92 H166", "a", 2, "3 6"),
+    "6.1/Heal": () => ground() + man(70, 82, "a", 1.2) + bar(112, 30, 70, 0.75) + line("M147 50 V74 M135 62 H159", "i", 6),
+    "6.2/A sound": () => ground() + foe(140, 82) + man(44, 82, "a") + line("M122 38 C114 44 114 50 122 56 M110 32 C98 42 98 54 110 64 M98 26 C82 40 82 56 98 72", "a"),
+    "6.2/A flash or colour": () => ground() + man(44, 82, "a") + own(foe(140, 82), "#f08a7e") + line("M140 30 V18 M164 42 L174 34 M116 42 L106 34", "i"),
+    "6.2/The enemy's pose": () => ground() + man(44, 82, "a") + foe(140, 82) + line("M132 52 L116 20", "s", 7) + line("M116 20 L134 8", "i", 4),
+    "6.2/Marks on the ground": () => ground(60) + `<ellipse cx="110" cy="80" rx="44" ry="13" class="line a" stroke-width="3" stroke-dasharray="6 5"/>` + man(96, 82, "i") + man(174, 62, "s", 1.1) + line("M150 30 Q128 20 114 52 M107 44 L113 54 L122 47", "s"),
+    "6.2/Music": () => line("M10 44 H100", "s", 2) + line("M10 60 H100", "s", 2) + dot(34, 60, 6, "s") + line("M40 60 V34", "s") + dot(74, 52, 6, "s") + line("M80 52 V26", "s") + [30, 56, 74, 50, 80, 44].map((h, n) => box(112 + n * 13, 50 - h / 2, 8, h, "a", 3)).join(""),
+    "9.1/Clear paths": () => box(0, 0, 200, 100, "l") + line("M20 96 C40 50 90 80 110 50 S160 30 180 6", "a", 14) + [[40, 30], [70, 24], [150, 74], [176, 60], [110, 84]].map(([x, y]) => dot(x, y, 9, "s")).join(""),
+    "9.1/Landmarks": () => shape("0,82 60,50 110,82", "l") + ground() + shape("142,82 150,14 158,82", "a") + dot(150, 12, 6, "i") + man(34, 82, "s") + line("M46 52 L134 20", "i", 2, "4 6"),
+    "9.1/A map": () => box(26, 12, 148, 76, "l", 4) + line("M75 12 V88 M125 12 V88", "s", 2) + line("M42 70 C66 40 96 76 116 50 S146 36 152 30", "a", 3, "3 6") + dot(42, 70, 5, "i") + line("M146 22 l14 14 M160 22 l-14 14", "i"),
+    "9.1/Light and colour": () => own(box(0, 0, 200, 100, ""), "#141118") + own(box(20, 30, 30, 54, "", 3), "#2a2532") + own(box(150, 30, 30, 54, "", 3), "#2a2532") + own(shape("84,84 116,84 146,100 54,100", ""), "#6b5a2c") + own(box(84, 26, 32, 58, "", 3), "#ffcf70"),
+    "9.1/One way forward": () => box(0, 20, 200, 12, "s") + box(0, 74, 200, 12, "s") + man(40, 74, "a") + line("M66 54 H164 M152 44 L164 54 L152 64", "i", 4),
+    "9.2/Hidden paths": () => line("M20 80 H180 V20", "s", 8) + line("M26 74 L172 22", "a", 3, "4 7") + dot(20, 80, 8, "i") + dot(180, 16, 8, "i"),
+    "9.2/Hard jumps": () => box(0, 60, 56, 40, "l", 3) + box(144, 60, 56, 40, "l", 3) + box(92, 46, 14, 7, "s", 2) + line("M44 52 Q70 10 98 40 Q124 8 154 52", "a", 3, "3 7") + man(30, 60, "i", 0.9),
+    "9.2/Doors that open from the other side": () => box(92, 8, 12, 24, "s") + box(92, 78, 12, 16, "s") + box(94, 32, 8, 46, "a", 2) + line("M34 80 C34 10 82 2 98 2 S168 10 168 40", "s", 2, "4 6") + man(152, 84, "i") + line("M136 62 H112 M120 55 L112 62 L120 69", "i"),
+    "9.2/Skipping fights": () => ground() + foe(92, 76) + foe(122, 76) + man(28, 82, "a", 0.8) + line("M40 92 H168 M158 86 L168 92 L158 98", "a", 3, ""),
+    "9.4/Step by step": () => graph("M26 80 H58 V62 H92 V44 H126 V28 H160 V16 H186"),
+    "9.4/In waves with calm parts": () => graph("M26 80 C44 30 56 46 66 66 S92 22 106 52 S140 6 152 38 S176 14 186 12"),
+    "9.4/The player chooses": () => graph("M26 78 L186 64", line("M26 74 L186 42", "i", 4) + line("M26 70 L186 14", "s", 4)),
+    "9.4/It adapts to the player": () => graph("M26 62 C50 62 60 42 84 46 S120 66 140 52 S170 30 186 34", line("M26 70 C50 70 60 50 84 54 S120 74 140 60 S170 38 186 42", "i", 2, "4 5")),
+    "10.1/Friend or enemy": () => ground() + dot(60, 46, 20, "i") + box(44, 52, 32, 30, "i", 12) + shape("140,10 152,40 180,34 162,58 172,82 108,82 118,58 100,34 128,40", "i"),
+    "10.1/What it can do": () => shape("52,40 8,18 24,54 48,60", "i") + shape("60,40 104,18 88,54 64,60", "i") + dot(56, 34, 9, "i") + box(48, 40, 16, 32, "i", 7) + dot(144, 28, 10, "i") + box(128, 38, 32, 34, "i", 8) + dot(120, 62, 13, "i") + dot(168, 62, 13, "i") + box(132, 68, 9, 22, "i") + box(148, 68, 9, 22, "i"),
+    "10.1/How strong it is": () => ground() + man(34, 82, "i", 0.7) + man(82, 82, "i", 1.2) + man(146, 82, "i", 1.9) + shape("122,44 112,24 132,38", "i") + shape("170,44 180,24 160,38", "i"),
+    "10.1/Its personality": () => ground() + man(44, 82, "i", 1.2) + line("M38 60 L26 68 L38 74 M50 60 L62 68 L50 74", "i", 5) + `<g transform="rotate(16 104 82)">${man(104, 82, "i")}</g>` + man(158, 82, "i", 1.2) + line("M152 58 L134 32 M164 58 L182 32", "i", 6),
+    "10.3/Flat colours": () => own(ball("#d98b4a"), "#d98b4a"),
+    "10.3/Simple light and shadow": () => ball("#d98b4a") + `<path d="M118 19 A34 34 0 0 1 82 77 A40 40 0 0 0 118 19" fill="#8a4f22"/>`,
+    "10.3/Stylised but rich": () => `<defs><linearGradient id="sk-t" x1=".2" y1="0" x2=".8" y2="1"><stop offset="0" stop-color="#ffc27a"/><stop offset=".55" stop-color="#d9743c"/><stop offset="1" stop-color="#7a3460"/></linearGradient></defs>${ball("url(#sk-t)")}<ellipse cx="88" cy="28" rx="13" ry="7" fill="#fff" opacity=".7"/><path d="M76 72 A34 34 0 0 0 130 64" fill="none" stroke="#ffb0d0" stroke-width="3" opacity=".7"/>`,
+    "10.3/Close to real": () => art["Realistic"](),
+    "11.0/Instant": () => graph("M26 84 H56 V22 H140 V84 H186"),
+    "11.0/Quick with a little weight": () => graph("M26 84 H52 C62 84 62 22 78 22 H128 C144 22 146 84 160 84 H186"),
+    "11.0/Heavy and slow": () => graph("M26 84 H40 C76 84 86 30 112 24 C140 30 150 84 184 84"),
+    "13.2/Aim by hand": () => ground() + foe(140, 82) + aim(84, 36, 14) + line("M104 38 C112 40 116 44 120 48", "i", 2, "3 5"),
+    "13.2/Aim with help": () => ground() + foe(140, 82) + `<circle cx="140" cy="54" r="34" class="line s" stroke-width="2" stroke-dasharray="4 5"/>` + aim(96, 42, 12) + line("M114 46 L126 50 M119 42 L127 50 L117 54", "i"),
+    "13.2/Lock on": () => ground() + foe(140, 82) + man(36, 82, "a") + aim(140, 54, 20) + line("M50 56 H110", "a", 2, "4 6"),
+    "13.2/Nearest target": () => ground() + man(36, 82, "a") + foe(96, 82) + foe(140, 82, "l") + foe(178, 82, "l") + aim(96, 54, 18),
+    "14.0/Health": () => screen(dot(28, 20, 6, "a") + bar(40, 16, 70, 0.7, "s") + man(100, 88, "s")),
+    "14.0/Ammunition or energy": () => screen([0, 1, 2, 3, 4, 5].map((n) => box(112 + n * 12, 74, 7, 14, n < 4 ? "a" : "s", 3)).join("") + man(100, 88, "s")),
+    "14.0/Map": () => screen(dot(164, 30, 19, "s") + dot(164, 30, 4, "a") + line("M152 22 L176 22 M170 40 L170 30", "i", 2) + man(100, 88, "s")),
+    "14.0/Goal": () => screen(box(22, 15, 9, 9, "a", 2) + words(36, 17, [66]) + man(100, 88, "s")),
+    "14.0/Time or score": () => screen(`<text x="100" y="32" text-anchor="middle" font-size="20" font-weight="700" class="a">02:47</text>` + man(100, 88, "s")),
+    "14.0/Nothing": () => screen(man(100, 88, "s")),
+    "14.1/On the screen": () => screen(box(20, 14, 84, 20, "a", 4) + words(28, 22, [66]) + man(140, 88, "s")),
+    "14.1/In a journal": () => box(36, 10, 62, 80, "s", 4) + box(102, 10, 62, 80, "s", 4) + words(44, 22, [44, 36, 42]) + box(110, 20, 8, 8, "a", 2) + words(122, 22, [34]) + box(110, 36, 8, 8, "a", 2) + words(122, 38, [28]),
+    "14.1/On the map": () => art["Strategy"]().replace(/<circle[^>]*>|<path[^>]*>|<polygon[^>]*>/g, "") + dot(128, 36, 13, "a") + shape("117,42 139,42 128,64", "a") + dot(128, 36, 5, "i") + dot(48, 74, 6, "i"),
+    "14.1/From characters": () => ground() + man(44, 82, "a") + man(110, 82, "s") + speech(112, 12, 68, "i") + words(122, 18, [46], "l"),
+    "14.1/In the world itself": () => shape("60,82 130,34 200,82", "l") + ground() + man(30, 82, "a") + line("M130 34 C120 26 140 20 130 12 C122 6 134 2 132 0", "s", 6) + line("M46 58 L112 30", "i", 2, "4 6"),
+    "14.2/A short list": () => [0, 1, 2, 3].map((n) => box(46, 10 + n * 21, 14, 14, n ? "s" : "a", 3) + words(70, 14 + n * 21, [[74, 56, 82, 48][n]], n ? "s" : "i")).join(""),
+    "14.2/A grid": () => [0, 1, 2, 3, 4, 5].map((n) => [0, 1, 2].map((m) => box(28 + n * 24, 12 + m * 26, 22, 24, "l", 2)).join("")).join("") + box(30, 14, 18, 46, "a", 3) + box(54, 14, 42, 20, "s", 3) + box(102, 40, 42, 46, "i", 3),
+    "14.2/By category": () => [0, 1, 2].map((n) => box(30 + n * 48, 10, 44, 18, n ? "l" : "a", 4)).join("") + box(30, 28, 140, 60, "l", 3) + [0, 1, 2, 3].map((n) => box(40 + n * 32, 42, 22, 30, "s", 3)).join(""),
+    "14.2/A few quick slots": () => screen(four((x, n) => box(x + 1, 58, 30, 28, n ? "s" : "a", 4) + dot(x + 16, 72, 6, n ? "l" : "i"))),
+    "15.1/On from the start": () => caption(box(40, 72, 120, 15, "", 4).replace('class=""', 'fill="#000" opacity=".6"') + own(words(52, 77, [96]), "#fff")),
+    "15.1/With the speaker's name": () => caption(`<text x="100" y="82" text-anchor="middle" font-size="13" fill="#fff"><tspan fill="#ffcf70" font-weight="700">Mara: </tspan>Wait for me!</text>`),
+    "15.1/Adjustable size": () => caption(`<g fill="#fff" font-weight="700"><text x="36" y="82" font-size="14">Aa</text><text x="74" y="82" font-size="26">Aa</text><text x="122" y="82" font-size="42">Aa</text></g>`),
+    "15.1/With a dark background": () => own(box(10, 6, 180, 88, "", 6), "#eef3f7") + `<rect x="30" y="64" width="140" height="24" rx="4" fill="#111"/><text x="100" y="81" text-anchor="middle" font-size="13" fill="#fff">Wait for me!</text>`,
+    "15.1/With sounds described": () => caption(`<text x="100" y="82" text-anchor="middle" font-size="13" font-style="italic" fill="#fff">[door creaks]</text>`),
+    "15.2/Shapes": () => dot(40, 50, 18, "a") + box(84, 32, 34, 36, "s", 2) + shape("160,30 182,68 138,68", "i"),
+    "15.2/Patterns": () => box(14, 22, 52, 56, "s", 4) + line("M20 72 L60 28 M20 50 L40 28 M40 72 L60 50", "i") + box(74, 22, 52, 56, "s", 4) + [[88, 38], [112, 38], [88, 62], [112, 62], [100, 50]].map(([x, y]) => dot(x, y, 4, "i")).join("") + box(134, 22, 52, 56, "s", 4),
+    "15.2/Text": () => dot(52, 32, 13, "a") + `<g font-size="18" font-weight="700" class="i"><text x="76" y="38">Poison</text><text x="76" y="76">Water</text></g>` + dot(52, 70, 13, "s"),
+    "15.2/Other colour sets": () => own(dot(40, 30, 14, ""), "#d9534f") + own(dot(80, 30, 14, ""), "#4f9d5b") + line("M60 52 V62 M54 57 L60 64 L66 57", "i") + own(dot(40, 80, 14, ""), "#e69f00") + own(dot(80, 80, 14, ""), "#0072b2"),
+    "15.3/Camera shake": () => `<g opacity=".35">${line("M22 16 H170 V80 H22 Z", "s")}</g>` + line("M34 24 H182 V90 H34 Z", "i") + man(108, 84, "a"),
+    "15.3/Head bob": () => line("M14 56 C28 24 42 24 56 56 S84 88 98 56 S126 24 140 56 S168 88 184 56", "a", 4) + line("M14 56 H184", "s", 2, "4 6"),
+    "15.3/Motion blur": () => [0.15, 0.25, 0.4, 1].map((o, n) => `<g opacity="${o}">${man(50 + n * 24, 84, "a", 1.5)}</g>`).join("") + line("M10 40 H34 M6 56 H30 M12 72 H36", "s"),
+    "15.3/Flashes": () => shape("100,4 110,34 140,18 126,46 166,50 126,58 140,84 110,68 100,98 90,68 60,84 74,58 34,50 74,46 60,18 90,34", "a") + dot(100, 50, 16, "i"),
+    "16.1/The host": () => line("M100 50 L36 24 M100 50 L36 78 M100 50 L166 50", "s") + box(82, 34, 36, 28, "a", 4) + [[22, 14], [22, 68], [152, 40]].map(([x, y]) => box(x, y, 28, 20, "s", 3)).join("") + shape("88,30 88,18 94,24 100,15 106,24 112,18 112,30", "i"),
+    "16.1/A server": () => line("M100 46 L34 84 M100 46 L100 84 M100 46 L166 84", "s") + box(80, 6, 40, 46, "a", 4) + line("M88 18 H112 M88 30 H112 M88 42 H112", "i") + [20, 86, 152].map((x) => box(x, 74, 28, 20, "s", 3)).join(""),
+    "16.1/Every player has their own": () => [36, 100, 164].map((x, n) => `<circle cx="${x}" cy="48" r="26" class="line s" stroke-width="3"/>` + man(x, 66, n ? "i" : "a", 0.9)).join(""),
+    "16.1/Shared on one screen": () => box(50, 6, 100, 54, "s", 4) + line("M100 6 V60", "l") + dot(76, 34, 7, "a") + dot(124, 34, 7, "i") + man(74, 104, "a") + man(126, 104, "i"),
+  };
+  // Kinds of game, cameras and art styles go by the answer alone, because no two share a name.
+  const byName = ["genre", "view", "style"];
+  const find = (key, answer) => (byName.includes(key) ? art[answer] : Object.hasOwn(later, key + "/" + answer) ? later[key + "/" + answer] : null);
+  return { names: [...Object.keys(art).map((n) => "/" + n), ...Object.keys(later)],
+    svg(key, answer) { const f = find(key, answer); return f ? `<svg viewBox="0 0 200 100" aria-hidden="true">${f()}</svg>` : ""; } };
 })();

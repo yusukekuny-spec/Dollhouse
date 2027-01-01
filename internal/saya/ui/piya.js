@@ -7,86 +7,32 @@
 const Piya = (() => {
   // Each essential is a field of the project's brief. "old" is the question
   // that asked the same before there were essentials. "one" allows a single
-  // pick and "max" at most that many. "about" says what
-  // an option means, for words that not everybody knows.
+  // pick and "max" at most that many.
+  // What the options mean is in answers.js.
   const steps = [
     ["The idea", "What you would tell a friend in ten seconds.", [
       { key: "vision", label: "The game in one sentence", q: "What does the player do, in one sentence?", hint: "For example: You run a night ferry and decide which passengers to trust.", old: "0.1", big: true },
-      { key: "genre", label: "Kind of game", q: "What kind of game is it?", hint: "Pick any that fit. Point at one to see what it means.", opts: "Action;Adventure;Platformer;Puzzle;Role-playing;Strategy;Simulation;Shooter;Horror;Survival;Racing;Fighting;Cards or board;Visual novel", about: {
-        "Action": "Tests your reflexes. You win by reacting fast and aiming or timing well, like Devil May Cry.",
-        "Adventure": "Tests your curiosity. You explore, talk and find things out, with little need to be fast, like Monkey Island. If it also needs quick hands, pick Action too.",
-        "Platformer": "You run and jump from place to place without falling, like Super Mario.",
-        "Puzzle": "You stop and think to find the solution, like Tetris or Portal.",
-        "Role-playing": "You play a character who grows stronger and whose choices matter, like Final Fantasy.",
-        "Strategy": "You plan ahead and command many units or a whole country, like Civilization.",
-        "Simulation": "You run something that works like the real thing, such as a farm, a city or a plane, like The Sims.",
-        "Shooter": "Most of the time you aim and shoot, like Doom.",
-        "Horror": "It is meant to scare you. You often feel weak or hunted, like Resident Evil.",
-        "Survival": "You gather food, tools and shelter to stay alive, like Minecraft in survival mode.",
-        "Racing": "You try to be the fastest to the finish, like Mario Kart.",
-        "Fighting": "Two fighters face each other in short rounds, like Street Fighter.",
-        "Cards or board": "You take turns with cards, dice or pieces, like Hearthstone or chess.",
-        "Visual novel": "You mostly read a story with pictures and sometimes choose what happens, like Ace Attorney.",
-      } },
+      { key: "genre", label: "Kind of game", q: "What kind of game is it?", hint: "Pick any that fit.", opts: "Action;Adventure;Platformer;Puzzle;Role-playing;Strategy;Simulation;Shooter;Horror;Survival;Racing;Fighting;Cards or board;Visual novel" },
       { key: "goal", label: "Goal, winning and losing", q: "How does it end, and can the player lose?", opts: "Finish the story;Beat every level;Survive as long as possible;Get the best score or time;Build or collect everything;Beat other players;No ending, play freely;The player cannot lose" },
     ]],
     ["How it plays", "The part the player repeats. If this is fun, the game is fun.", [
-      { key: "loop", label: "Core gameplay", q: "What does the player do over and over?", hint: "Pick three or four. Then say how one leads to the next.", opts: "Explore;Fight;Jump and climb;Solve puzzles;Talk;Sneak;Collect;Build;Craft;Manage;Drive or fly;Choose", about: {
-        "Sneak": "Get past others without being seen or heard.",
-        "Build": "Put things into the world, such as houses, walls or machines.",
-        "Craft": "Combine materials into something new, such as wood and stone into an axe.",
-        "Manage": "Divide money, time or people, and deal with what follows.",
-        "Choose": "Decide something that changes what happens next.",
-      }, old: "2.0" },
-      { key: "view", label: "Camera", q: "How does the player see the game?", hint: "Point at one to see it.", opts: "2D from the side;2D from above;Tilted from above;3D, behind the character;3D, through their eyes;Fixed camera;Mostly text and pictures", about: {
-        "2D from the side": "A flat world seen from the side. You move left, right, up and down, like Super Mario Bros.",
-        "2D from above": "You look straight down, as on a map, like the first Zelda.",
-        "Tilted from above": "You look down at an angle, so you see the top and the sides of things. Also called isometric, like Diablo.",
-        "3D, behind the character": "The camera follows behind, so you see your character. Also called third person, like Tomb Raider.",
-        "3D, through their eyes": "You see what the character sees, often only their hands. Also called first person, like Minecraft.",
-        "Fixed camera": "The camera stays in one spot in each room while the character moves, like the first Resident Evil.",
-        "Mostly text and pictures": "You read and pick what to do. There is little or nothing to steer.",
-      }, one: true, old: "13.1" },
+      { key: "loop", label: "Core gameplay", q: "What does the player do over and over?", hint: "Pick three or four. Then say how one leads to the next.", opts: "Explore;Fight;Jump and climb;Solve puzzles;Talk;Sneak;Collect;Build;Craft;Manage;Drive or fly;Choose", old: "2.0" },
+      { key: "view", label: "Camera", q: "How does the player see the game?", opts: "2D from the side;2D from above;Tilted from above;3D, behind the character;3D, through their eyes;Fixed camera;Mostly text and pictures", one: true, old: "13.1" },
       { key: "controls", label: "Controls", q: "What does the player hold?", opts: "Gamepad;Keyboard and mouse;Touch screen;Only one or two buttons", old: "13.0" },
     ]],
     ["Look and feel", "What should stay true even when everything else changes.", [
       { key: "feel", label: "Feeling", q: "What should the player feel?", hint: "Pick up to three. When you are unsure later, these decide.", opts: "Tense;Powerful;Curious;Relaxed;Scared;Clever;Amused;Moved;Free;Part of a team", max: 3 },
-      { key: "style", label: "World and art direction", q: "What does it look and sound like?", hint: "Point at one to see it.", opts: "Pixel art;Hand-drawn;Cartoon 3D;Simple 3D shapes;Realistic;Paper or clay;Dark;Bright and colourful;Quiet, few sounds;Strong music", about: {
-        "Pixel art": "Pictures made of visible little squares, as on old consoles.",
-        "Hand-drawn": "Looks drawn or painted by hand, with lines that are not perfect.",
-        "Cartoon 3D": "Round, simple 3D figures with big shapes and clear colours.",
-        "Simple 3D shapes": "3D made of few flat surfaces, with visible edges. Also called low poly. Quick to make.",
-        "Realistic": "Light, shadow and surfaces close to a photo. The most work of all.",
-        "Paper or clay": "Looks built by hand from paper, clay or cloth.",
-        "Dark": "Little light and muted colours.",
-        "Bright and colourful": "Lots of light and strong, cheerful colours.",
-        "Quiet, few sounds": "Mostly silence, wind or footsteps, so every sound counts.",
-        "Strong music": "The music leads the mood and is heard most of the time.",
-      }, old: "10.0" },
+      { key: "style", label: "World and art direction", q: "What does it look and sound like?", opts: "Pixel art;Hand-drawn;Cartoon 3D;Simple 3D shapes;Realistic;Paper or clay;Dark;Bright and colourful;Quiet, few sounds;Strong music", old: "10.0" },
       { key: "references", label: "Inspiration", q: "Which games, films or places is it close to?", hint: "Name two or three, and what to take from each. Pictures come in a moment.", old: "0.3" },
     ]],
     ["Players and limits", "Who it is for, and what you have to make it with.", [
-      { key: "audience", label: "Audience", q: "Who is it for?", opts: "People new to games;Casual players;Experienced players;Children;Families;Friends playing together;People who love stories;Just me", about: {
-        "Casual players": "They play now and then, in short sessions, and do not want to learn much first.",
-        "Experienced players": "They play a lot, know the usual controls and like a challenge.",
-      }, old: "1.0" },
+      { key: "audience", label: "Audience", q: "Who is it for?", opts: "People new to games;Casual players;Experienced players;Children;Families;Friends playing together;People who love stories;Just me", old: "1.0" },
       { key: "platform", label: "Platform and constraints", q: "Where does it run?", hint: "Add the engine or the weakest computer, if you know it.", opts: "Linux;Windows;Mac;Steam Deck;Web browser;Android;iPhone or iPad;Console", old: "17.0" },
       { key: "effort", label: "People and time", q: "Who makes it, and how long may it take?", opts: "Just me;Two to five people;A bigger team;A weekend;A month;A few months;A year or more;No deadline", old: "18.1" },
     ]],
     ["The first version", "Small enough to finish. It shows whether the idea is fun.", [
-      { key: "scope", label: "First playable build", q: "What must the first playable version have?", hint: "If the game still works without it, leave it for later.", opts: "The main action feels good;One level or area;One kind of enemy;One puzzle;One character to talk to;A start and an end;A simple menu;Saving;Placeholder art is fine;Basic sounds", about: {
-        "The main action feels good": "What the player does most, such as jumping or talking, is already fun on its own.",
-        "A start and an end": "You can begin, finish and start again, even if it takes two minutes.",
-        "Saving": "The game remembers where you stopped. A very short first version rarely needs it.",
-        "Placeholder art is fine": "Simple boxes or borrowed pictures stand in until the real ones are made.",
-      }, old: "18.0" },
-      { key: "avoid", label: "Out of scope", q: "What do you leave out on purpose?", opts: "Online play;Open world;Voice acting;Crafting;Many endings;Character creator;Cutscenes;Many languages;Violence;In-game purchases", about: {
-        "Open world": "One big world where the player can go anywhere at any time. A lot of work to fill.",
-        "Crafting": "Combining materials into new things.",
-        "Character creator": "A screen where players design their own character.",
-        "Cutscenes": "Short film scenes during which the player only watches.",
-        "In-game purchases": "Selling extras for real money inside the game.",
-      } },
+      { key: "scope", label: "First playable build", q: "What must the first playable version have?", hint: "If the game still works without it, leave it for later.", opts: "The main action feels good;One level or area;One kind of enemy;One puzzle;One character to talk to;A start and an end;A simple menu;Saving;Placeholder art is fine;Basic sounds", old: "18.0" },
+      { key: "avoid", label: "Out of scope", q: "What do you leave out on purpose?", opts: "Online play;Open world;Voice acting;Crafting;Many endings;Character creator;Cutscenes;Many languages;Violence;In-game purchases" },
     ]],
   ];
   const essentials = steps.flatMap(([, , list], step) => list.map((x) => ({ ...x, step, opts: x.opts ? x.opts.split(";") : [] })));

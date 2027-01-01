@@ -200,7 +200,7 @@ input[type=text].g-title:hover, input[type=text].g-title:focus { border-color: v
 #g-saved.bad { color: var(--bad); flex-basis: 100%; order: 3; }
 .views .n { color: var(--soft); font-size: 13px; font-weight: 500; margin-left: 7px; font-variant-numeric: tabular-nums; }
 .views .n:empty { display: none; }
-#g-body > h2 + p { margin: 4px 0 16px; max-width: 65ch; }
+#g-body > h2 + p { margin: 4px 0 16px; max-width: 80ch; }
 .stepper { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 2px; margin: 0 0 26px; padding: 0; }
 .stepper button { all: unset; cursor: pointer; display: flex; align-items: center; gap: 7px; padding: 5px 11px 5px 6px; border-radius: 99px; color: var(--soft); font-weight: 550; font-size: 15px; }
 .stepper button:hover { background: var(--well); }
@@ -216,13 +216,12 @@ input[type=text].g-title:hover, input[type=text].g-title:focus { border-color: v
 .b.chip { border-radius: 99px; font-weight: 550; padding: 6px 15px; }
 .b.chip[aria-pressed=true] { background: var(--act); color: var(--on-act); border-color: transparent; }
 .b.chip[aria-pressed=true]::before { content: "✓ "; }
-.chip.told { text-decoration: underline dotted 1px; text-underline-offset: 4px; text-decoration-color: var(--soft); }
-.chip.told[aria-pressed=true] { text-decoration-color: currentColor; }
 #tip { position: fixed; z-index: 8; width: 264px; max-width: calc(100vw - 16px); background: var(--sheet); color: var(--ink); border: 1px solid var(--soft); border-radius: 12px; overflow: hidden; box-shadow: 0 8px 28px rgb(10 8 12 / .35); pointer-events: none; font-size: 15px; padding-bottom: 12px; }
 #tip[hidden] { display: none; }
 #tip svg { display: block; width: 100%; background: var(--well); }
 #tip b { display: block; padding: 11px 15px 0; } #tip p { padding: 2px 15px 0; color: var(--soft); line-height: 1.4; }
 #tip .a { fill: var(--saya); } #tip .s { fill: var(--other); } #tip .i { fill: var(--ink); } #tip .l { fill: light-dark(#d3cbc2, #3d3748); }
+#tip text { font-family: inherit; }
 #tip .line { fill: none; stroke-linecap: round; stroke-linejoin: round; }
 #tip .line.a { stroke: var(--saya); } #tip .line.s { stroke: var(--other); } #tip .line.i { stroke: var(--ink); } #tip .line.l { stroke: light-dark(#d3cbc2, #3d3748); }
 .b.chip.mark { border-style: dashed; color: var(--soft); background: none; }
@@ -258,7 +257,8 @@ input[type=text].g-title:hover, input[type=text].g-title:focus { border-color: v
 .decisions { padding-left: 44px; margin: 12px 0; } .decisions li { overflow-wrap: anywhere; }
 #decision { min-height: 72px; }
 #game .field { margin-block: 14px; }
-.topichead { margin: 4px 0 14px; }
+.topichead { margin: 4px 0; }
+.topicabout { margin-bottom: 14px; }
 .g-tasks > * { margin-block: 0 14px; } .g-tasks > h3 { margin-top: 28px; } .g-tasks > label { display: block; font-weight: 600; margin-bottom: 4px; }
 #game details.sheet { margin-bottom: 12px; } #game pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #game input[name=after] { width: 18px; height: 18px; accent-color: var(--saya); }

@@ -6,6 +6,7 @@ const Games = (() => {
   const starter = ["Approve the game brief and exclusions", "Build one playable interaction", "Connect the core gameplay loop", "Playtest against the first build goals", "Review feedback and decide what comes next"];
   const views = { start: "Essentials", sources: "Pictures and sources", plan: "Plan", later: "More questions", tasks: "Tasks" };
   const uses = ["Look and mood", "Character", "Place", "Object", "Gameplay", "Interface"];
+  const pointAt = "Point at an answer to see what it means.";
   const waitToSave = 4000; // after the last key
 
   let project = null; // null shows the list
@@ -115,9 +116,9 @@ const Games = (() => {
     const p = project, marked = Piya.mark(p, x.key), chosen = Piya.picks(p, x.key), words = Piya.text(p, x.key);
     const chip = (act, label, on, cls = "") => `<button type="button" class="b chip ${cls}" data-${act}="${esc(label)}" aria-pressed="${on}">${esc(label)}</button>`;
     const other = chosen.filter((o) => o !== Piya.decide && !(x.opts || []).includes(o)); // picked in another version of Saya
-    return `<section class="sheet pad q ${words.trim() ? "worded" : ""}" data-q="${x.key}"><h3 id="q-${x.key}">${esc(x.q)}</h3>${x.hint ? `<p class="soft small">${esc(x.hint)}</p>` : ""}
-      <div class="chips" role="group" aria-labelledby="q-${x.key}">${[...(x.opts || []), ...other].map((o) => chip("pick", o, !marked && chosen.includes(o), x.about?.[o] ? "told" : "")).join("")}
-        ${chip("mark", Piya.decide, marked === Piya.decide, "mark")}${x.topic ? chip("mark", Piya.skip, marked === Piya.skip, "mark") : ""}</div>
+    return `<section class="sheet pad q ${words.trim() ? "worded" : ""}" data-q="${x.key}"><h3 id="q-${x.key}">${esc(x.q)}</h3>${[Answers.question(x.key), x.hint].filter(Boolean).map((t) => `<p class="soft small">${esc(t)}</p>`).join("")}
+      <div class="chips" role="group" aria-labelledby="q-${x.key}">${[...(x.opts || []), ...other].map((o) => chip("pick", o, !marked && chosen.includes(o), "told")).join("")}
+        ${chip("mark", Piya.decide, marked === Piya.decide, "mark told")}${x.topic ? chip("mark", Piya.skip, marked === Piya.skip, "mark told") : ""}</div>
       <textarea data-text rows="${x.big ? 3 : 1}" maxlength="${x.topic ? 500 : 8000}" aria-label="${esc(x.q)} In your own words" placeholder="${x.opts?.length ? "Add your own words, if you like" : "Your answer"}">${esc(words)}</textarea>${more}</section>`;
   }
   const find = (key) => Piya.essentials.find((x) => x.key === key) || Piya.topics.flatMap((t) => t.list).find((x) => x.key === key) || { key };
@@ -132,12 +133,12 @@ const Games = (() => {
   // --- what an answer means, shown while the user points at it or reaches it with the keyboard
 
   function tell(b) {
-    const about = b && find(b.closest("[data-q]").dataset.q).about?.[b.dataset.pick];
+    const key = b.closest("[data-q]").dataset.q, answer = b.dataset.pick || b.dataset.mark, about = Answers.about(key, answer);
     hush();
     if (!about) return;
     const tip = $("tip") || document.body.appendChild(Object.assign(document.createElement("div"), { id: "tip" }));
     tip.setAttribute("role", "tooltip");
-    tip.innerHTML = `${Sketches.svg(b.dataset.pick)}<b>${esc(b.dataset.pick)}</b><p>${esc(about)}</p>`;
+    tip.innerHTML = `${Sketches.svg(key, answer)}<b>${esc(answer)}</b><p>${esc(about)}</p>`;
     tip.hidden = false;
     b.setAttribute("aria-describedby", "tip");
     const at = b.getBoundingClientRect(), room = tip.offsetHeight + 10;
@@ -163,7 +164,7 @@ const Games = (() => {
     const [title, about] = Piya.steps[step], list = Piya.essentials.filter((x) => x.step === step);
     const full = (n) => Piya.essentials.filter((x) => x.step === n).every((x) => Piya.answered(project, x.key));
     body(`<ol class="stepper">${Piya.steps.map(([name], n) => `<li><button data-act="gameStep" data-id="${n}" ${n === step ? 'aria-current="step"' : ""} class="${full(n) ? "full" : ""}"><span aria-hidden="true">${full(n) ? "✓" : n + 1}</span>${esc(name)}${full(n) ? '<span class="hide">, answered</span>' : ""}</button></li>`).join("")}<li><button data-act="gameView" data-id="sources" class="${project.sources.length ? "full" : ""}"><span aria-hidden="true">${project.sources.length ? "✓" : Piya.steps.length + 1}</span>Pictures</button></li></ol>
-      <h2>${esc(title)}</h2><p class="soft">${esc(about)}</p>${list.map((x) => question(x)).join("")}
+      <h2>${esc(title)}</h2><p class="soft">${esc(about)} ${pointAt}</p>${list.map((x) => question(x)).join("")}
       <div class="acts foot">${step ? btn("gameStep", "Back", step - 1) : ""}${step + 1 < Piya.steps.length ? btn("gameStep", "Continue", step + 1, "go big") : btn("gameView", "Continue to pictures", "sources", "go big")}<span class="soft small">You can leave questions open and come back.</span></div>`);
   }
 
@@ -257,7 +258,7 @@ const Games = (() => {
     const p = project, t = topic, next = nextTopic(order.indexOf(t)), on = Piya.inGame(p, t);
     const more = (x) => `<details class="deeper" ${Piya.details(x.key).some((d) => Piya.text(p, d.key).trim()) ? "open" : ""}><summary>Add detail</summary>${Piya.details(x.key).map((d) => `<div class="field"><label for="d-${d.key}">${esc(d.q)}</label><textarea id="d-${d.key}" data-deeper="${d.key}" rows="1" maxlength="500">${esc(Piya.text(p, d.key))}</textarea></div>`).join("")}</details>`;
     body(`<div class="acts">${btn("gameTopic", "All topics", "", "quiet")}</div><div class="row topichead"><h2 class="grow">${esc(t.name)}</h2>${btn("gameTopicOff", on ? "Not in this game" : "Put it back in this game", t.name)}</div>
-      ${on ? Piya.questions(p, t).map((x) => question(x, more(x))).join("") : `<p class="soft">This topic is left out of the brief. Answers you gave are kept.</p>`}
+      ${on ? `<p class="soft topicabout">${pointAt}</p>` + Piya.questions(p, t).map((x) => question(x, more(x))).join("") : `<p class="soft">This topic is left out of the brief. Answers you gave are kept.</p>`}
       <div class="acts foot">${next ? btn("gameTopic", "Next: " + next.name, next.name, "go big") : btn("gameTopic", "Back to all topics", "", "go big")}</div>`);
   }
 

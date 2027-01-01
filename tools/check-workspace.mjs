@@ -18,17 +18,17 @@ test("the essentials are few, and no question is asked twice",()=>{
  assert.equal(piya.topics[3].list[0].q,"Where does the story begin?");
  assert.equal(piya.topics[19].list[4].q,"Who signs off on the build?");
 });
-test("explanations belong to real answers, and the look of a game is drawn",()=>{
- const art=vm.runInNewContext(read("sketches.js")+";Sketches");
- const told=piya.essentials.filter(x=>x.about);
- for(const x of told)for(const o of Object.keys(x.about))assert.ok(x.opts.includes(o),x.key+": "+o);
- const drawn=["genre","view","style"].flatMap(k=>{
-  const x=piya.essentials.find(y=>y.key===k);
-  for(const o of x.opts)assert.ok(x.about[o]&&art.svg(o),k+": "+o);
-  return x.opts;
- });
- assert.deepEqual([...art.names].sort(),[...drawn].sort());
- for(const n of art.names)assert.doesNotMatch(art.svg(n),/undefined|NaN/,n);
+test("every answer is explained, and every text and drawing belongs to an answer",()=>{
+ const answers=vm.runInNewContext(read("answers.js")+";Answers"), art=vm.runInNewContext(read("sketches.js")+";Sketches");
+ const all=[...piya.essentials,...piya.topics.flatMap(t=>t.list)].filter(x=>x.opts.length);
+ for(const x of all)assert.deepEqual(Object.keys(answers.all[x.key]||{}),[...x.opts],x.key);
+ assert.equal(Object.keys(answers.all).length,all.length);
+ for(const x of all)for(const o of x.opts)assert.ok(answers.about(x.key,o).length>8,x.key+": "+o);
+ for(const o of [piya.decide,piya.skip])assert.ok(answers.about("3.1",o));
+ const drawn=all.flatMap(x=>x.opts.map(o=>[x.key,o,art.svg(x.key,o)])).filter(x=>x[2]);
+ assert.equal(drawn.length,art.names.length);
+ for(const [k,o,svg] of drawn)assert.doesNotMatch(svg,/undefined|NaN/,k+o);
+ for(const k of ["genre","view","style"])for(const o of piya.essentials.find(x=>x.key===k).opts)assert.ok(art.svg(k,o),o);
  // Names are what saved games hold.
  assert.equal(piya.essentials.find(x=>x.key==="genre").opts.length,14);
 });

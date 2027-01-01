@@ -26,7 +26,7 @@ The Manager asks 14 essentials first and keeps 90 questions for later. The split
 
 The camera question is our addition. The guides treat it as part of gameplay, but it changes what every art and scene module has to make.
 
-Answers that not everybody knows, such as kinds of game and cameras, explain themselves when the user points at them or reaches them with the keyboard. Kinds of game, cameras and art styles have a small drawing too. The texts are in `piya.js` and the drawings, which are our own, in `sketches.js`.
+Every answer, here and in the later questions, explains itself when the user points at it or reaches it with the keyboard. Where a picture says it better, there is a small drawing too. The texts are in `answers.js` and the drawings, which are our own, in `sketches.js`. A new answer needs a text, and the workspace check says so if it is missing.
 
 ## Later
 
