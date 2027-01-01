@@ -192,7 +192,7 @@ func TestSuccessiveHalving(t *testing.T) {
 	}
 	progress := func(round, left int) { progressCalls = append(progressCalls, [2]int{round, left}) }
 
-	trials, found, winSpeed := successiveHalving(context.Background(), cands, budgets, "fast", measure, progress)
+	trials, found, winSpeed := successiveHalving(context.Background(), cands, budgets, "fast", measure, progress, nil)
 
 	// Every candidate is measured once in the first round, the best three a
 	// second time, and the winner a third time: thirteen measurements.
@@ -262,7 +262,7 @@ func TestSuccessiveHalvingDropsWhatDoesNotWork(t *testing.T) {
 			return llama.Speed{Read: 200, Write: 10}, nil // answers, fastest of those that work
 		}
 	}
-	trials, found, _ := successiveHalving(context.Background(), cands, []time.Duration{time.Second}, "fast", measure, nil)
+	trials, found, _ := successiveHalving(context.Background(), cands, []time.Duration{time.Second}, "fast", measure, nil, nil)
 	if len(trials) != 4 {
 		t.Fatalf("took %d measurements, want all 4 candidates measured", len(trials))
 	}
@@ -290,7 +290,7 @@ func TestSuccessiveHalvingNothingWorks(t *testing.T) {
 	measure := func(context.Context, halveCandidate, time.Duration, bool) (llama.Speed, error) {
 		return llama.Speed{}, errors.New("no")
 	}
-	trials, found, speed := successiveHalving(context.Background(), cands, halveBudgets, "fast", measure, nil)
+	trials, found, speed := successiveHalving(context.Background(), cands, halveBudgets, "fast", measure, nil, nil)
 	if len(trials) != 2 {
 		t.Errorf("took %d measurements, want both candidates tried", len(trials))
 	}
@@ -317,7 +317,7 @@ func TestSuccessiveHalvingStopsWhenAsked(t *testing.T) {
 		}
 		return llama.Speed{Read: 100, Write: 10}, nil
 	}
-	trials, found, speed := successiveHalving(ctx, cands, halveBudgets, "fast", measure, nil)
+	trials, found, speed := successiveHalving(ctx, cands, halveBudgets, "fast", measure, nil, nil)
 	if found.Label != "" || speed != (llama.Speed{}) {
 		t.Errorf("returned winner %q at %v after cancelling, want nothing kept", found.Label, speed)
 	}
@@ -335,7 +335,7 @@ func TestSuccessiveHalvingOneCandidate(t *testing.T) {
 		last = l
 		return llama.Speed{Read: 100, Write: 10}, nil
 	}
-	trials, found, _ := successiveHalving(context.Background(), cands, halveBudgets, "fast", measure, nil)
+	trials, found, _ := successiveHalving(context.Background(), cands, halveBudgets, "fast", measure, nil, nil)
 	if !last {
 		t.Error("the only candidate was measured without checking its answers")
 	}

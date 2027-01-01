@@ -490,7 +490,7 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause f
 	// for longer, until the best few have their answers checked and one wins.
 	// The starting settings are measured above and are not among them.
 	cands := halveCandidates(best, groups, halveMax)
-	planned := len(cands) + 1
+	planned := 0 // measurements in all, with the one of the starting settings; set below
 	measure := func(ctx context.Context, c halveCandidate, budget time.Duration, last bool) (llama.Speed, error) {
 		rounds := roundsFor(budget, base.speed, size)
 		if err := pause(); err != nil {
@@ -501,15 +501,23 @@ func (e *Engine) search(ctx context.Context, t *tuning, m library.Model, pause f
 		return got.speed, err
 	}
 	plan := halvePlan(len(cands), halveBudgets)
-	trials, found, winSpeed := successiveHalving(ctx, cands, halveBudgets, goal, measure, func(round, left int) {
-		say(halveProgress(round, len(plan), left), planned)
-	})
-	for i := range trials {
-		if trials[i].Speed.Write > 0 {
-			trials[i].Gain = seconds(goal, rec.Before)/seconds(goal, trials[i].Speed) - 1
+	measured := 1 // the starting settings
+	_, found, winSpeed := successiveHalving(ctx, cands, halveBudgets, goal, measure, func(round, left int) {
+		// What did not work is not measured again, so each round counts anew.
+		planned = measured
+		for _, n := range halvePlan(left, halveBudgets[round:]) {
+			planned += n
 		}
-		add(trials[i])
-	}
+		say(halveProgress(round, len(plan), left), planned)
+	}, func(x Trial) {
+		// Each result is shown at once: screening takes minutes, and a list
+		// that stands still looks stuck.
+		if x.Speed.Write > 0 {
+			x.Gain = seconds(goal, rec.Before)/seconds(goal, x.Speed) - 1
+		}
+		measured++
+		add(x)
+	})
 	if ctx.Err() != nil {
 		return rec, context.Canceled
 	}

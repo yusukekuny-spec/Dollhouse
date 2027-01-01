@@ -83,8 +83,9 @@ func halvePlan(n int, budgets []time.Duration) []int {
 // fastest one that still answers properly wins. If nothing works, the winner
 // is the zero candidate and the speed is zero. Progress, when given, is
 // announced at the start of each round with its round number and the number
-// of candidates left in it.
-func successiveHalving(ctx context.Context, cands []halveCandidate, budgets []time.Duration, goal string, measure halveMeasure, progress func(round, left int)) ([]Trial, halveCandidate, llama.Speed) {
+// of candidates left in it, and done, when given, gets every measurement as
+// soon as it is taken.
+func successiveHalving(ctx context.Context, cands []halveCandidate, budgets []time.Duration, goal string, measure halveMeasure, progress func(round, left int), done func(Trial)) ([]Trial, halveCandidate, llama.Speed) {
 	var trials []Trial
 	left := cands
 	for round := 0; round < len(budgets) && len(left) > 0; round++ {
@@ -113,6 +114,9 @@ func successiveHalving(ctx context.Context, cands []halveCandidate, budgets []ti
 				x.Note = "Did not work here"
 			}
 			trials = append(trials, x)
+			if done != nil {
+				done(x)
+			}
 			if err == nil {
 				measured = append(measured, halveMeasurement{cand: c, speed: speed})
 			}
