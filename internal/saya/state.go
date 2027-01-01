@@ -274,7 +274,7 @@ func syncDir(dir string) {
 // real name. A minute's age leaves alone any that another start of Saya is
 // writing right now.
 func (h Home) sweep() {
-	for _, pattern := range []string{".saya-*", ".control-*", ".work-*", ".window-*", filepath.Join("projects", ".saving-*")} {
+	for _, pattern := range []string{".saya-*", ".control-*", ".work-*", ".window-*", filepath.Join("projects", ".saving-*"), filepath.Join("projects", "*", ".adding-*")} {
 		names, _ := filepath.Glob(filepath.Join(string(h), pattern))
 		for _, n := range names {
 			if fi, err := os.Lstat(n); err == nil && fi.Mode().IsRegular() && time.Since(fi.ModTime()) > time.Minute {

@@ -38,7 +38,7 @@ const Developer = (() => {
   }
   function quality(rows,p,routes) {
     const warnings=[];
-    if(!p.brief.scope?.trim())warnings.push("Define the first playable build.");
+    if(!p.brief.scope?.trim() && !p.interview?.choices?.scope?.length)warnings.push("Define the first playable build.");
     if(!rows.some(x=>x.state!=="cancelled"))warnings.push("Create at least one task.");
     for(const t of rows.filter(x=>x.state!=="cancelled")) {
       if(t.state!=="accepted")warnings.push(t.id+" still needs approval.");
@@ -89,7 +89,7 @@ const Developer = (() => {
         ${closed.includes(x.state)?"":action("cancel","Cancel task")}</div>${replace}
         ${x.history?.length?`<details><summary>History · ${x.history.length} steps</summary><ol>${x.history.map(h=>`<li>${esc(new Date(h.at).toLocaleString())} · ${esc(h.by)} · ${esc(h.from?h.from+" → "+h.to:h.to)}${h.note?"<pre>"+esc(h.note)+"</pre>":""}</li>`).join("")}</ol></details>`:""}</details>`;
     };
-    render("Developer · "+project.title,`<div class="acts">${btn("openProject","Back to project",project.id)}${btn("refreshTasks","Refresh")}</div>
+    const shown = render("Developer · "+project.title,`<div class="row"><h2 class="grow">Tasks</h2>${btn("refreshTasks","Refresh")}</div>
       <p>Draft work first. Only approved tasks are shared. Caro and scene authoring use a manual handoff. A module must claim a task and submit evidence before you can accept it.</p>
       ${items.map(card).join("")||"<p>No tasks yet.</p>"}
       <h3>QA checklist</h3>${quality(items,project,routes)}
@@ -106,6 +106,7 @@ const Developer = (() => {
       <label for="criteria">What counts as done?</label><textarea maxlength="1500" id="criteria"></textarea>
       <h3>Prerequisites</h3>${items.filter(x=>x.state!=="cancelled").map(x=>`<p><label><input type="checkbox" name="after" value="${x.id}"> ${line(x)}</label></p>`).join("")}
       <div class="acts">${btn("draftTask","Save draft","","go")}${btn("planSteps","Draft from milestones")}</div>`);
+    if(shown===false)return; // the user went to another page meanwhile
     acts.proposeWork=async()=>{
       const model=$("planModel").value, out=$("planDraft"), note=$("planNote");
       if(!model)throw Error("Choose a local model first.");
@@ -134,7 +135,7 @@ const Developer = (() => {
     $("route").onchange();
     acts.draftTask=async()=>{
       const [module,capability]=select();
-      const after=[...document.querySelectorAll("#workspace input[name=after]:checked")].map(x=>x.value);
+      const after=[...document.querySelectorAll("#game input[name=after]:checked")].map(x=>x.value);
       const size=bytes($("taskBody").value);
       if(size>taskLimit)throw Error("This task is "+size.toLocaleString()+" bytes, and a task holds at most "+taskLimit.toLocaleString()+". Shorten it, or share the rest another way.");
       await post({action:"plan",items:[{module,capability,task:$("taskBody").value,criteria:$("criteria").value,after}]});

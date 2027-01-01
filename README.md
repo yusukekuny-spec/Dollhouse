@@ -17,7 +17,7 @@
 | Plan a project | Start with a game idea and turn it into a brief, tasks and review decisions. |
 | --- | --- |
 | **Manager** | Keep milestones, exclusions and decisions together. |
-| **Piya** | Choose interview topics, pause and resume, or export a developer prompt. |
+| **Piya** | Answer the essentials with buttons, add pictures, leave details for later, or export a developer prompt. |
 | **Developer** | Draft tasks and dependencies, approve dispatch and check evidence. |
 | **Module Workshop** | Register a worker or export a starter kit without installing executable code. |
 
@@ -125,10 +125,11 @@ Without a registered tray, closing a desktop session requests shutdown. A separa
 
 ## Develop a game
 
-1. Open **Manager → Develop a game**. A title is enough to save a project.
-2. Pick a Piya interview depth. Quick asks 20 questions. Exhaustive adds follow-ups for up to 400. Turn off irrelevant topics and **Save project** before you leave.
-3. In **Developer**, draft tasks from milestones or preview a plan from a local model. Check the proposed target and exactly what you want to share. Each task remembers its milestone, so drafting from milestones again drafts only the milestones that have no open or accepted tasks yet.
-4. Open **Module Workshop** to add a worker. Return to the task, choose **Approve and send**, then refresh for evidence. Accept it, request changes or draft a separate QA review.
+1. Open **Manager** and choose **New game**. It opens as a full page, and Saya saves while you work.
+2. Answer the **Essentials**: 14 short questions in five steps, most with buttons to pick from. Add **Pictures and sources** to show what you mean. That is enough for a brief.
+3. **More questions** holds 90 details for later, sorted by when they matter. Leave out topics your game does not have. [Why these questions?](docs/INTERVIEW.md)
+4. In **Tasks**, draft tasks from milestones or preview a plan from a local model. Check the proposed target and exactly what you want to share. Each task remembers its milestone, so drafting from milestones again drafts only the milestones that have no open or accepted tasks yet.
+5. Open **Module Workshop** to add a worker. Return to the task, choose **Approve and send**, then refresh for evidence. Accept it, request changes or draft a separate QA review.
 
 [Follow the first worker walkthrough](docs/MODULES.md) · [Read the readiness review](docs/READINESS.md)
 

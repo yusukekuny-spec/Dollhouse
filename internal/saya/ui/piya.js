@@ -1,83 +1,167 @@
+// Piya's interview: what it asks, in which order, and how the answers read.
+// It draws nothing. manager.js shows the questions on the game's page.
+//
+// The essentials are what the one-page and concept documents in
+// docs/INTERVIEW.md ask for before anything is built. The other questions are
+// grouped by when those guides settle them.
 const Piya = (() => {
-  const bank = `Vision|What should the player feel in the first minute?|Describe the game in one sentence.|What makes this worth playing twice?|Which references matter and why?|What would make it feel like the wrong game?
-Players|Who is the primary player?|How long is a typical session?|What experience should beginners bring?|Which habits should experts master?|Who might have trouble getting started?
-Core loop|What does the player do most often?|What changes after one successful loop?|What does failure cost?|What decisions should feel difficult?|When should the player take a break?
-World|Where does the story begin?|How does the player travel?|Which rules define this world?|What landmarks guide exploration?|How do places change over time?
-Story|What is the immediate objective?|What is the central conflict?|How much agency changes the ending?|How do players recover the plot after a break?|Which topics or tones should writers avoid?
-Characters|Who can the player control?|What choices shape identity?|How do companions influence play?|What makes dialogue distinctive?|How should characters develop?
-Combat|What is the combat rhythm?|How does the player defend?|What signals danger?|What distinguishes bosses?|How are encounters balanced?
-Progression|What does the player unlock first?|Which upgrades change play style?|How can builds be reset?|What rewards exploration?|How is grinding limited?
-Economy|Which resources are scarce?|How are prices determined?|What stops runaway accumulation?|Can players trade or craft?|What happens to unused items?
-Levels|Describe the tutorial space.|What makes an area navigable?|What shortcuts reward mastery?|How should optional objectives work?|How does difficulty rise?
-Art|What visual style fits the game?|What should silhouettes communicate?|Which colors indicate danger?|How realistic are materials and lighting?|What is the visual quality target?
-Animation|How snappy is movement?|Which actions can be interrupted?|How do characters show weight?|What animation transitions matter most?|What does an idle character do?
-Sound|Which events need audible cues?|How should ambience change by area?|When should music fall silent?|What voices and languages are needed?|What audio controls are essential?
-Controls|Which input device comes first?|How is the camera controlled?|How should targeting work?|Which inputs need remapping?|What actions must be possible one-handed?
-Interface|What must always be visible?|Where does the player find objectives?|How should inventory be organized?|How do menus behave during play?|What information should stay hidden?
-Accessibility|Which barriers must be removed?|How are subtitles presented?|What alternatives exist for color cues?|Which motion effects can be disabled?|Which difficulty assists are appropriate?
-Multiplayer|How many players join?|Who owns the world state?|How are rewards shared?|What happens after a disconnect?|What prevents griefing?
-Technology|Which platforms and engine are required?|What hardware is the minimum?|What frame rate and resolution matter?|How should saves and migration work?|What must run offline?
-Production|What is the smallest playable slice?|What resources and time are available?|Which assets already exist?|What can be cut first?|Which tools or licenses are prohibited?
-Acceptance|What proves the prototype is enjoyable?|Which failures block a release?|What should playtesters demonstrate?|Which performance numbers must be recorded?|Who signs off on the build?`.split("\n").map(line=>line.split("|"));
-  const levels = {Quick:1,Standard:3,Detailed:5,Exhaustive:5};
-  const follow = ["Give a concrete example.","What edge case should we handle?","How could a playtester verify this?"];
-  function questions(i) {
-    const rows=[];
-    bank.forEach(([group,...list],g)=>{
-      if (i.skip?.includes(group)) return;
-      list.slice(0,levels[i.depth]||1).forEach((q,n)=>{
-        const id=g+"."+n;
-        rows.push({id,group,q});
-        if(i.depth==="Exhaustive" && i.answers[id]?.trim() && !["You decide","Ask later","Skip"].includes(i.answers[id])) {
-          follow.forEach((t,k)=>rows.push({id:id+"."+k,group,q:q+" — "+t,parent:id}));
-        }
-      });
-    });
-    return rows;
+  // Each essential is a field of the project's brief. "old" is the question
+  // that asked the same before there were essentials. "one" allows a single
+  // pick and "max" at most that many.
+  const steps = [
+    ["The idea", "What you would tell a friend in ten seconds.", [
+      { key: "vision", label: "The game in one sentence", q: "What does the player do, in one sentence?", hint: "For example: You run a night ferry and decide which passengers to trust.", old: "0.1", big: true },
+      { key: "genre", label: "Kind of game", q: "What kind of game is it?", hint: "Pick any that fit.", opts: "Action;Adventure;Platformer;Puzzle;Role-playing;Strategy;Simulation;Shooter;Horror;Survival;Racing;Fighting;Cards or board;Visual novel" },
+      { key: "goal", label: "Goal, winning and losing", q: "How does it end, and can the player lose?", opts: "Finish the story;Beat every level;Survive as long as possible;Get the best score or time;Build or collect everything;Beat other players;No ending, play freely;The player cannot lose" },
+    ]],
+    ["How it plays", "The part the player repeats. If this is fun, the game is fun.", [
+      { key: "loop", label: "Core gameplay", q: "What does the player do over and over?", hint: "Pick three or four. Then say how one leads to the next.", opts: "Explore;Fight;Jump and climb;Solve puzzles;Talk;Sneak;Collect;Build;Craft;Manage;Drive or fly;Choose", old: "2.0" },
+      { key: "view", label: "Camera", q: "How does the player see the game?", opts: "2D from the side;2D from above;Tilted from above;3D, behind the character;3D, through their eyes;Fixed camera;Mostly text and pictures", one: true, old: "13.1" },
+      { key: "controls", label: "Controls", q: "What does the player hold?", opts: "Gamepad;Keyboard and mouse;Touch screen;Only one or two buttons", old: "13.0" },
+    ]],
+    ["Look and feel", "What should stay true even when everything else changes.", [
+      { key: "feel", label: "Feeling", q: "What should the player feel?", hint: "Pick up to three. When you are unsure later, these decide.", opts: "Tense;Powerful;Curious;Relaxed;Scared;Clever;Amused;Moved;Free;Part of a team", max: 3 },
+      { key: "style", label: "World and art direction", q: "What does it look and sound like?", opts: "Pixel art;Hand-drawn;Cartoon 3D;Simple 3D shapes;Realistic;Paper or clay;Dark;Bright and colourful;Quiet, few sounds;Strong music", old: "10.0" },
+      { key: "references", label: "Inspiration", q: "Which games, films or places is it close to?", hint: "Name two or three, and what to take from each. Pictures come in a moment.", old: "0.3" },
+    ]],
+    ["Players and limits", "Who it is for, and what you have to make it with.", [
+      { key: "audience", label: "Audience", q: "Who is it for?", opts: "People new to games;Casual players;Experienced players;Children;Families;Friends playing together;People who love stories;Just me", old: "1.0" },
+      { key: "platform", label: "Platform and constraints", q: "Where does it run?", hint: "Add the engine or the weakest computer, if you know it.", opts: "Linux;Windows;Mac;Steam Deck;Web browser;Android;iPhone or iPad;Console", old: "17.0" },
+      { key: "effort", label: "People and time", q: "Who makes it, and how long may it take?", opts: "Just me;Two to five people;A bigger team;A weekend;A month;A few months;A year or more;No deadline", old: "18.1" },
+    ]],
+    ["The first version", "Small enough to finish. It shows whether the idea is fun.", [
+      { key: "scope", label: "First playable build", q: "What must the first playable version have?", hint: "If the game still works without it, leave it for later.", opts: "The main action feels good;One level or area;One kind of enemy;One puzzle;One character to talk to;A start and an end;A simple menu;Saving;Placeholder art is fine;Basic sounds", old: "18.0" },
+      { key: "avoid", label: "Out of scope", q: "What do you leave out on purpose?", opts: "Online play;Open world;Voice acting;Crafting;Many endings;Character creator;Cutscenes;Many languages;Violence;In-game purchases" },
+    ]],
+  ];
+  const essentials = steps.flatMap(([, , list], step) => list.map((x) => ({ ...x, step, opts: x.opts ? x.opts.split(";") : [] })));
+  const covered = new Map(essentials.filter((x) => x.old).map((x) => [x.old, x]));
+
+  // The number of a question is its place here, and saved answers use it. Add
+  // new questions at the end of a line, never in between. After > come the
+  // options; = in front of them means that only one can be picked.
+  const bank = `Vision|What should the player feel in the first minute?>Curious;Safe;In danger;Strong;Lost|Describe the game in one sentence.|What makes this worth playing twice?>Different choices;Random levels;Harder modes;Secrets;Better scores;It is not|Which references matter and why?|What would make it feel like the wrong game?>Too slow;Too hard;Too much reading;Too violent;Too cute;Too much grinding
+Players|Who is the primary player?|How long is a typical session?>=5 minutes;15 minutes;Half an hour;An hour;A whole evening|What experience should beginners bring?>None;They have played games before;They know this kind of game|Which habits should experts master?>Timing;Planning ahead;Knowing the map;Using every tool;Taking risks|Who might have trouble getting started?>People new to games;People new to 3D cameras;Young children;People who skip tutorials
+Core loop|What does the player do most often?|What changes after one successful loop?>The player gets stronger;The world changes;The story moves on;It gets harder;New places open|What does failure cost?>=Nothing, try again;A little time;Back to the last checkpoint;Items or money;The whole run|What decisions should feel difficult?>What to spend;Whom to trust;Fight or flee;Which way to go;What to give up|When should the player take a break?>After each level;At save points;At the end of a day;At any moment
+World|Where does the story begin?>At home;In the middle of danger;In a strange place;On a journey;In a town|How does the player travel?>On foot;By vehicle;On an animal;By fast travel;Through doors or portals;Level by level|Which rules define this world?>Like our world;Magic;Advanced technology;Strange physics;After a disaster|What landmarks guide exploration?>A tall building;Mountains or trees;Lights;Sounds;Signs and paths|How do places change over time?>They stay the same;Day and night;Weather or seasons;After the player's actions;As the story moves on
+Story|What is the immediate objective?>Escape;Find someone;Find something;Stop a threat;Earn a living;Understand what happened|What is the central conflict?>Against a person;Against nature;Against oneself;Against a group or system;Against time;There is none|How much agency changes the ending?>=One fixed ending;Small differences;A few different endings;Everything depends on choices|How do players recover the plot after a break?>A journal;A short recap;Characters remind them;A clear next goal;The plot is simple enough|Which topics or tones should writers avoid?>Gore;Swearing;Romance;Real politics;Real religion;Jokes that break the mood
+Characters|Who can the player control?>=One fixed character;One of several characters;A group;A character they make;No character|What choices shape identity?>Looks;Skills;What they say;Whom they help;None, the character is fixed|How do companions influence play?>They fight;They solve puzzles;They carry things;They only talk;There are none|What makes dialogue distinctive?>Short and dry;Funny;Poetic;Every character has their own way of speaking;There is no dialogue|How should characters develop?>Through the story;Through the player's choices;New skills;New looks;They stay as they are
+Combat|What is the combat rhythm?>=Fast and constant;Short bursts with pauses;Slow and careful;Turn by turn|How does the player defend?>Dodge;Block;Parry;Take cover;Keep a distance;Heal|What signals danger?>A sound;A flash or colour;The enemy's pose;Marks on the ground;Music|What distinguishes bosses?>Several phases;One new trick;Size;Their arena;There are no bosses|How are encounters balanced?>By the number of enemies;By the mix of enemies;By the place;By the player's strength;By playtesting
+Progression|What does the player unlock first?>A new move;A new tool;A new place;A new character;A cosmetic|Which upgrades change play style?>New moves;New weapons or tools;Passive bonuses;Trade-offs;None|How can builds be reset?>=At any time, for free;At certain places;At a cost;Never;There are no builds|What rewards exploration?>Items;Secrets and stories;Shortcuts;Views;New moves|How is grinding limited?>Rewards shrink;Enough comes from normal play;Nothing can be farmed;Grinding is fine
+Economy|Which resources are scarce?>Money;Ammunition;Healing;Time;Space to carry;Nothing|How are prices determined?>Fixed;They rise with progress;Supply and demand;Haggling;There are no shops|What stops runaway accumulation?>Upkeep;Limited space;Expensive goals;Things wear out;Nothing needs to|Can players trade or craft?>Craft;Trade with characters;Trade with players;Neither|What happens to unused items?>Sell them;Take them apart;Store them;They are lost
+Levels|Describe the tutorial space.>One safe room;The first level teaches by itself;A separate training area;Hints during play;No tutorial|What makes an area navigable?>Clear paths;Landmarks;A map;Light and colour;One way forward|What shortcuts reward mastery?>Hidden paths;Hard jumps;Doors that open from the other side;Skipping fights;None|How should optional objectives work?>Side quests;Collectibles;Time challenges;Hidden rooms;There are none|How does difficulty rise?>Step by step;In waves with calm parts;The player chooses;It adapts to the player
+Art|What visual style fits the game?|What should silhouettes communicate?>Friend or enemy;What it can do;How strong it is;Its personality|Which colors indicate danger?>Red;Orange or yellow;Purple;Black;Shape instead of colour|How realistic are materials and lighting?>=Flat colours;Simple light and shadow;Stylised but rich;Close to real|What is the visual quality target?>=Simple and consistent;Like a polished small game;Like a big studio's game
+Animation|How snappy is movement?>=Instant;Quick with a little weight;Heavy and slow|Which actions can be interrupted?>All of them;Everything except attacks;Only walking;None|How do characters show weight?>Slow starts and stops;Landing effects;Camera shake;Footsteps;They are light|What animation transitions matter most?>Walk to run;Run to jump;Attack to attack;Getting hit;Picking things up|What does an idle character do?>Breathe;Look around;Fidget;Talk;Nothing
+Sound|Which events need audible cues?>Hits;Danger;Picking things up;Menus;Success;Footsteps|How should ambience change by area?>Every area has its own;Only indoors and outdoors;With the time of day;With danger;It stays the same|When should music fall silent?>Before danger;In sad moments;While exploring;In menus;Never|What voices and languages are needed?>No voices;Sounds instead of words;Some spoken lines;Full voice acting;One language;Several languages|What audio controls are essential?>One volume;Music and effects apart;Voices apart;Subtitles;Mono sound
+Controls|Which input device comes first?|How is the camera controlled?|How should targeting work?>Aim by hand;Aim with help;Lock on;Nearest target;There is no targeting|Which inputs need remapping?>All of them;Only the keyboard;Only the gamepad;None|What actions must be possible one-handed?>Everything;Menus;Moving around;None
+Interface|What must always be visible?>Health;Ammunition or energy;Map;Goal;Time or score;Nothing|Where does the player find objectives?>On the screen;In a journal;On the map;From characters;In the world itself|How should inventory be organized?>A short list;A grid;By category;A few quick slots;There is none|How do menus behave during play?>=The game pauses;Time slows down;The game goes on|What information should stay hidden?>Exact numbers;Enemy health;Secrets on the map;How choices work;Nothing
+Accessibility|Which barriers must be removed?>Small text;Colour-only hints;Sound-only hints;Fast button presses;Holding buttons;Flashing lights|How are subtitles presented?>On from the start;With the speaker's name;Adjustable size;With a dark background;With sounds described|What alternatives exist for color cues?>Shapes;Patterns;Text;Sounds;Other colour sets|Which motion effects can be disabled?>Camera shake;Head bob;Motion blur;Flashes;All of them|Which difficulty assists are appropriate?>Slower speed;More health;Skipping a fight or puzzle;Aim help;Hints;None
+Multiplayer|How many players join?>=One, no multiplayer;Two;Three or four;Five to sixteen;More|Who owns the world state?>The host;A server;Every player has their own;Shared on one screen|How are rewards shared?>Everyone gets the same;First come, first served;Each gets their own;They split them|What happens after a disconnect?>The game pauses;A computer takes over;The player can return;The round ends|What prevents griefing?>Only friends can join;Kick and block;No harm to team mates;Reports;Not needed
+Technology|Which platforms and engine are required?|What hardware is the minimum?>An old laptop;A normal laptop;A Steam Deck;A gaming computer;A phone|What frame rate and resolution matter?>30 frames;60 frames;120 frames or more;720p;1080p;4K|How should saves and migration work?>Automatic saving;Save points;Several slots;Cloud saves;Old saves keep working;No saves|What must run offline?>Everything;Everything but multiplayer;Nothing
+Production|What is the smallest playable slice?|What resources and time are available?|Which assets already exist?>None;Concept art;2D pictures;3D models;Music or sounds;Code|What can be cut first?>Extra levels;Side quests;Extra characters;Cutscenes;Voices;Extra modes|Which tools or licenses are prohibited?>Paid tools;Anything that is not open source;AI-made art;AI-made voices;Nothing
+Acceptance|What proves the prototype is enjoyable?>People play again unasked;They finish it;They laugh or shout;They tell a friend;I enjoy it myself|Which failures block a release?>Crashes;Lost saves;Getting stuck;Slow parts;Missing text|What should playtesters demonstrate?>Finish the tutorial without help;Reach the end;Say what the goal is;Use the main action well|Which performance numbers must be recorded?>Frame rate;Loading time;Memory use;Size of the download|Who signs off on the build?>=Me;The team;Playtesters;Someone else`
+    .split("\n").map((line) => line.split("|"));
+  const topics = bank.map(([name, ...list], g) => ({
+    name,
+    list: list.map((text, n) => {
+      const [q, opts = ""] = text.split(">"), one = opts.startsWith("=");
+      return { key: g + "." + n, topic: name, q, one, opts: opts ? opts.slice(one ? 1 : 0).split(";") : [] };
+    }),
+  }));
+  const groups = [
+    ["While you prototype", "These shape what you build first. Settle them before you make a lot of content.", ["Vision", "Players", "Core loop", "Controls", "World", "Story", "Combat", "Levels", "Progression", "Multiplayer", "Technology", "Production"]],
+    ["While you build the full game", "Details that are easier to decide once something is playable.", ["Characters", "Art", "Animation", "Sound", "Interface", "Accessibility", "Economy", "Acceptance"]],
+  ];
+  const deeper = ["Give a concrete example.", "What edge case should we handle?", "How could a playtester verify this?"];
+
+  const decide = "You decide", skip = "Skip";
+  const marks = [decide, "Ask later", skip];
+  const isEssential = (key) => !key.includes(".");
+
+  // --- reading and writing one answer
+
+  const picks = (p, key) => p.interview.choices[key] || [];
+  const mark = (p, key) => (isEssential(key) ? (picks(p, key)[0] === decide ? decide : "") : [decide, skip].includes(p.interview.answers[key]) ? p.interview.answers[key] : "");
+  const text = (p, key) => (isEssential(key) ? p.brief[key] || "" : marks.includes(p.interview.answers[key]) ? "" : p.interview.answers[key] || "");
+  const answered = (p, key) => Boolean(mark(p, key) || picks(p, key).length || text(p, key).trim());
+  function write(p, key, value) {
+    if (value.trim() && mark(p, key)) setMark(p, key, "");
+    if (isEssential(key)) p.brief[key] = value;
+    else if (value) p.interview.answers[key] = value;
+    else delete p.interview.answers[key];
   }
-  function prompt(i) {
-    const lines=questions({...i,depth:"Exhaustive"}).filter(x=>i.answers[x.id] && i.answers[x.id]!=="Skip").map(x=>"["+x.group+"] "+x.q+"\n"+i.answers[x.id]);
-    return lines.length ? "## Piya interview\n"+lines.join("\n\n") : "";
+  function setPicks(p, key, list) {
+    if (list.length) p.interview.choices[key] = list;
+    else delete p.interview.choices[key];
   }
-  function mount(i,changed) {
-    const host=$("piya");
-    function paint(target) {
-      const qs=questions(i);
-      const pos=Math.max(0,qs.findIndex(x=>x.id===target)), x=qs[pos];
-      i.cursor=x?.id||"";
-      const a=i.answers;
-      host.innerHTML=`<h3>Piya · Game design interview</h3>
-        <div class="acts"><select id="depth" aria-label="Interview depth">${Object.keys(levels).map(k=>`<option ${k===i.depth?"selected":""}>${k}</option>`).join("")}</select>
-        <select id="topic" aria-label="Topic">${bank.map(([g])=>i.skip.includes(g)?"":`<option ${g===x?.group?"selected":""}>${g}</option>`).join("")}</select></div>
-        <details><summary>Choose topics · up to 400 questions</summary>${bank.map(([g])=>`<p><label><input type="checkbox" data-topic="${g}" ${i.skip.includes(g)?"":"checked"}> ${g}</label></p>`).join("")}</details>
-        ${x?`<p>${pos+1} of ${qs.length} · ${qs.filter(y=>a[y.id] && a[y.id]!=="Ask later").length} answered or skipped</p>
-        <label for="answer"><b>${esc(x.q)}</b></label>${x.parent?`<p>${esc(a[x.parent])}</p>`:""}
-        <textarea id="answer" maxlength="500" placeholder="Your answer or reference link">${esc(a[x.id])}</textarea>
-        <div class="acts">${["Back","Ask later","You decide","Skip","Next","Next unanswered"].map(t=>`<button type="button" class="b ${t==="Next"?"go":""}" data-nav="${t}">${t}</button>`).join("")}</div>`:"<p>Select a topic to begin.</p>"}
-        <p>Save the project to resume here. Excluded topics stay saved and are left out of the developer prompt.</p>
-        <div class="acts">${btn("saveProject","Save project")}${btn("copyPrompt","Copy developer prompt")}</div>`;
-      if(x) $("answer").oninput=e=>{a[x.id]=e.target.value; changed();};
-      $("depth").onchange=e=>{i.depth=e.target.value;changed();paint(x?.id);};
-      $("topic").onchange=e=>{changed();paint(qs.find(y=>y.group===e.target.value)?.id);};
-      host.querySelectorAll("[data-topic]").forEach(el=>el.onchange=()=>{
-        i.skip=[...host.querySelectorAll("[data-topic]:not(:checked)")].map(t=>t.dataset.topic);
-        changed();paint(x?.id);host.querySelector("details").open=true;
-      });
-      host.onclick=e=>{
-        const nav=e.target.dataset.nav;
-        if(!nav || !x) return;
-        if(["Ask later","You decide","Skip"].includes(nav)) {
-          if(a[x.id]?.trim() && a[x.id]!==nav && !confirm("Replace the current answer with "+nav+"?"))return;
-          a[x.id]=nav;
-        }
-        const rows=questions(i), j=rows.findIndex(y=>y.id===x.id);
-        const remaining=[...rows.slice(j+1),...rows.slice(0,j+1)];
-        const dest=nav==="Next unanswered" ? remaining.find(y=>!a[y.id] || a[y.id]==="Ask later") : rows[j+(nav==="Back"?-1:1)];
-        changed();paint(dest?.id||x.id);
-        if(!dest && nav!=="Back") host.insertAdjacentHTML("beforeend","<p>End of this interview. Save the project to keep your answers.</p>");
-      };
+  // A mark stands instead of an answer, so it is only offered where there are no words yet.
+  function setMark(p, key, value) {
+    setPicks(p, key, isEssential(key) && value ? [value] : []);
+    if (!isEssential(key)) { if (value) p.interview.answers[key] = value; else delete p.interview.answers[key]; }
+  }
+  // pick presses or releases one option. It gives back false when no more fit.
+  function pick(p, x, option) {
+    if (mark(p, x.key)) setMark(p, x.key, "");
+    const now = picks(p, x.key);
+    if (now.includes(option)) setPicks(p, x.key, now.filter((o) => o !== option));
+    else if (x.one) setPicks(p, x.key, [option]);
+    else if (x.max && now.length >= x.max) return false;
+    else setPicks(p, x.key, [...now, option]);
+    return true;
+  }
+  const spoken = (p, key) => [mark(p, key) ? "" : picks(p, key).join(", "), mark(p, key) || text(p, key).trim()].filter(Boolean).join("\n");
+
+  // --- which questions are open
+
+  const details = (key) => deeper.map((t, k) => ({ key: key + "." + k, q: t, parent: key }));
+  const hasDetails = (p, key) => details(key).some((x) => p.interview.answers[x.key]?.trim());
+  // A question that the essentials ask as well is left out, unless an earlier Saya saved an answer to it.
+  const questions = (p, topic) => topic.list.filter((x) => !covered.has(x.key) || answered(p, x.key) || hasDetails(p, x.key));
+  const inGame = (p, topic) => !p.interview.skip.includes(topic.name);
+  const count = (p, list) => ({ done: list.filter((x) => answered(p, x.key)).length, all: list.length });
+  const remaining = (p) => topics.filter((t) => inGame(p, t)).flatMap((t) => questions(p, t));
+
+  // ready gives a project, new or saved by an earlier Saya, every part that
+  // the page needs. An answer that an earlier Saya kept under a question that
+  // is now essential moves there, unless something else was written there.
+  function ready(p) {
+    p.brief ||= {};
+    p.decisions ||= [];
+    p.steps ||= [];
+    p.sources ||= [];
+    const i = (p.interview ||= {});
+    i.answers ||= {};
+    i.skip ||= [];
+    i.choices ||= {};
+    i.depth ||= "Quick";
+    i.cursor ||= "";
+    for (const [old, x] of covered) {
+      const said = i.answers[old];
+      if (!said?.trim() || said === skip || said === "Ask later" || answered(p, x.key) || hasDetails(p, old)) continue;
+      delete i.answers[old];
+      if (said === decide) setMark(p, x.key, decide);
+      else p.brief[x.key] = said;
     }
-    paint(i.cursor);
+    return p;
   }
-  return {mount,prompt,questions};
+
+  // --- what Developer and a local model read
+
+  function essentialsText(p) {
+    return essentials.map((x) => `## ${x.label}\n${spoken(p, x.key) || "Undecided"}`).join("\n\n");
+  }
+  function sourcesText(p) {
+    if (!p.sources.length) return "";
+    const line = (s) => `- ${s.kind === "link" ? s.url : s.name + (s.file && s.file !== s.name ? " (" + s.file + ")" : "")}${s.use ? " · " + s.use : ""}${s.note?.trim() ? ": " + s.note.trim().replace(/\s*\n\s*/g, " ") : ""}`;
+    return "## Pictures and sources\n" + p.sources.map(line).join("\n");
+  }
+  function prompt(p) {
+    const lines = topics.filter((t) => inGame(p, t)).flatMap((t) => questions(p, t).flatMap((x) => {
+      if (!answered(p, x.key) || mark(p, x.key) === skip) return [];
+      const more = mark(p, x.key) ? [] : details(x.key).filter((d) => text(p, d.key).trim() || mark(p, d.key) === decide).map((d) => `[${t.name}] ${x.q} ${d.q}\n${text(p, d.key).trim() || decide}`);
+      return [`[${t.name}] ${x.q}\n${spoken(p, x.key)}`, ...more];
+    }));
+    return lines.length ? "## Piya interview\n" + lines.join("\n\n") : "";
+  }
+  return { steps, essentials, topics, groups, deeper, decide, skip, picks, mark, text, answered, write, setMark, pick, spoken, questions, inGame, count, remaining, details, ready, essentialsText, sourcesText, prompt };
 })();

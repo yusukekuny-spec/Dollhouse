@@ -24,12 +24,16 @@ const {webkit}=require('playwright'),fs=require('fs'),assert=require("node:asser
  await page.goto('http://127.0.0.1:8411/');
  await page.evaluate(S=>window.stream.onmessage({data:JSON.stringify(S)}),S);
  const click=async act=>page.locator('[data-act="'+act+'"]').first().click();
- await click('projects');await click('newGame');await page.fill('#projectTitle','Demo');await page.selectOption('#depth','Exhaustive');
- await page.fill('#answer','first');await page.click('[data-nav="Next"]');await page.fill('#answer','followup');await click('saveProject');
- await page.waitForSelector('[data-act="developer"]');
- assert.equal(p.interview.answers["0.0.0"],'followup');assert.equal(await page.inputValue('#answer'),'followup');
- await click('developer');await page.fill('#taskBody','create');await click('draftTask');await page.waitForSelector('summary:has-text("draft")');
- await click('dismissPanel');await click('workshop');await click('workEvent');await page.waitForSelector('#workNote:has-text("Valid")');
+ const game=sel=>page.locator('#game '+sel).first();
+ await page.locator('#side [data-id="~games"]').click();await page.waitForSelector('#g-list');await click('newGame');await page.fill('#g-title','Demo');
+ await page.fill('[data-q="vision"] textarea','first');await game('[data-q="genre"] [data-pick="Puzzle"]').click();
+ await game('[data-act="gameView"][data-id="later"]').click();await game('[data-act="gameTopic"][data-id="World"]').click();
+ await game('[data-q="3.1"] [data-pick="On foot"]').click();await game('[data-q="3.1"] summary').click();await page.fill('[data-deeper="3.1.0"]','followup');await click('saveProject');
+ await page.waitForSelector('#g-saved:has-text("Saved at")');
+ assert.equal(p.brief.vision,'first');assert.deepEqual(p.interview.choices,{genre:['Puzzle'],"3.1":['On foot']});assert.equal(p.interview.answers["3.1.0"],'followup');
+ await click('projects');await click('openProject');assert.equal(await page.inputValue('[data-deeper="3.1.0"]'),'followup');
+ await game('[data-act="gameView"][data-id="tasks"]').click();await page.fill('#taskBody','create');await click('draftTask');await page.waitForSelector('summary:has-text("draft")');
+;await click('workshop');await click('workEvent');await page.waitForSelector('#workNote:has-text("Valid")');
  assert.deepEqual(errors,[]);console.log('PASS Manager/Piya save, restored follow-up, task draft, Workshop validation UI (fixture)');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e.stack.slice(-1100));process.exitCode=1});

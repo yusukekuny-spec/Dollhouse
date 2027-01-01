@@ -659,13 +659,14 @@ func TestMilestonesKeepTheirIDs(t *testing.T) {
 // Crash leftovers of the task board, the window and project saves are swept.
 func TestSweepTakesEveryHalfWrittenFile(t *testing.T) {
 	h := Home(t.TempDir())
-	os.MkdirAll(filepath.Join(string(h), "projects"), 0o700)
+	os.MkdirAll(filepath.Join(string(h), "projects", "abc"), 0o700)
 	old := time.Now().Add(-time.Hour)
 	left := []string{
 		filepath.Join(string(h), ".work-123"),
 		filepath.Join(string(h), ".work-backup"),
 		filepath.Join(string(h), ".window-123"),
 		filepath.Join(string(h), "projects", ".saving-123"),
+		filepath.Join(string(h), "projects", "abc", ".adding-123"),
 	}
 	for _, f := range left {
 		os.WriteFile(f, []byte("{"), 0o600)

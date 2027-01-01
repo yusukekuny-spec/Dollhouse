@@ -110,14 +110,16 @@ Each module can hold one lease within its configured memory limits. Renew leases
 
 ## Manager projects
 
-See the [module onboarding guide](MODULES.md) for worker registration, approvals and delivery. Back up `work.json` with the project files. Piya stores depth, selected topics, resume position and answers in each project. Changing depth preserves answers. Excluding a topic removes it from the generated prompt. Quick presents one primary question per topic, Standard three, Detailed five and Exhaustive up to three additional questions per answered primary question.
+See the [module onboarding guide](MODULES.md) for worker registration, approvals and delivery. Back up `work.json` with the project files. Piya's interview has 14 essentials and 90 further questions in 20 topics; [INTERVIEW.md](INTERVIEW.md) says where the split comes from. Words written for an essential are in the project's `brief`, words for the other questions in `interview.answers` under the question's number, and picked options in `interview.choices`. A topic that is not in the game stays saved and is left out of the generated prompt. When a project of Saya 0.11.0 or older is opened, an answer to a question that is now an essential moves there, unless that field already has text.
+
+Pictures and documents are copied to `projects/<project ID>/` and listed in the project's `sources`. Saya accepts PNG, JPEG, WebP, GIF, PDF, `.txt` and `.md` up to 25 MB each, decided by the file's content, and up to 200 sources for each project. Removing a source deletes Saya's copy. The brief names the files with their use and note. Local models do not read the pictures yet.
 
 Developer’s optional local planner receives the saved brief and target names. It accepts a list of up to 12 proposed tasks. Every item must have a known module and capability, a description and acceptance criteria. Saving creates sequential drafts. For parallel work add individual tasks and explicitly choose prerequisites. Registration is required before dispatch. The planner never runs generated shell commands.
 
 
-The built-in Manager is available before engine setup. The Manager API example under Modules is a separate integration slot. Projects are JSON files under `projects/` in the Saya data directory. Back up that folder before moving to another machine. Archive keeps the project and its decision history. Save explicitly before closing the window. Concurrent edits are rejected if the saved revision has changed.
+The built-in Manager is available before engine setup. The Manager API example under Modules is a separate integration slot. Projects are JSON files under `projects/` in the Saya data directory. Back up that folder before moving to another machine. Archive keeps the project and its decision history. Saya saves at every step and a few seconds after the last change. Concurrent edits are rejected if the saved revision has changed.
 
-A review uses the chosen local chat model. It includes unsaved brief fields, the decision history and milestone descriptions. Suggestions remain in the window until you leave the project or save it. Copy useful comments into Resume notes before saving. Assigning a milestone records intent only. Each milestone gets an ID when the project is saved, and a task drafted from it keeps that ID.
+A review uses the chosen local chat model. It includes unsaved brief fields, the decision history and milestone descriptions. Suggestions are not saved. Copy useful comments into Notes for next time. Assigning a milestone records intent only. Each milestone gets an ID when the project is saved, and a task drafted from it keeps that ID.
 
 ## Module messaging
 

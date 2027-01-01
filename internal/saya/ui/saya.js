@@ -16,6 +16,7 @@ const token = (() => {
 const head = { "X-Saya": token, "Content-Type": "application/json" };
 
 let S = null; // the last snapshot
+const GAMES = "~games"; // the Manager's page; no module can have this id
 let tab = location.hash.slice(1) || "saya";
 let view = "overview";
 let drawn = ""; // which page's frame is on screen
@@ -81,7 +82,7 @@ function drawSide() {
   const one = (id, mark, name, role, light, color, cls = "") =>
     `<button class="tab ${cls}" data-act="tab" data-id="${esc(id)}" style="--c:${esc(color)}" ${tab === id ? 'aria-current="page"' : ""}>${mark}<span><b>${esc(name)}</b><small>${esc(role)}</small></span>${light}</button>`;
   const mine = S.jobs.length || S.tuning || loaded().some((m) => m.state === "loading") ? "busy" : loaded().length ? "on" : "";
-  let h = one("saya", '<img src="icon.svg" alt="">', "Saya", "The engine", lamp(mine, mineWords), "var(--saya)", "main") + '<button class="tab" data-act="projects"><span class="mark" style="--c:#8a6fd1">M</span><span><b>Manager</b><small>Projects and game briefs</small></span></button><div class="group">Modules</div>';
+  let h = one("saya", '<img src="icon.svg" alt="">', "Saya", "The engine", lamp(mine, mineWords), "var(--saya)", "main") + one(GAMES, '<span class="mark" aria-hidden="true">M</span>', "Manager", "Your games", "", "#8a6fd1") + '<div class="group">Modules</div>';
   const mark = (m) => `<span class="mark" aria-hidden="true">${esc(m.name[0].toUpperCase())}</span>`;
   const real = S.modules.filter(setUp), examples = S.modules.filter((m) => !setUp(m));
   for (const m of real) {
@@ -124,16 +125,17 @@ function draw() {
   if (!S) return;
   drawSide();
   const m = module(tab);
-  if (tab !== "saya" && tab !== "new" && !m) tab = "saya";
+  if (tab !== "saya" && tab !== "new" && tab !== GAMES && !m) tab = "saya";
   const page = tab === "saya" ? (first() ? "first" : "saya/" + view) : tab;
   if (page !== drawn) {
     drawn = page;
-    $("page").innerHTML = '<div id="lost"></div><div id="news"></div>' + (page === "first" ? firstFrame() : tab === "saya" ? sayaFrame() : tab === "new" ? newFrame() : moduleFrame(m));
-    document.title = (tab === "saya" ? "" : (m?.name || "New module") + " · ") + "Saya";
+    $("page").innerHTML = '<div id="lost"></div><div id="news"></div>' + (page === "first" ? firstFrame() : tab === "saya" ? sayaFrame() : tab === "new" ? newFrame() : tab === GAMES ? '<div id="game"></div>' : moduleFrame(m));
+    document.title = (tab === "saya" ? "" : (tab === GAMES ? "Your games" : m?.name || "New module") + " · ") + "Saya";
   }
   put("news", news());
   if (page === "first") fillFirst();
   else if (tab === "saya") fillSaya();
+  else if (tab === GAMES) Games.fill();
   else if (m) fillModule(m);
   showFault();
 }
@@ -601,6 +603,7 @@ function sure(title, text, yes) {
   return new Promise((done) => d.addEventListener("close", () => done(d.returnValue === "yes"), { once: true }));
 }
 function go(to) {
+  if (tab === GAMES && to !== GAMES) Games.leave();
   tab = to;
   location.hash = to;
   draw();

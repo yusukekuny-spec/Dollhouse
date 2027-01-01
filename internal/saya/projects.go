@@ -27,6 +27,9 @@ type interview struct {
 	Cursor  string            `json:"cursor"`
 	Skip    []string          `json:"skip"`
 	Answers map[string]string `json:"answers"`
+	// Choices holds the options picked for each question: the name of a brief
+	// field for the essentials, the question's number for the others.
+	Choices map[string][]string `json:"choices,omitempty"`
 }
 
 type gameProject struct {
@@ -37,8 +40,10 @@ type gameProject struct {
 	Brief     map[string]string `json:"brief"`
 	Decisions []string          `json:"decisions"`
 	Steps     []milestone       `json:"steps"`
+	Sources   []source          `json:"sources,omitempty"`
 	Updated   time.Time         `json:"updated"`
 	Archived  bool              `json:"archived"`
+	Folder    string            `json:"folder,omitempty"` // told to the window, never saved
 }
 
 var (
@@ -140,6 +145,7 @@ func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 				fail(w, 404, err.Error())
 				return
 			}
+			p.Folder = e.folderName(p.ID)
 			reply(w, 200, p)
 			return
 		}
@@ -159,7 +165,7 @@ func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 				skipped++
 				continue
 			}
-			p.Brief, p.Decisions, p.Steps = nil, nil, nil
+			p.Brief, p.Decisions, p.Steps, p.Sources = nil, nil, nil, nil
 			p.Interview = interview{}
 			items = append(items, p)
 		}
@@ -202,6 +208,27 @@ func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if len(p.Interview.Choices) > 400 {
+		fail(w, 400, "Interview exceeds 400 answers.")
+		return
+	}
+	for key, picked := range p.Interview.Choices {
+		if len(key) > 40 || len(picked) > 30 {
+			fail(w, 400, "Pick fewer options for one question.")
+			return
+		}
+		for _, x := range picked {
+			if len(x) > 200 {
+				fail(w, 400, "Pick one of the options that Saya shows.")
+				return
+			}
+		}
+	}
+	if err := checkSources(p.Sources); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	p.Folder = ""
 	seen := map[string]bool{}
 	for i, x := range p.Steps {
 		if strings.TrimSpace(x.Task) == "" || len(x.Task) > 2000 || len(x.Owner) > 256 {
@@ -226,6 +253,7 @@ func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 	}
 	e.projectMu.Lock()
 	defer e.projectMu.Unlock()
+	var old gameProject
 	if p.ID == "" && p.Revision == 0 {
 		var id [16]byte
 		if _, err := rand.Read(id[:]); err != nil {
@@ -234,7 +262,8 @@ func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 		}
 		p.ID = hex.EncodeToString(id[:])
 	} else {
-		old, err := e.openProject(dir, p.ID)
+		var err error
+		old, err = e.openProject(dir, p.ID)
 		if err != nil || old.Revision != p.Revision {
 			fail(w, 409, "Project changed or unavailable. Copy your edits before reopening it.")
 			return
@@ -259,5 +288,7 @@ func (e *Engine) projects(w http.ResponseWriter, r *http.Request) {
 		done(w, err)
 		return
 	}
+	dropSources(dir, old, p)
+	p.Folder = e.folderName(p.ID)
 	reply(w, 200, p)
 }

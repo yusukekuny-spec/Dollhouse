@@ -5,18 +5,61 @@ import fs from "node:fs";
 const root="internal/saya/ui/";
 const read=n=>fs.readFileSync(root+n,"utf8");
 const piya=vm.runInNewContext(read("piya.js")+";Piya");
-test("interview depth, exclusions and recovery",()=>{
- const i={depth:"Quick",answers:{},skip:[]};
- assert.equal(piya.questions(i).length,20);
- i.depth="Detailed";
- for(const q of piya.questions(i))i.answers[q.id]="confirmed";
- i.depth="Exhaustive";
- assert.equal(piya.questions(i).length,400);
- i.skip=["Multiplayer"];
- assert.equal(piya.questions(i).length,380);
- assert.ok(!piya.prompt(i).includes("[Multiplayer]"));
- i.answers["0.0"]="Skip";
- assert.equal(piya.questions(i).length,377);
+const blank=()=>piya.ready({title:"",brief:{}});
+test("the essentials are few, and no question is asked twice",()=>{
+ const p=blank();
+ assert.equal(piya.essentials.length,14);
+ assert.equal(piya.remaining(p).length,90);
+ const names=piya.groups.flatMap(g=>g[2]);
+ assert.deepEqual([...names].sort(),[...piya.topics.map(t=>t.name)].sort());
+ for(const t of piya.topics)assert.equal(t.list.length,5,t.name);
+ for(const x of piya.essentials)if(x.old)assert.ok(!piya.remaining(p).some(y=>y.key===x.old));
+ // The numbers of the questions are what saved answers go by.
+ assert.equal(piya.topics[3].list[0].q,"Where does the story begin?");
+ assert.equal(piya.topics[19].list[4].q,"Who signs off on the build?");
+});
+test("options, own words and You decide",()=>{
+ const p=blank(), feel=piya.essentials.find(x=>x.key==="feel"), view=piya.essentials.find(x=>x.key==="view");
+ for(const o of ["Tense","Scared","Curious"])assert.ok(piya.pick(p,feel,o));
+ assert.equal(piya.pick(p,feel,"Clever"),false);
+ piya.pick(p,view,view.opts[0]);piya.pick(p,view,view.opts[1]);
+ assert.deepEqual([...piya.picks(p,"view")],[view.opts[1]]);
+ piya.write(p,"view","from very high up");
+ assert.equal(piya.spoken(p,"view"),view.opts[1]+"\nfrom very high up");
+ piya.setMark(p,"genre","You decide");
+ assert.ok(piya.answered(p,"genre"));
+ piya.write(p,"genre","a ferry game");
+ assert.equal(piya.spoken(p,"genre"),"a ferry game");
+ const travel=piya.topics[3].list[1];
+ piya.setMark(p,travel.key,"Skip");
+ assert.ok(!piya.prompt(p).includes(travel.q));
+ piya.pick(p,travel,"On foot");
+ assert.equal(piya.mark(p,travel.key),"");
+ assert.match(piya.prompt(p),/\[World\] How does the player travel\?\nOn foot/);
+ p.interview.skip=["World"];
+ assert.ok(!piya.prompt(p).includes("[World]"));
+ assert.match(piya.essentialsText(p),/## Feeling\nTense, Scared, Curious/);
+ assert.match(piya.essentialsText(p),/## Goal, winning and losing\nUndecided/);
+});
+test("a project of an earlier Saya keeps every answer",()=>{
+ const p=piya.ready({title:"Old",brief:{vision:"Pirates",loop:"",notes:"n"},interview:{depth:"Exhaustive",cursor:"3.0",skip:["Combat"],
+  answers:{"0.1":"A pirate game","2.0":"Sail and trade","10.0":"You decide","13.0":"Gamepad","13.0.1":"Two pads","3.0":"On a ship","3.0.0":"The dock","4.0":"Ask later","6.0":"Fast"}}});
+ assert.equal(p.brief.vision,"Pirates");               // not overwritten
+ assert.equal(p.interview.answers["0.1"],"A pirate game"); // and the other answer stays
+ assert.equal(p.brief.loop,"Sail and trade");
+ assert.equal(piya.spoken(p,"style"),"You decide");
+ assert.equal(p.interview.answers["13.0"],"Gamepad");   // has a follow-up, so both stay together
+ assert.equal(piya.answered(p,"4.0"),false);
+ assert.equal(p.interview.answers["6.0"],"Fast");
+ const all=piya.essentialsText(p)+piya.prompt(p);
+ for(const t of ["Pirates","A pirate game","Sail and trade","Gamepad","Two pads","On a ship","The dock"])assert.equal(all.split(t).length,2,t);
+ assert.ok(!all.includes("Fast"));
+});
+test("pictures and sources are named in the brief",()=>{
+ const p=blank();
+ assert.equal(piya.sourcesText(p),"");
+ p.sources=[{id:"a",kind:"image",name:"harbour.png",file:"0123456789ab.png",use:"Place",note:"the fog\nand lights"},{id:"b",kind:"link",name:"x",url:"https://example.com/a"}];
+ assert.equal(piya.sourcesText(p),"## Pictures and sources\n- harbour.png (0123456789ab.png) · Place: the fog and lights\n- https://example.com/a");
 });
 test("workspace scripts load in a single classic script environment",()=>{
  const context=vm.createContext({document:{addEventListener(){},getElementById(){return null}},EventSource:class{},location:{hash:"",search:""},sessionStorage:{getItem(){}},addEventListener(){},URLSearchParams, setInterval(){},setTimeout(){},matchMedia(){return {matches:false}}});
