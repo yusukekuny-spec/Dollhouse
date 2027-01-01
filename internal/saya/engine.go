@@ -70,13 +70,13 @@ type Event struct {
 // persisting state or waiting for tunes. Window sessions use door.mu.
 type Engine struct {
 	projectMu sync.Mutex
-	mail []envelope
-	recall []recallCheck
-	Home    Home
-	Runtime llama.Runtime  // llama.cpp, the last resort
-	Packs   basalt.Runtime // Basalt and Caldera, used first
-	Address string         // http://127.0.0.1:8411, set by the server
-	source  machine.Source
+	mail      []envelope
+	recall    []recallCheck
+	Home      Home
+	Runtime   llama.Runtime  // llama.cpp, the last resort
+	Packs     basalt.Runtime // Basalt and Caldera, used first
+	Address   string         // http://127.0.0.1:8411, set by the server
+	source    machine.Source
 
 	ctx  context.Context
 	quit context.CancelFunc
@@ -91,7 +91,12 @@ type Engine struct {
 	models       []library.Model
 	running      map[string]*running
 	leases       []*lease
-	bases        map[int]int // memory other programs used on a card before the first lease
+	bases        map[cardID]int // memory other programs used on a card before the first lease
+	ramBase      int            // system memory, in MiB, other programs used before the first system lease
+	looked       time.Time      // when the whole computer was last looked at; see glance
+	doubt        bool           // that look lost a working card, and the next one decides
+	specDirty    bool           // what requests taught about guessing ahead is not on the disk yet
+	specSaved    time.Time      // when it was last written; see saveSpec
 	links        map[string]*link
 	prefixes     map[string]*prefixTrack // stable-prefix accounting, by module and model; see prefix.go
 	drew         energy                  // what the cards drew and the models wrote; see energy.go
@@ -102,6 +107,7 @@ type Engine struct {
 	tuning       *tuning
 	starts       sync.WaitGroup // model startup can outlive a cancelled caller
 	tunes        sync.WaitGroup // the tuning under way, with the loads after it; Close waits for it
+	setups       sync.WaitGroup // setups and downloads that run by themselves; Close waits for them
 	events       []Event
 	strataBase   *strata.Engine
 	unfit        map[string][]Unfit // files that did not fit in memory, until Saya closes; see State.Unfit
@@ -126,6 +132,10 @@ type Engine struct {
 	journal  *journal       // logs/saya.log, nil when read-only
 	inflight map[string]int // requests to models under way, by module; see inflight.go
 	door     *door          // the window's and the control file's secrets
+
+	// Bytes of request bodies held, by module and for everyone; see inflight.go.
+	bodies    map[string]int64
+	allBodies int64
 }
 
 // New opens Saya's folder and looks at the computer.
@@ -157,7 +167,7 @@ func openEngine(home Home, source machine.Source, readOnly bool) (*Engine, error
 		})
 	}
 	e := &Engine{Home: home, readOnly: readOnly, Runtime: llama.Runtime{Dir: home.Engines()}, source: source, state: st, room: make(chan struct{}, 1),
-		running: map[string]*running{}, unfit: map[string][]Unfit{}, bases: map[int]int{}, links: map[string]*link{}, jobs: map[string]*Job{},
+		running: map[string]*running{}, unfit: map[string][]Unfit{}, bases: map[cardID]int{}, links: map[string]*link{}, jobs: map[string]*Job{},
 		prefixes:   map[string]*prefixTrack{},
 		strataBase: strata.New(), fair: &fair{}, last: time.Now(), door: newDoor()}
 	e.Packs = basalt.Runtime{Dir: home.Engines(), Libraries: e.Runtime.Folder("cuda13")}
@@ -169,6 +179,11 @@ func openEngine(home Home, source machine.Source, readOnly bool) (*Engine, error
 	if note != "" {
 		e.addLocked(Event{At: time.Now(), Kind: "problem", Text: note, Detail: why.Error()})
 	}
+	if !readOnly { // Saya holds its lock, so no other Saya runs these programs
+		for _, name := range home.stopLeftovers() {
+			e.addLocked(Event{At: time.Now(), Kind: "note", Text: fmt.Sprintf("Saya stopped the program of %s, which an earlier Saya had left running.", name)})
+		}
+	}
 	e.look()
 	e.mu.Lock()
 	if e.migrateLocked() && !e.readOnly {
@@ -177,6 +192,9 @@ func openEngine(home Home, source machine.Source, readOnly bool) (*Engine, error
 	e.mu.Unlock()
 	if c := basalt.Choose(e.computer); c.Engine == basalt.Caldera {
 		e.carries = e.Packs.Carries(c.Chip)
+		if !readOnly {
+			e.Packs.Adopt(c.Engine, c.Chip)
+		}
 	}
 	e.Rescan()
 	return e, nil
@@ -184,7 +202,7 @@ func openEngine(home Home, source machine.Source, readOnly bool) (*Engine, error
 
 // Run does the work nobody asks for: ending old leases, tuning when idle.
 func (e *Engine) Run() {
-	go func() { // carry on where the last run stopped
+	e.background(func() { // carry on where the last run stopped
 		if e.strataHere() {
 			e.stopStrata(e.strata()) // one that a crashed Saya left behind would keep the card's memory
 		}
@@ -200,7 +218,7 @@ func (e *Engine) Run() {
 				e.problem(fmt.Sprintf("%s could not be loaded again: %v.", id, err), err)
 			}
 		}
-	}()
+	})
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	for {
@@ -208,10 +226,25 @@ func (e *Engine) Run() {
 		case <-e.ctx.Done():
 			return
 		case <-tick.C:
-			e.look()
+			e.glance(time.Now())
 			e.housekeeping()
 		}
 	}
+}
+
+// background runs f, a setup or a download that nobody waits for, so that
+// Close waits for it. After Close has begun, f does not run.
+func (e *Engine) background(f func()) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ctx.Err() != nil {
+		return
+	}
+	e.setups.Add(1)
+	go func() {
+		defer e.setups.Done()
+		f()
+	}()
 }
 
 // Close stops every model and module that Saya started.
@@ -225,6 +258,9 @@ func (e *Engine) Close() {
 	e.mu.Lock()
 	e.mu.Unlock()
 	e.tunes.Wait()
+	// Setups and downloads end soon after the cancellation; one may still be
+	// writing a file or starting a model, which the next step waits for.
+	e.setups.Wait()
 	// No new startup can pass the context check under mu after cancellation.
 	// Drain starts before collecting stop callbacks or closing the log directory.
 	e.starts.Wait()
@@ -247,7 +283,8 @@ func (e *Engine) Close() {
 		go func() { defer wg.Done(); s() }()
 	}
 	wg.Wait()
-	e.journal.wait() // the last events are in the log before Close returns
+	e.saveSpec(time.Now(), true) // what the last answers taught
+	e.journal.wait()             // the last events are in the log before Close returns
 }
 
 func (e *Engine) lastModel() string {
@@ -260,8 +297,56 @@ func (e *Engine) lastModel() string {
 func (e *Engine) look() {
 	m := machine.Scan(e.source, e.Home.Models())
 	e.mu.Lock()
-	e.computer = m
+	e.computer, e.looked, e.doubt = m, time.Now(), false
 	e.mu.Unlock()
+}
+
+// lookEvery is how often housekeeping looks at the whole computer. Its cards
+// and their sizes change only with the computer, and a whole look asks
+// nvidia-smi three times; in between, only what is free is read again.
+const lookEvery = time.Minute
+
+// glance is housekeeping's look at the computer. A whole look that loses a
+// working card is believed only when the next one agrees, a few seconds
+// later: one failed read, of nvidia-smi for example, does not hide the cards
+// for a moment, which could change plans and messages. The last good list is
+// kept meanwhile.
+func (e *Engine) glance(now time.Time) {
+	e.mu.Lock()
+	old, at, doubt := e.computer, e.looked, e.doubt
+	e.mu.Unlock()
+	whole := doubt || now.Sub(at) >= lookEvery
+	m := machine.Machine{}
+	if whole {
+		m = machine.Scan(e.source, e.Home.Models())
+	}
+	lost := whole && !doubt && lostCard(old.Cards, m.Cards)
+	if !whole || lost {
+		m, _ = machine.Refresh(e.source, old)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.looked != at {
+		return // a whole look was made meanwhile, and it is newer
+	}
+	e.computer = m
+	switch {
+	case lost:
+		e.doubt = true
+	case whole:
+		e.looked, e.doubt = now, false
+	}
+}
+
+// lostCard says whether a working card is missing from a new list of cards,
+// or no longer works there.
+func lostCard(before, now []machine.Card) bool {
+	for _, b := range before {
+		if b.Problem == "" && !slices.ContainsFunc(now, func(c machine.Card) bool { return c.PCIAddress == b.PCIAddress && c.Problem == "" }) {
+			return true
+		}
+	}
+	return false
 }
 
 // Rescan lists the model files again.
@@ -291,6 +376,8 @@ func (e *Engine) noteLocked(kind, format string, a ...any) {
 }
 
 func (e *Engine) addLocked(ev Event) {
+	// Hidden here, so that neither the log nor "Copy details" carries a token.
+	ev.Text, ev.Detail = scrub(ev.Text), scrub(ev.Detail)
 	e.journal.add(ev)
 	e.events = append(e.events, ev)
 	if len(e.events) > 200 {
@@ -379,7 +466,7 @@ func (e *Engine) choice() basalt.Choice {
 
 // packEngine is Basalt or Caldera when it is installed and fits, or empty.
 func (e *Engine) packEngine() string {
-	if c := e.choice(); e.Packs.Installed(c.Engine) {
+	if c := e.choice(); e.Packs.Installed(c.Engine, c.Chip) {
 		return c.Engine
 	}
 	return ""
@@ -465,7 +552,7 @@ func (e *Engine) Pick(name, preferred string) (string, error) {
 			if m.Error != "" || m.Info.Embedding || e.unfitWhyLocked(m) != "" {
 				continue
 			}
-			if c := basalt.Choose(e.computer); m.Pack && c.Refuses(m) == "" && e.Packs.Installed(c.Engine) {
+			if c := basalt.Choose(e.computer); m.Pack && c.Refuses(m) == "" && e.Packs.Installed(c.Engine, c.Chip) {
 				return m.ID, nil
 			}
 			if m.Runner != "" {
@@ -620,6 +707,20 @@ func (e *Engine) cardPlaceLocked(card int) int {
 	return -1
 }
 
+// sharedLocked says whether the card at a place in e.devices uses the
+// computer's own memory, as a DGX Spark or graphics built into the processor do.
+func (e *Engine) sharedLocked(place int) bool {
+	if place < 0 {
+		return false
+	}
+	for i, c := range e.computer.Cards {
+		if c.Shared && e.cardPlaceLocked(i) == place {
+			return true
+		}
+	}
+	return false
+}
+
 func abs(n int) int { return max(n, -n) }
 
 // place finds a card by the name another build gives it. Builds name cards
@@ -658,9 +759,12 @@ func (e *Engine) oursLocked(card int) int {
 // owedLocked is memory that was promised to modules on a card but that they have not
 // taken yet. What they did take is already missing from the free memory.
 func (e *Engine) owedLocked(card int) int {
+	if e.sharedLocked(card) {
+		return e.ramOwedLocked() // its memory is the computer's own: one pool
+	}
 	promised := 0
 	for _, l := range e.leases {
-		if l.Card == card {
+		if e.leaseCardLocked(l) == card {
 			promised += l.VRAM
 		}
 	}
@@ -671,8 +775,35 @@ func (e *Engine) owedLocked(card int) int {
 		return promised // a card that is not seen now gives nothing back
 	}
 	d := e.devices[card]
-	taken := max(0, d.Total-d.Free-e.oursLocked(card)-e.bases[card])
+	taken := max(0, d.Total-d.Free-e.oursLocked(card)-e.bases[idOf(d)])
 	return max(0, promised-taken)
+}
+
+// ramOwedLocked is system memory promised to modules that they have not
+// taken yet, in MiB, as owedLocked is for a card: what they took is already
+// missing from the free memory. Graphics memory promised on a card that uses
+// the computer's own memory is system memory too.
+func (e *Engine) ramOwedLocked() int {
+	promised := 0
+	for _, l := range e.leases {
+		promised += l.RAM
+		if e.sharedLocked(e.leaseCardLocked(l)) {
+			promised += l.VRAM
+		}
+	}
+	if promised == 0 {
+		return 0
+	}
+	return max(0, promised-max(0, e.ramUsedLocked()-e.ramBase))
+}
+
+// ramUsedLocked is system memory in use by everything but Saya's models, in MiB.
+func (e *Engine) ramUsedLocked() int {
+	used := int((e.computer.Memory.Total - min(e.computer.Memory.Available, e.computer.Memory.Total)) >> 20)
+	for _, r := range e.running {
+		used -= r.host
+	}
+	return max(0, used)
 }
 
 const (
@@ -692,6 +823,15 @@ func (e *Engine) ramLeftLocked() int {
 		left -= l.RAM
 	}
 	return left
+}
+
+// cpuLeftLocked is system memory in MiB that a model on the processor may
+// take: what is not spoken for, but no more than is really free, so that
+// memory other programs use makes Saya unload its idle models first.
+func (e *Engine) cpuLeftLocked() int {
+	total := int(e.computer.Memory.Usable() >> 20)
+	free := int(min(e.computer.Memory.Available, e.computer.Memory.Total)>>20) - min(systemSpare, total/4)
+	return min(e.ramLeftLocked(), free)
 }
 
 // idleLocked picks the loaded model that was used longest ago. With waiting set, models that
@@ -985,11 +1125,13 @@ func (e *Engine) startModel(r *running, m library.Model) error {
 	failed := []string{m.ID}
 	for err != nil && (m.Pack || m.Runner != "") && e.ctx.Err() == nil {
 		// Another pack of the same model comes next, and llama.cpp with a GGUF file
-		// last. When the engine itself failed, no other pack is worth a try.
+		// last. When the engine itself failed, no other pack is worth a try; but
+		// an engine that has loaded a model here runs here, and only this file
+		// is set aside.
 		switch kind := loadKind(err); {
 		case kind == "file":
 			e.markUnfit(m, err)
-		case kind == "engine" && m.Pack:
+		case kind == "engine" && m.Pack && e.engineFault(e.choice().Engine):
 			e.setPackFault(err)
 		case kind == "engine":
 			e.markUnfit(m, err)
@@ -1166,6 +1308,14 @@ func (e *Engine) startFile(r *running, m library.Model) (llama.Recipe, *llama.Pr
 		recipe = e.plain(m)
 		proc, err = e.launch(e.ctx, m, recipe, r)
 	}
+	if err != nil && guesses(recipe) && e.ctx.Err() == nil {
+		// A request's kind can add a helper for guessing ahead, which takes
+		// memory and must suit the model: a load that fails with it is tried
+		// once without it.
+		e.note("problem", "%s did not start while guessing ahead (%v). Trying without it.", m.Name, err)
+		recipe.Draft, recipe.DraftN = "", 0
+		proc, err = e.launch(e.ctx, m, recipe, r)
+	}
 	if err != nil && recipe.Context > 8192 && e.ctx.Err() == nil {
 		first := err
 		recipe.Context = max(8192, recipe.Context/4)
@@ -1201,15 +1351,33 @@ func lostEngine(err error) bool {
 	return false
 }
 
+// guesses says whether a recipe names a way to guess ahead, such as a helper model.
+func guesses(r llama.Recipe) bool {
+	return r.Draft != "" && r.Draft != "off" && r.Draft != llama.DraftOwn
+}
+
+// needMiB is the memory a model takes when it loads with a recipe: its
+// weights and a tenth more, the engine's own room, and the helper model for
+// guessing ahead when one is loaded beside a GGUF file.
+func needMiB(m library.Model, rec llama.Recipe) int {
+	need := int(m.Info.Weights()>>20)*11/10 + 1024
+	if rec.Draft == "dflash2" && m.Draft != "" && !m.Pack {
+		if st, err := os.Stat(m.Draft); err == nil {
+			need += int(st.Size() >> 20)
+		}
+	}
+	return need
+}
+
 // launch makes room and starts a model once. The caller holds the room.
 func (e *Engine) launch(ctx context.Context, m library.Model, recipe llama.Recipe, r *running) (*llama.Process, error) {
-	need := int(m.Info.Weights()>>20)*11/10 + 1024
+	need := needMiB(m, recipe)
 	for {
 		if err := e.refreshCards(ctx, m.Pack || m.Runner != ""); err != nil {
 			return nil, err
 		}
 		e.mu.Lock()
-		left := e.ramLeftLocked()
+		left := e.cpuLeftLocked()
 		if len(e.devices) > 0 {
 			left = -cardSpare
 			for i, d := range e.devices {
@@ -1366,14 +1534,44 @@ func (e *Engine) plainWith(m library.Model, s Settings) llama.Recipe {
 // provenKeyLocked names a passed answer check. Wrong answers come from the
 // file, the engine, the card and its driver, or the kernel, and not from the goal.
 func (e *Engine) provenKeyLocked(m library.Model) string {
-	engine := e.engineOfLocked(m)
+	return "answers/" + e.fileOfLocked(m) + "/" + e.provenOnLocked(e.engineOfLocked(m))
+}
+
+// provenOnLocked is the end of a passed check's name: the engine and its
+// version, the card it runs on, the card's driver and the kernel.
+func (e *Engine) provenOnLocked(engine string) string {
 	var card machine.Card
-	if c := basalt.Choose(e.computer); m.Pack && c.Card >= 0 {
-		card = e.computer.Cards[c.Card]
-	} else if m.Runner == "strata" {
+	if c := basalt.Choose(e.computer); engine == "strata" {
 		card, _ = strataCard(e.computer)
+	} else if engine != "" && engine == c.Engine && c.Card >= 0 {
+		card = e.computer.Cards[c.Card]
 	}
-	return strings.Join([]string{"answers", e.fileOfLocked(m), engine + "-" + e.engineVersion(engine), card.PCIID, card.Name, card.Arch, card.Driver, e.computer.OS.Kernel}, "/")
+	return strings.Join([]string{engine + "-" + e.engineVersion(engine), card.PCIID, card.Name, card.Arch, card.Driver, e.computer.OS.Kernel}, "/")
+}
+
+// loadedHereLocked says whether an engine has loaded a model here and passed
+// its answer check, with this version, card, driver and kernel. Such an engine
+// runs on this computer, so when it later stops while one model starts, that
+// model is at fault, not the engine.
+func (e *Engine) loadedHereLocked(engine string) bool {
+	if engine == "" {
+		return false
+	}
+	on := "/" + e.provenOnLocked(engine)
+	for key, ok := range e.state.Proven {
+		if ok && strings.HasPrefix(key, "answers/") && strings.HasSuffix(key, on) {
+			return true
+		}
+	}
+	return false
+}
+
+// engineFault says whether a start that failed with an engine fault counts
+// against the engine itself: only while it has never loaded a model here.
+func (e *Engine) engineFault(engine string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.loadedHereLocked(engine)
 }
 
 // migrateLocked moves what was kept under this computer's old fingerprint to
@@ -1461,6 +1659,13 @@ func (e *Engine) recipe(m library.Model) (r llama.Recipe, tuned bool) {
 	if pin := e.pin(m.ID); ok && (pin == "" || rec.Best.Build == pin) && e.installed(rec.Best.Build) {
 		best := rec.Best
 		best.Context, best.Slots, best.Images = r.Context, r.Slots, r.Images
+		if best.Draft == "" && len(rec.Trials) > 0 {
+			// A tuning that ran to the end lists its trials, and it tried every
+			// way this file can guess ahead: an empty choice means it kept none.
+			// A record from a tuning that stopped early lists none and decided
+			// nothing. The file keeps the empty value, so older Saya reads it too.
+			best.Draft = llama.DraftOwn
+		}
 		return best, true
 	}
 	return r, false
@@ -1491,6 +1696,7 @@ const moduleQuiet = 5 * time.Minute
 // housekeeping runs every few seconds.
 func (e *Engine) housekeeping() {
 	now := time.Now()
+	e.saveSpec(now, false)         // what the answers taught, at most every 30 seconds
 	st := stallsNow(pressureNow()) // reading the kernel's files must not hold the lock
 	cards := powerReading()        // nor reading the cards' sensors
 	watts := 0.0

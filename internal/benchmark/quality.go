@@ -70,7 +70,7 @@ func (q *Quality) Verdict(l Limits) (bool, string) {
 		return false, "the quality suite scored no rows"
 	}
 	var bad []string
-	if l.Top1Pct > 0 && q.Top1Pct > 0 && q.Top1Pct < l.Top1Pct {
+	if l.Top1Pct > 0 && q.Top1Pct < l.Top1Pct { // rows were scored, so 0 is a measured 0%
 		bad = append(bad, fmt.Sprintf("the same top-1 answer fell to %s%%, below %s%%", fixed(q.Top1Pct, 2), fixed(l.Top1Pct, 2)))
 	}
 	if l.KLDMean > 0 && q.KLDMean > l.KLDMean {
@@ -102,7 +102,7 @@ func (k *KLDGate) Verdict(l Limits) (bool, string) {
 		return false, "the KLD gate scored no rows"
 	}
 	var bad []string
-	if l.Top1Pct > 0 && k.Top1Pct > 0 && k.Top1Pct < l.Top1Pct {
+	if l.Top1Pct > 0 && k.Top1Pct < l.Top1Pct { // rows were scored, so 0 is a measured 0%
 		bad = append(bad, fmt.Sprintf("the same top-1 answer fell to %s%%, below %s%%", fixed(k.Top1Pct, 2), fixed(l.Top1Pct, 2)))
 	}
 	if l.KLDMean > 0 && k.KLDMean > l.KLDMean {

@@ -227,6 +227,9 @@ func newEngine(t *testing.T, c mt.Computer) *Engine {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("SAYA_TEST_DIR", dir)
+	// Under the race checker each stand-in engine would wait a second when it
+	// ends, which made the race suite miss its own time limits.
+	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 	home := Home(filepath.Join(dir, "home"))
 	e, err := New(home, c.Source(t))
 	if err != nil {
@@ -310,7 +313,7 @@ type knobs struct {
 	Noise     float64 // spread of the writing speed; no setting changes it then
 	CardsOnce bool    // --list-devices names the card the first time only
 	ReplyMS   int     // each reply takes this long
-	D2Forgets bool // lose private retrieval answers only on the faster drafter
+	D2Forgets bool    // lose private retrieval answers only on the faster drafter
 	D2Late    int     // the stand-in refuses dflash2 from this start number on
 	// SpecDraft and SpecAccept are the guessing-ahead counters the stand-in
 	// reports in every answer, as an engine that counts its guesses does.

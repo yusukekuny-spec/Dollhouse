@@ -2,6 +2,7 @@ package saya
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -34,5 +35,24 @@ func TestChildEnvKeepsProxies(t *testing.T) {
 	}
 	if !slices.Contains(env, "SAYA_KEY=saya-x") {
 		t.Error("the set value is missing")
+	}
+}
+
+// Saya's own SAYA_ settings, such as a worker's SAYA_KEY exported in the shell
+// that started Saya, do not reach the programs it starts. Modules get only the
+// SAYA_URL, SAYA_KEY and SAYA_MODULE that bring sets for them.
+func TestChildEnvDropsSayasOwnSettings(t *testing.T) {
+	t.Setenv("SAYA_KEY", "saya-dedicatedkeyofthefyiaworkermodule1")
+	t.Setenv("SAYA_HOME", "/home/me/.local/share/saya")
+	for _, env := range [][]string{childEnv(nil, "PORT=4000"), childEnv(nil, "SAYA_KEY=saya-x", "SAYA_MODULE=fyia")} {
+		for _, kv := range env {
+			if strings.HasPrefix(kv, "SAYA_") && kv != "SAYA_KEY=saya-x" && kv != "SAYA_MODULE=fyia" {
+				t.Errorf("%s reached the program", kv)
+			}
+		}
+	}
+	t.Setenv("SAYA_EXTRA", "wanted")
+	if !slices.Contains(childEnv([]string{"SAYA_EXTRA"}), "SAYA_EXTRA=wanted") {
+		t.Error("a SAYA_ name the user added on the tab did not pass")
 	}
 }

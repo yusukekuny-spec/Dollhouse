@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -408,7 +409,8 @@ func (e *Engine) command(ctx context.Context, p adapter.Paths, key string, args 
 	// Ctrl-C asks Strata to stop cleanly, then gives it time to do so. It goes
 	// to Strata's whole group, because a download it started runs as a child of
 	// its own. The server it leaves running has a session of its own and is not hit.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Strata ends with Saya too, when Saya is killed (see llama.StartTied).
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGTERM}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGINT) }
 	cmd.WaitDelay = 30 * time.Second
 	return cmd
@@ -423,12 +425,17 @@ func (e *Engine) Start(ctx context.Context, p adapter.Paths, c adapter.Config, f
 	cmd := e.command(ctx, p, key, e.arguments(p, c, from)...)
 	both := io.MultiWriter(log, tail)
 	cmd.Stdout, cmd.Stderr = both, both // one writer, so the two never write at the same moment
-	if err := cmd.Run(); err != nil {
+	// From a thread that lasts, so that Pdeathsig waits for Saya itself to end.
+	err := llama.StartTied(cmd)
+	if err == nil {
+		err = cmd.Wait()
+	}
+	if err != nil {
 		if ctx.Err() != nil {
 			return end, ctx.Err()
 		}
 		// Its first start downloads the model, so the cause may be the network or the drive.
-		return end, fault.Or(fault.Sort(fmt.Errorf("Strata did not start: %s", cmp.Or(tail.LastLine(), err.Error()))), fault.Engine)
+		return end, fault.Or(fault.Sort(fmt.Errorf("Strata did not start: %s", cmp.Or(tail.LastLine(), err.Error()))), startCause(tail.String()))
 	}
 	// Strata also ends without an error when it has no engine for the card, so
 	// only its server's own answer counts.
@@ -436,6 +443,29 @@ func (e *Engine) Start(ctx context.Context, p adapter.Paths, c adapter.Config, f
 		return end, fault.Newf(fault.Engine, "Strata finished but its server does not answer. It said: %s", tail.LastLine())
 	}
 	return end, nil
+}
+
+// Strata's first start downloads the model, and it says what went wrong in
+// the words of its download code, which fault.FromText mostly does not know.
+// Only the shapes of a failed download are read here, so that a program that
+// stopped for another reason is still an engine fault.
+var (
+	brokenDownload = regexp.MustCompile(`(?i)checksum mismatch|hash mismatch|download is corrupt`)
+	lostDownload   = regexp.MustCompile(`(?i)read timed out|connect(ion)? timed out|incompleteread|connectionpool|connection (error|aborted|broken)|urlopen error|\[ssl|certificate verify failed|http error 5\d\d|service unavailable|bad gateway|gateway time-?out|download(ing)? (failed|interrupted|error)|could not (download|fetch)`)
+)
+
+// startCause sorts what Strata said when it did not start: a download that
+// failed or brought a damaged file, or else the engine itself.
+func startCause(said string) fault.Cause {
+	switch {
+	case fault.FromText(said) != "":
+		return fault.FromText(said)
+	case brokenDownload.MatchString(said):
+		return fault.Fingerprint
+	case lostDownload.MatchString(said):
+		return fault.Network
+	}
+	return fault.Engine
 }
 
 func (e *Engine) Stop(ctx context.Context, p adapter.Paths) error {
@@ -457,7 +487,7 @@ func (e *Engine) Status(ctx context.Context, end adapter.Endpoint) adapter.Statu
 	if err != nil {
 		return adapter.Status{}
 	}
-	resp, err := adapter.LocalClient.Do(req)
+	resp, err := llama.LocalClient.Do(req)
 	if err != nil {
 		return adapter.Status{}
 	}

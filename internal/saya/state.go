@@ -91,14 +91,14 @@ type Record struct {
 // State is everything that survives a restart.
 type State struct {
 	Registry map[string]manifest `json:"registry,omitempty"`
-	Pins map[string]string `json:"pins,omitempty"`
-	Schema   int               `json:"schema"`
-	Settings Settings          `json:"settings"`
-	Modules  []Module          `json:"modules"`
-	Servers  []Server          `json:"servers"`
-	Tuned    map[string]Record `json:"tuned"`
-	Proven   map[string]bool   `json:"proven"` // packs that answered properly here
-	Strata   bool              `json:"strata"` // Strata holds Qwen 4 on this computer
+	Pins     map[string]string   `json:"pins,omitempty"`
+	Schema   int                 `json:"schema"`
+	Settings Settings            `json:"settings"`
+	Modules  []Module            `json:"modules"`
+	Servers  []Server            `json:"servers"`
+	Tuned    map[string]Record   `json:"tuned"`
+	Proven   map[string]bool     `json:"proven"` // packs that answered properly here
+	Strata   bool                `json:"strata"` // Strata holds Qwen 4 on this computer
 	// Unfit lists the model files that failed here, and PackFault says why Basalt
 	// or Caldera does not work here. Both are kept by computer and engine version,
 	// so that a new card, driver or engine gets a fresh try.
@@ -262,10 +262,11 @@ func syncDir(dir string) {
 }
 
 // sweep removes the half-written files that a crash left in Saya's folder:
-// state and control files that never got their real name. A minute's age
-// leaves alone any that another start of Saya is writing right now.
+// state, control, task board, window and project files that never got their
+// real name. A minute's age leaves alone any that another start of Saya is
+// writing right now.
 func (h Home) sweep() {
-	for _, pattern := range []string{".saya-*", ".control-*"} {
+	for _, pattern := range []string{".saya-*", ".control-*", ".work-*", ".window-*", filepath.Join("projects", ".saving-*")} {
 		names, _ := filepath.Glob(filepath.Join(string(h), pattern))
 		for _, n := range names {
 			if fi, err := os.Lstat(n); err == nil && fi.Mode().IsRegular() && time.Since(fi.ModTime()) > time.Minute {
@@ -280,10 +281,16 @@ func (h Home) sweep() {
 // the new file gets a new name over it, so damage to the new file cannot reach
 // the backup. Where the drive has no links, the backup stays as it was.
 func (h Home) keepBackup() {
-	link := filepath.Join(string(h), ".saya-backup")
+	keepCopy(h.file(), filepath.Join(string(h), ".saya-backup"), h.backup())
+}
+
+// keepCopy makes file the backup: linked under the temporary name link, then
+// renamed over backup, so that the backup is never half written. Where the
+// drive has no links, or there is no file yet, the backup stays as it was.
+func keepCopy(file, link, backup string) {
 	os.Remove(link)
-	if os.Link(h.file(), link) == nil {
-		if os.Rename(link, h.backup()) != nil {
+	if os.Link(file, link) == nil {
+		if os.Rename(link, backup) != nil {
 			os.Remove(link)
 		}
 	}

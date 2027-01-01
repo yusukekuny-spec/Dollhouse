@@ -33,12 +33,15 @@ const count = (n) => Number(n || 0).toLocaleString();
 const perToken = 0.75; // words, a rule of thumb for English
 const words = (n) => speed(n * perToken) + " words per second";
 const speed = (n) => (n >= 100 ? Math.round(n) : n.toFixed(1));
+// What each goal gives. Without a graphics card of 7 GB or more, Saya answers
+// fewer at once (goalSize in engine.go).
 const goals = {
-  balanced: ["Balanced", "Good for most work. Two conversations at once."],
-  fast: ["Fastest single answer", "One conversation at a time, shorter texts."],
-  long: ["Long texts", "Reads very long documents, one at a time."],
-  many: ["Many at once", "Up to eight modules can ask at the same moment."],
+  balanced: ["Balanced", (big) => (big ? "Good for most work. Two conversations at once." : "Good for most work. One conversation at a time.")],
+  fast: ["Fastest single answer", () => "One conversation at a time, shorter texts."],
+  long: ["Long texts", () => "Reads very long documents, one at a time."],
+  many: ["Many at once", (big) => (big ? "Up to eight modules can ask at the same moment." : "Up to four modules can ask at the same moment.")],
 };
+const bigCard = () => S.computer.cards.some((k) => !k.problem && k.total >= 7000);
 
 async function send(path, body, method = "POST") {
   const r = await fetch("/api/" + path, { method, headers: head, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -163,7 +166,8 @@ function fillFirst() {
   const c = S.computer, main = S.builds.find((b) => b.main), extra = S.builds.filter((b) => !b.main);
   const busy = S.beginning || S.jobs.length;
   const stop = !busy && blocker();
-  put("f-intro", busy ? "Setting up. Saya gets everything it needs and starts the model, then the chat opens." : "Saya runs AI on your own computer. " + (stop ? "One thing needs fixing first." : "Pick a model, press the button, and Saya does the rest."));
+  const none = !busy && !S.catalog.some((y) => y.offer.variant);
+  put("f-intro", busy ? "Setting up. Saya gets everything it needs and starts the model, then the chat opens." : "Saya runs AI on your own computer. " + (stop ? "One thing needs fixing first." : none ? "None of its own models fits this computer, but it can run a smaller model file of yours." : "Pick a model, press the button, and Saya does the rest."));
   if (stop) {
     put("f-model", blockPanel(stop));
     put("f-go", "");
@@ -173,12 +177,11 @@ function fillFirst() {
   }
   picked ??= (runsWell() || S.catalog.find((x) => x.offer.variant))?.id;
   const x = S.catalog.find((y) => y.id === picked), need = S.builds.reduce((n, b) => n + (b.installed ? 0 : b.size), 0) + (x?.offer.download || 0);
-  const none = !busy && !S.catalog.some((y) => y.offer.variant);
   const rec = runsWell();
   put("f-model", busy ? "" : none ? nothingFits() : `<h2 class="h3">Choose a model</h2><div class="pick">${S.catalog.map((x) => `<label><input type="radio" name="first" value="${esc(x.id)}" ${picked === x.id ? "checked" : ""} ${x.offer.variant ? "" : "disabled"}><b>${esc(x.name)}</b>${x === rec ? ' <span class="tag first">Recommended for your computer</span>' : ""}<p class="small" style="margin-top:6px">${esc(uses[x.id] || x.about)}</p>${x.offer.variant ? `<p class="small soft num" style="margin-top:4px">${size(x.offer.download)} to download</p>` : ""}${x.offer.fit === "good" ? "" : fitNote(x)}</label>`).join("")}</div>`);
   const wait = loaded().find((m) => m.state === "loading");
   const bad = failure(), setup = job("setup");
-  put("f-now", !busy ? "" : setup ? plainStep(setup.step) || "Getting the engine" : S.jobs.length ? "Getting the model" : wait ? "Starting " + esc(wait.name) : "Getting ready");
+  put("f-now", !busy ? "" : setup ? esc(plainStep(setup.step) || "Getting the engine") : S.jobs.length ? "Getting the model" : wait ? "Starting " + esc(wait.name) : "Getting ready");
   put("f-go", none ? "" : busy
     ? (S.jobs.length ? overall(need - (x?.offer.download || 0), x?.offer.download || 0) : `<b>${wait ? "Starting " + esc(wait.name) : "Getting ready"}</b><progress aria-label="Getting ready"></progress>`) + '<p class="soft" style="margin-top:14px">You can keep using your computer. If you close Saya or turn the computer off, it carries on the next time you open it.</p>'
     : `${x ? `<p style="margin-top:20px">${esc(planLine(x))}</p>` : ""}<div class="acts" style="margin-top:12px">${btn("begin", bad ? "Try again" : "Set everything up", picked, "go big", x ? "" : "disabled")}<span class="soft num">${!x ? "" : size(need) + " to download"}${x && main.compiles && !main.installed ? ", then Saya builds its engine for your card, which can take up to an hour" : ""}</span></div>${c.disk_free && need + 2e9 > c.disk_free ? `<p class="small" style="color:var(--bad);margin-top:10px">The drive has only ${size(c.disk_free)} free. Please make room first.</p>` : ""}`);
@@ -191,9 +194,8 @@ function fillFirst() {
 function nothingFits() {
   const c = S.computer, card = c.cards.some((k) => !k.problem && !k.integrated);
   const need = Math.min(...S.catalog.map((x) => Number(/needs about (\d+) GB/.exec(x.offer.why)?.[1]) || Infinity));
-  const has = Math.round(c.memory / 1024);
   const why = Number.isFinite(need)
-    ? `${card ? "With this computer's graphics card, these" : "These"} models need at least ${need} GB of system memory. This computer has ${has} GB.`
+    ? `${card ? "With this computer's graphics card, these" : "These"} models need at least ${need} GB of system memory. This computer has ${gb(c.memory)}.`
     : S.catalog.map((x) => `${x.name}: ${x.offer.why}`).join(" ");
   return `<h2>None of Saya's models fits this computer</h2><p style="margin-top:8px">${esc(why)}</p><p class="soft" style="margin-top:8px">Saya can still run a smaller model file of your own. Open Details below to set up only the engine.</p>`;
 }
@@ -283,7 +285,7 @@ function sayaFrame() {
     models: `<div id="busy"></div><section><h2>On this computer</h2><div id="mine"></div></section>
       <section><h2>Get a model</h2><p>Saya picks the best version for your computer.</p><div class="sheet rows" id="catalog"></div></section>
       <section><h2>Use your own files</h2><p>Put GGUF files or .basalt packs into Saya's models folder.</p><div class="acts">${btn("folder", "Open the folder")}${btn("rescan", "Look again")}</div></section>`,
-    talk: `<div id="keepnote"></div><section><p class="soft" style="margin-bottom:16px">Nothing you write here leaves this computer, and nothing is kept.</p><div class="field" style="max-width:420px;margin-bottom:20px"><label for="t-model">Model</label><select id="t-model"></select></div><div class="talk" id="said"></div><div id="t-new" style="margin-bottom:12px"></div>
+    talk: `<div id="keepnote"></div><section><p class="soft" style="margin-bottom:16px">Nothing you write here leaves this computer. Saya does not save this chat: it is gone when you start a new chat or close the window.</p><div class="field" style="max-width:420px;margin-bottom:20px"><label for="t-model">Model</label><select id="t-model"></select></div><div class="talk" id="said"></div><div id="t-new" style="margin-bottom:12px"></div>
       <form class="write" data-form="talk"><textarea id="t-text" aria-label="Your message" placeholder="Write a message"></textarea><span id="t-send"></span></form></section>`,
     settings: settingsFrame(),
   }[view];
@@ -490,7 +492,7 @@ function settingsFrame() {
   const s = S.settings;
   const check = (id, on, title, hint) => `<div class="check"><input type="checkbox" id="${id}" ${on ? "checked" : ""}><label for="${id}"><b>${title}</b><br><span class="soft small">${hint}</span></label></div>`;
   return `<section><h2>How Saya should work</h2><p>Changes are kept at once.</p><form class="form" data-form="settings">
-    <div class="field"><span class="label">What matters most</span><div class="pick">${Object.entries(goals).map(([k, v]) => `<label><input type="radio" name="goal" value="${k}" ${s.goal === k ? "checked" : ""}><b>${v[0]}</b><p class="small soft">${v[1]}</p></label>`).join("")}</div></div>
+    <div class="field"><span class="label">What matters most</span><div class="pick">${Object.entries(goals).map(([k, v]) => `<label><input type="radio" name="goal" value="${k}" ${s.goal === k ? "checked" : ""}><b>${v[0]}</b><p class="small soft">${v[1](bigCard())}</p></label>`).join("")}</div></div>
     ${check("s-tune", s.auto_tune, "Tune new models by itself", "When nothing else is running. Any request stops it at once.")}
     ${check("s-keep", s.keep_running, "Keep a model running when a module takes memory", "It is loaded again with less graphics memory, so it is slower but still answers.")}
     </form><p class="small saved" id="s-saved" role="status"></p></section>
@@ -567,7 +569,10 @@ function showFault() {
 
 function sure(title, text, yes) {
   const d = $("ask");
-  d.innerHTML = `<h2>${esc(title)}</h2><p>${esc(text)}</p><form method="dialog" class="acts"><button class="b go" value="yes">${esc(yes)}</button><button class="b" value="no">Cancel</button></form>`;
+  d.innerHTML = `<h2 id="ask-title">${esc(title)}</h2><p>${esc(text)}</p><form method="dialog" class="acts"><button class="b go" value="yes">${esc(yes)}</button><button class="b" value="no">Cancel</button></form>`;
+  // Escape closes the dialog without an answer and leaves returnValue as it
+  // was, so the last "yes" must not still be there.
+  d.returnValue = "";
   d.showModal();
   return new Promise((done) => d.addEventListener("close", () => done(d.returnValue === "yes"), { once: true }));
 }
@@ -584,9 +589,10 @@ function panel(title, html) {
   if (!d) {
     d = document.createElement("dialog");
     d.id = "workspace";
+    d.setAttribute("aria-labelledby", "workspace-title");
     document.body.append(d);
   }
-  d.innerHTML = `<div class="row"><h2 class="grow">${esc(title)}</h2>${btn("dismissPanel","Close")}</div>${html}<p id="panelStatus" role="status"></p>`;
+  d.innerHTML = `<div class="row"><h2 class="grow" id="workspace-title">${esc(title)}</h2>${btn("dismissPanel","Close")}</div>${html}<p id="panelStatus" role="status"></p>`;
   if (!d.open) d.showModal();
   d.scrollTop = 0;
 }
@@ -752,7 +758,14 @@ function plainNames() {
 }
 // While Saya does not answer, the page's controls rest, because none of them could work.
 live.onmessage = (e) => { S = JSON.parse(e.data); plainNames(); document.body.classList.remove("gone"); draw(); put("lost", ""); };
+// A stream that Saya refused, because another Saya started or another window
+// took over, does not come back; one that only broke off tries again by itself.
 live.onerror = () => {
   document.body.classList.add("gone");
-  put("lost", '<div class="lost" role="alert">Saya does not answer. Open Saya from your applications menu to start it again. This page comes back by itself when Saya runs again.</div>');
+  if (live.readyState === EventSource.CLOSED) {
+    put("lost", '<div class="lost" role="alert">This window lost Saya. Close it and open Saya again.</div>');
+    globalThis.webkit?.messageHandlers?.saya?.postMessage("lost"); // Saya's own window then opens itself again
+  } else {
+    put("lost", '<div class="lost" role="alert">Saya does not answer. If it has stopped, open Saya from your applications menu to start it again.</div>');
+  }
 };

@@ -22,6 +22,12 @@ func TestNewerComparesEachNumber(t *testing.T) {
 		{"1.0", "0.99.99", true},
 		{"0.4.1", "", true}, // a Saya from before the stamp is older than any
 		{"", "0.4.0", false},
+		{"0.10.1", "0.10.1-rc.1", true}, // the release comes after its candidates
+		{"0.10.1-rc.1", "0.10.1", false},
+		{"0.10.1-rc.2", "0.10.1-rc.1", true},
+		{"0.10.1-rc.10", "0.10.1-rc.9", true},
+		{"0.10.1-rc.1", "0.10.0", true},
+		{"0.10.1-rc.1", "0.10.1-rc.1", false},
 	}
 	for _, c := range cases {
 		if got := newer(c.a, c.b); got != c.want {
@@ -36,6 +42,9 @@ func TestVersionStamp(t *testing.T) {
 	}
 	if v := versionIn([]byte("the word saya-version=1.2.3 alone is no stamp")); v != "" {
 		t.Fatalf("found %q in a file without a stamp", v)
+	}
+	if v := versionIn([]byte("abc\x00saya-version=0.10.1-rc.2;\x00def")); v != "0.10.1-rc.2" {
+		t.Fatalf("found %q, want 0.10.1-rc.2", v)
 	}
 	if v := versionIn(stamp); v != saya.Version {
 		t.Fatalf("the stamp says %q, want %q", v, saya.Version)

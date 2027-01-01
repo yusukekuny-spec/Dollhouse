@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"dollhouse/engine/internal/llama"
 	"dollhouse/engine/internal/state"
 )
 
@@ -50,8 +51,11 @@ func New(store state.Store, logger *log.Logger) *Gateway {
 			}
 			r.Out.Header.Set("Authorization", "Bearer "+s.Endpoint.Key)
 		},
-		Transport:     &http.Transport{MaxIdleConnsPerHost: 16, IdleConnTimeout: time.Minute}, // no proxy: the engine is on this computer
-		FlushInterval: -1,                                                                     // words appear as they are written
+		// No proxy: the engine is on this computer, and only a socket of this
+		// account gets the engine key and the prompts, never one that took
+		// the engine's port first.
+		Transport:     &http.Transport{DialContext: llama.DialEngine, MaxIdleConnsPerHost: 16, IdleConnTimeout: time.Minute},
+		FlushInterval: -1, // words appear as they are written
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if r.Context().Err() == nil {
 				fail(w, http.StatusServiceUnavailable, "The AI engine is not answering. The administrator can check it with: engine status")
@@ -184,7 +188,9 @@ func Run(ctx context.Context, store state.Store, listen string, logger *log.Logg
 	if IsLocal(listen) {
 		go func() { done <- srv.Serve(l) }()
 	} else {
-		certs := &certificates{dir: store.Path("tls")}
+		certs := &certificates{dir: store.Path("tls"), replaced: func(why string) {
+			logger.Printf("made a new authority because the old one %s; other computers must trust %s again", why, AuthorityFile)
+		}}
 		if _, err := certs.get(nil); err != nil {
 			l.Close()
 			return err

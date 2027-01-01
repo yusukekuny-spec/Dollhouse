@@ -1,12 +1,17 @@
 [Unit]
 Description=Saya local inference service
-After=network.target
 
 [Service]
 ExecStart=/usr/bin/saya serve
 Restart=on-failure
 TimeoutStopSec=240
 UMask=0077
+# Hardening that leaves graphics cards, module commands and sudo working.
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+KeyringMode=private
 
 [Install]
 WantedBy=default.target

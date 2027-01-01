@@ -1,6 +1,10 @@
 package machine_test
 
 import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -112,5 +116,40 @@ func TestFingerprint(t *testing.T) {
 	b.Cards[0].Driver = "590.10"
 	if a.Fingerprint() == b.Fingerprint() {
 		t.Error("a new driver must count")
+	}
+}
+
+// A Ryzen AI Max with 96 GiB set aside for graphics in the BIOS: Linux sees
+// about 31 GiB, and the 96 GiB are the card's own, not shared (L1-M3).
+func TestMemorySetAsideForBuiltInGraphicsIsTheCards(t *testing.T) {
+	m := scan(t, machinetest.Computer{RAMGiB: 31, AMD: []machinetest.AMD{{Device: "1586", GFX: 110501, MiB: 96 << 10, GTT: 15 << 10}}})
+	if c := m.Cards[0]; c.Shared || !c.Integrated || c.Memory != 96<<30 {
+		t.Errorf("AMD with memory set aside: %+v", c)
+	}
+}
+
+// Refresh reads again only what is free, keeps the rest, and keeps a card's
+// last free memory when nvidia-smi does not answer.
+func TestRefreshReadsWhatIsFree(t *testing.T) {
+	c := machinetest.Computer{RAMGiB: 64, DiskGB: 500, Driver: "580.95.05",
+		NVIDIA: []machinetest.NVIDIA{{Name: "NVIDIA GeForce RTX 4090", CUDA: "8.9", MiB: 24564}},
+		AMD:    []machinetest.AMD{{Device: "744c", GFX: 110000, MiB: 24560}}}
+	s := c.Source(t)
+	m := machine.Scan(s, "/data")
+	amd := m.Cards[1]
+	os.WriteFile(filepath.Join(s.Root, "/sys/bus/pci/devices/"+amd.PCIAddress+"/mem_info_vram_used"), []byte(fmt.Sprintln(8000<<20)), 0o644)
+	r, ok := machine.Refresh(s, m)
+	if !ok || r.Cards[1].Free != (24560-8000)<<20 || r.Cards[1].Memory != amd.Memory || r.Cards[0].Free != m.Cards[0].Free || r.CPU != m.CPU {
+		t.Errorf("refresh: ok %v, %+v", ok, r.Cards)
+	}
+	run := s.Run
+	s.Run = func(name string, args ...string) (string, error) {
+		if name == "nvidia-smi" {
+			return "", errors.New("exit status 255")
+		}
+		return run(name, args...)
+	}
+	if r, ok := machine.Refresh(s, m); ok || r.Cards[0].Free != m.Cards[0].Free || r.Cards[0].Problem != "" {
+		t.Errorf("with nvidia-smi failing: ok %v, %+v", ok, r.Cards[0])
 	}
 }

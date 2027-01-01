@@ -336,7 +336,7 @@ func shell(command, folder string) *exec.Cmd {
 
 // spawn starts a program that belongs to Saya and ends with it.
 func (e *Engine) spawn(cmd *exec.Cmd, name string) (stop func(), done <-chan struct{}, err error) {
-	log, err := os.Create(e.logFile(name))
+	log, copied, err := programLog(e.logFile(name))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -346,23 +346,39 @@ func (e *Engine) spawn(cmd *exec.Cmd, name string) (stop func(), done <-chan str
 		return nil, nil, err
 	}
 	d := make(chan struct{})
-	go func() { cmd.Wait(); close(d) }()
+	go func() { cmd.Wait(); landed(copied); close(d) }()
 	pid := cmd.Process.Pid
+	// The next Saya stops this group if this one ends without doing so (see leftover.go).
+	g, err := e.Home.recordGroup(name, pid)
+	if err != nil {
+		e.note("note", "Saya could not write down the program of %s, so if Saya is killed, it may keep running: %v.", name, err)
+	}
+	var once sync.Once
 	return func() {
-		syscall.Kill(-pid, syscall.SIGTERM) // the whole group: the shell and what it started
-		select {
-		case <-d:
-		case <-time.After(10 * time.Second):
-		}
-		syscall.Kill(-pid, syscall.SIGKILL)
-		<-d
+		once.Do(func() {
+			syscall.Kill(-pid, syscall.SIGTERM) // the whole group: the shell and what it started
+			select {
+			case <-d:
+			case <-time.After(10 * time.Second):
+			}
+			// Once the shell has been collected, the group's number is
+			// Saya's only while what the shell started still runs.
+			if g.pgid == 0 || len(g.members()) > 0 {
+				syscall.Kill(-pid, syscall.SIGKILL)
+			}
+			<-d
+			e.Home.forgetGroup(name, pid)
+		})
 	}, d, nil
 }
 
+// lastLine is the last line a program wrote, read from the end of its log, or
+// of the old copy when the log has just become .1.
 func lastLine(file string) string {
-	b, _ := os.ReadFile(file)
-	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	last := strings.TrimSpace(lines[len(lines)-1])
+	last := tailLine(file)
+	if last == "" {
+		last = tailLine(file + ".1")
+	}
 	if last == "" {
 		return "it said nothing"
 	}
@@ -370,6 +386,24 @@ func lastLine(file string) string {
 		last = last[:300]
 	}
 	return last
+}
+
+// tailLine reads only the last 64 KiB of file.
+func tailLine(file string) string {
+	f, err := os.Open(file)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	from := max(fi.Size()-64<<10, 0)
+	b := make([]byte, fi.Size()-from)
+	n, _ := f.ReadAt(b, from)
+	lines := strings.Split(strings.TrimSpace(string(b[:n])), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
 }
 
 // local never follows a redirect: the address a module gave was checked by
@@ -740,6 +774,14 @@ func (e *Engine) startServer(r *running) error {
 		case <-time.After(400 * time.Millisecond):
 		}
 	}
+	// Whatever answered must be on a socket of this account, not another's
+	// that took the port first; every request is checked the same way.
+	conn, err := llama.DialEngine(e.ctx, "tcp", "127.0.0.1:"+strconv.Itoa(port))
+	if err != nil {
+		stop()
+		return fmt.Errorf("its port could not be checked: %w", err)
+	}
+	conn.Close()
 	e.mu.Lock()
 	r.url, r.stop, r.done, r.host = base, stop, done, s.RAM
 	r.cards = map[string]int{}

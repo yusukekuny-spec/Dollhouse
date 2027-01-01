@@ -12,16 +12,16 @@ import (
 // Only the owner window can approve advertised capabilities and senders.
 type manifest struct {
 	Offers []string `json:"offers"`
-	From []string `json:"from"`
+	From   []string `json:"from"`
 }
 
 type envelope struct {
-	ID string `json:"id"`
-	From string `json:"from"`
-	To string `json:"to"`
-	Capability string `json:"capability"`
-	Text string `json:"text"`
-	Expires time.Time `json:"expires"`
+	ID         string    `json:"id"`
+	From       string    `json:"from"`
+	To         string    `json:"to"`
+	Capability string    `json:"capability"`
+	Text       string    `json:"text"`
+	Expires    time.Time `json:"expires"`
 }
 
 var capabilityName = regexp.MustCompile("^[a-z][a-z0-9._-]{0,63}$")
@@ -38,7 +38,7 @@ func (e *Engine) registry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b, ok := read[struct {
-		ID string
+		ID           string
 		Offers, From []string
 	}](w, r)
 	if !ok {
@@ -67,9 +67,9 @@ func (e *Engine) registry(w http.ResponseWriter, r *http.Request) {
 			s.Registry = map[string]manifest{}
 		}
 		prior := s.Registry[b.ID]
-		if len(prior.From)>0 && len(b.From)>0 {
-			for _,name := range b.Offers {
-				if !slices.Contains(prior.Offers,name) {
+		if len(prior.From) > 0 && len(b.From) > 0 {
+			for _, name := range b.Offers {
+				if !slices.Contains(prior.Offers, name) {
 					return errors.New("clear existing senders before adding capabilities")
 				}
 			}

@@ -1,6 +1,6 @@
-# Test validity check: suggested tests (not added, not run)
+# Test validity check: suggested tests
 
-The fifth check broke the code on purpose about 60 times and listed the breaks no test noticed. These are the tests it suggested. They were not added to the packages, because nothing was run before this push. Each was written to fail on the break and pass on the code it reviewed (before the round 2 fixes).
+The fifth check broke the code on purpose about 60 times and listed the breaks no test noticed. These are the tests it suggested. Each was written to fail on the break and pass on the code it reviewed (before the round 2 fixes). Test 2 was added later, as `TestTuningRefusesAFasterChangeThatAnswersWorse` in `internal/saya/eval_test.go`. Tests 1 and 3 have not been added.
 
 ## 1. First-ask failures are marked unasked (internal/eval)
 ```go

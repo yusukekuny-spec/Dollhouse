@@ -178,10 +178,43 @@ func (r Runtime) rocm() string            { return filepath.Join(r.Dir, "rocm-"+
 func (r Runtime) uv() string              { return filepath.Join(r.Dir, "uv-"+uvVersion) }
 func (r Runtime) marker(id string) string { return filepath.Join(r.Folder(id), "saya-ready") }
 
-// Installed is true once the engine has proven that it runs here.
-func (r Runtime) Installed(id string) bool {
-	_, err := os.Stat(r.marker(id))
-	return id != "" && err == nil
+// Installed is true once the engine has proven that it runs here, on this
+// chip: Caldera is built for one chip, so another card needs it again. A
+// Caldera set up before Saya noted the chip counts as made for this one;
+// Adopt notes it then.
+func (r Runtime) Installed(id, chip string) bool {
+	b, err := os.ReadFile(r.marker(id))
+	if id == "" || err != nil {
+		return false
+	}
+	made := strings.TrimSpace(string(b))
+	return id != Caldera || made == "" || made == chip
+}
+
+// Adopt notes the chip that an install from before Saya noted it is for:
+// until then Saya only set up Caldera and AMD's libraries for the card it
+// used, so they are taken to be for the chip it runs on now. Later card
+// changes are then seen.
+func (r Runtime) Adopt(id, chip string) {
+	if id != Caldera || chip == "" {
+		return
+	}
+	if b, err := os.ReadFile(r.marker(id)); err == nil && len(bytes.TrimSpace(b)) == 0 {
+		os.WriteFile(r.marker(id), []byte(chip+"\n"), 0o644)
+	}
+	if _, err := os.Stat(r.rocm()); err == nil && r.rocmFamily() == "" {
+		os.WriteFile(r.rocmStamp(), []byte(family(chip)+"\n"), 0o644)
+	}
+}
+
+// rocmStamp is the file that says for which chips AMD's libraries are.
+func (r Runtime) rocmStamp() string { return filepath.Join(r.rocm(), "saya-chips") }
+
+// rocmFamily is the family of chips AMD's libraries in place are for, or
+// empty when there are none, or none noted.
+func (r Runtime) rocmFamily() string {
+	b, _ := os.ReadFile(r.rocmStamp())
+	return strings.TrimSpace(string(b))
 }
 
 // Size is how much Install downloads.
@@ -198,7 +231,7 @@ func family(arch string) string { return arch[:min(6, len(arch))] }
 // Install puts an engine in place and checks that it runs. say gets the step
 // and the bytes downloaded so far.
 func (r Runtime) Install(ctx context.Context, id string, m machine.Machine, card int, from, logFile string, say func(step string, done uint64)) error {
-	if r.Installed(id) {
+	if r.Installed(id, m.Cards[card].Arch) {
 		return nil
 	}
 	os.MkdirAll(filepath.Dir(logFile), 0o755)
@@ -221,6 +254,13 @@ func (r Runtime) Install(ctx context.Context, id string, m machine.Machine, card
 			return err
 		}
 	}
+	if id == Basalt {
+		// Without NVIDIA's libraries its check would fail, and Basalt would
+		// count as not running here when only a download is missing.
+		if err := r.libraries(m.OS.Arch); err != nil {
+			return err
+		}
+	}
 	if err := bring(uv[m.OS.Arch], "uv", r.uv(), "Getting Python"); err != nil {
 		return err
 	}
@@ -236,8 +276,14 @@ func (r Runtime) Install(ctx context.Context, id string, m machine.Machine, card
 		}
 	case Caldera:
 		arch := m.Cards[card].Arch
+		if had := r.rocmFamily(); had != "" && had != family(arch) {
+			os.RemoveAll(r.rocm()) // AMD's libraries for the chips of another card
+		}
 		if err := bring(rocm[family(arch)], "lib", r.rocm(), "Getting AMD's libraries"); err != nil {
 			return err
+		}
+		if err := os.WriteFile(r.rocmStamp(), []byte(family(arch)+"\n"), 0o644); err != nil {
+			return fault.Sort(err)
 		}
 		found, err := r.bundled(dir, arch)
 		if err != nil {
@@ -257,7 +303,22 @@ func (r Runtime) Install(ctx context.Context, id string, m machine.Machine, card
 	if err := r.check(ctx, id, device(id, m.Cards[card])); err != nil {
 		return err
 	}
-	return fault.Sort(os.WriteFile(r.marker(id), nil, 0o644))
+	return fault.Sort(os.WriteFile(r.marker(id), []byte(m.Cards[card].Arch+"\n"), 0o644))
+}
+
+// libraries says whether NVIDIA's cuBLAS 13, which Basalt needs, is in place.
+// On Intel and AMD processors it comes with llama.cpp's CUDA 13 build, which
+// setup installs first; on ARM the system's own CUDA brings it.
+func (r Runtime) libraries(arch string) error {
+	if arch != "amd64" {
+		return nil
+	}
+	list, _ := os.ReadDir(r.Libraries)
+	if r.Libraries != "" && slices.ContainsFunc(list, func(f os.DirEntry) bool { return strings.HasPrefix(f.Name(), "libcublas.so.13") }) {
+		return nil
+	}
+	return fault.Say(fault.Network, "Basalt is waiting for NVIDIA's libraries, which come with llama.cpp's CUDA 13 build. Check the internet connection, then press Try again. Saya also tries again at the next setup.",
+		errors.New("Basalt is waiting for NVIDIA's cuBLAS 13, which comes with llama.cpp's CUDA 13 build and is not downloaded yet"))
 }
 
 // unpack puts the folder that holds "inner" at dest.
@@ -532,7 +593,7 @@ func Arguments(rec llama.Recipe, m library.Model, port, gpu, reserve int, keyFil
 		add("--kv", "int8") // half the memory of the default for the same answers
 	}
 	switch rec.Draft {
-	case "":
+	case "", llama.DraftOwn:
 	case "off":
 		add("--spec", "0")
 	default:
@@ -556,7 +617,7 @@ func Arguments(rec llama.Recipe, m library.Model, port, gpu, reserve int, keyFil
 // Start loads a pack and returns once it can answer. card is the card that
 // Choose picked; reserve is memory promised to others, in MiB.
 func (r Runtime) Start(ctx context.Context, m library.Model, rec llama.Recipe, card machine.Card, reserve int, logFile string) (*llama.Process, error) {
-	if !r.Installed(rec.Build) {
+	if !r.Installed(rec.Build, card.Arch) {
 		return nil, fmt.Errorf("%s is not installed", Name(rec.Build))
 	}
 	port, key, err := llama.Address()

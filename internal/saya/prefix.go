@@ -48,8 +48,8 @@ type prefixTrack struct {
 // the one before it. Whitespace inside a message that differs between two
 // sendings is a conservative miss, never a false hit.
 func stablePrefix(fields map[string]json.RawMessage) []byte {
-	var msgs []json.RawMessage
-	if json.Unmarshal(fields["messages"], &msgs) != nil || len(msgs) == 0 {
+	msgs := elements(fields["messages"]) // parts of the request, not copies
+	if len(msgs) == 0 {
 		return nil
 	}
 	last := -1

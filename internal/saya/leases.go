@@ -11,14 +11,39 @@ import (
 	"dollhouse/engine/internal/llama"
 )
 
+// longestLeaseWait is how long, in seconds, a module may wait for a promise
+// of memory: long enough for a reply to finish, short enough that a module
+// asking cannot keep models from loading for long.
+const longestLeaseWait = 300
+
 // lease is memory promised to a module.
 type lease struct {
 	ID     string    `json:"id"`
 	Module string    `json:"module"`
-	Card   int       `json:"card"` // position in Engine.devices, -1 for none
+	Card   int       `json:"card"` // position in Engine.devices when it was made, -1 for none
 	VRAM   int       `json:"vram"`
 	RAM    int       `json:"ram"`
 	Until  time.Time `json:"until"` // zero: until it is given back
+	on     cardID    // the card it is on, which a new list of cards finds again
+}
+
+// cardID tells a card from the others whatever its position in the list:
+// the list can come back shorter or in another order, after a driver
+// problem for example.
+type cardID struct {
+	ID, Name string
+	Total    int
+}
+
+func idOf(d llama.Device) cardID { return cardID{d.ID, d.Name, d.Total} }
+
+// leaseCardLocked is where a promise's card is in the list now, or -1 when
+// it is on no card or its card is not seen any more.
+func (e *Engine) leaseCardLocked(l *lease) int {
+	if l.on == (cardID{}) {
+		return l.Card // made with no card, or by hand in a test
+	}
+	return slices.IndexFunc(e.devices, func(d llama.Device) bool { return idOf(d) == l.on })
 }
 
 // Lease promises memory to a module, unloading or shrinking models if it must.
@@ -55,14 +80,27 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 			return nil, err
 		}
 	}
-	if err := e.takeRoom(ctx); err != nil {
-		return nil, errors.New("Saya is busy tuning or loading; try again soon")
-	}
-	defer e.giveRoom() // also keeps two requests from passing the check below together
-	if capped {
-		if err := e.mayLease(module, vram, ram); err != nil {
-			return nil, err
+	// The room also keeps two requests from passing the check below together.
+	// It is given back while the lease waits for a model to finish a reply,
+	// and taken again after; held says whether it is held now.
+	held := false
+	take := func() error {
+		if err := e.takeRoom(ctx); err != nil {
+			return errors.New("Saya is busy tuning or loading; try again soon")
 		}
+		held = true
+		if capped {
+			return e.mayLease(module, vram, ram)
+		}
+		return nil
+	}
+	defer func() {
+		if held {
+			e.giveRoom()
+		}
+	}()
+	if err := take(); err != nil {
+		return nil, err
 	}
 	if vram > 0 {
 		if err := e.refreshDevices(ctx); err != nil {
@@ -85,8 +123,8 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 			go e.Load(moved[len(moved)-1])
 		}
 	}()
-	for {
-		if vram > 0 {
+	for fresh := true; ; fresh = false {
+		if vram > 0 && !fresh { // the cards were read just above the first time
 			if err := e.refreshDevices(ctx); err != nil {
 				return nil, err
 			}
@@ -122,10 +160,7 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 			if ttl > 0 {
 				l.Until = time.Now().Add(ttl)
 			}
-			if vram > 0 && !slices.ContainsFunc(e.leases, func(x *lease) bool { return x.Card == plan.card }) {
-				e.bases[plan.card] = max(0, e.devices[plan.card].Total-e.devices[plan.card].Free-e.oursLocked(plan.card))
-			}
-			e.leases = append(e.leases, l)
+			e.promiseLocked(l)
 			e.noteLocked("ok", "%s now has %s.", e.whoLocked(module), describe(vram, ram))
 			e.mu.Unlock()
 			// A copy goes back: the kept lease is changed under e.mu by renewals,
@@ -133,11 +168,27 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 			cp := *l
 			return &cp, nil
 		}
+		busy := victim.busy > 0
 		e.mu.Unlock()
+		if busy {
+			// A model that is writing a reply is waited for with the room
+			// given back, so that other loads go on meanwhile, and it is not
+			// marked as leaving, so that it keeps taking requests until the
+			// lease can really have its memory. The plan is made again after.
+			e.giveRoom()
+			held = false
+			if err := e.untilIdle(ctx, victim); err != nil {
+				return nil, fmt.Errorf("%s is still busy; try again when it is done", victim.name)
+			}
+			if err := take(); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		before, freed := e.freeOn(waitOn, victim)
-		// Not bounded by evictWait: the lease's own context is the bound,
-		// since whoever asks for the memory chose how long to wait for it.
-		if err := e.evict(ctx, victim, "to make room for "+e.who(module)); err != nil {
+		// Bounded as everywhere else: a reply that slips in after the check
+		// above could keep the model busy while the room is held.
+		if err := e.evictWithin(ctx, victim, "to make room for "+e.who(module)); err != nil {
 			return nil, fmt.Errorf("%s is still busy; try again when it is done", victim.name)
 		}
 		moved = append(moved, victim.id)
@@ -155,6 +206,42 @@ func (e *Engine) lease(ctx context.Context, module string, vram, ram int, ttl ti
 			if now, _ := e.freeOn(waitOn, nil); now >= before+freed*9/10 {
 				break
 			}
+		}
+	}
+}
+
+// promiseLocked keeps a promise. The first one on a card, and the first of
+// system memory, note what other programs use there now, so that what the
+// module takes later is told from what it has yet to take. Graphics memory
+// on a card that uses the computer's own memory is system memory.
+func (e *Engine) promiseLocked(l *lease) {
+	if l.VRAM > 0 && l.Card >= 0 && l.Card < len(e.devices) {
+		d := e.devices[l.Card]
+		l.on = idOf(d)
+		if !slices.ContainsFunc(e.leases, func(x *lease) bool { return x.VRAM > 0 && e.leaseCardLocked(x) == l.Card }) {
+			e.bases[l.on] = max(0, d.Total-d.Free-e.oursLocked(l.Card))
+		}
+	}
+	system := func(x *lease) bool { return x.RAM > 0 || x.VRAM > 0 && e.sharedLocked(e.leaseCardLocked(x)) }
+	if system(l) && !slices.ContainsFunc(e.leases, system) {
+		e.ramBase = e.ramUsedLocked()
+	}
+	e.leases = append(e.leases, l)
+}
+
+// untilIdle waits until a model is not writing a reply, or is unloaded, or ctx ends.
+func (e *Engine) untilIdle(ctx context.Context, r *running) error {
+	for {
+		e.mu.Lock()
+		idle := r.busy == 0 || r.state != "ready"
+		e.mu.Unlock()
+		if idle {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }
@@ -339,7 +426,7 @@ func (e *Engine) roomToGrowLocked(r *running) bool {
 	mine := 0
 	for name, mib := range r.cards {
 		card := e.placeLocked(name)
-		if mib > 0 && card >= 0 && slices.ContainsFunc(e.leases, func(l *lease) bool { return l.Card == card }) {
+		if mib > 0 && card >= 0 && slices.ContainsFunc(e.leases, func(l *lease) bool { return e.leaseCardLocked(l) == card }) {
 			return false
 		}
 		mine += mib
@@ -348,6 +435,5 @@ func (e *Engine) roomToGrowLocked(r *running) bool {
 	for i, d := range e.devices {
 		left += d.Free - e.owedLocked(i)
 	}
-	need := int(r.model.Info.Weights()>>20)*11/10 + 1024
-	return len(e.devices) > 0 && left+mine >= need
+	return len(e.devices) > 0 && left+mine >= needMiB(r.model, r.recipe)
 }

@@ -1,6 +1,6 @@
 # Findings from the round 2 adversarial checks
 
-Run on the fixed code (the 10 fixes in FIXES.md). Most of these were then fixed, untested, in the round 2 commits; FIXES.md says which and lists what was left. The tests each check wrote now live in the packages (`round2_*_test.go`; the three for problems still open are in `internal/saya/adversarial_open_test.go` behind the `adversarial` build tag). Round 3 findings are in FIXES.md.
+Run on the fixed code (the 10 fixes in FIXES.md). Most of these were then fixed, untested, in the round 2 commits; FIXES.md says which and lists what was left. The tests each check wrote now live in the packages (`round2_*_test.go`). The three for problems that were still open after round 3 were kept behind an `adversarial` build tag until the second review fixed them; they now run with the others. Round 3 findings are in FIXES.md.
 
 ## Concurrency
 1. HIGH: the private suite calls `pause` (breathe) while its own engine process runs, so the room is let go and a request can load a second model beside it (saya/eval.go suiteAsker.Ask, tune.go suiteRun call, breathe). Fix: don't pass pause into suiteRun; pause only between trials.
@@ -10,9 +10,9 @@ Run on the fixed code (the 10 fixes in FIXES.md). Most of these were then fixed,
 5. LOW, unverified: narrow window in Connect's error path (modules.go ~228-236).
 
 ## Memory accounting
-1. HIGH: on shared-memory cards (DGX Spark, APU-only), graphics and system promises draw on one pool but are checked separately, so the same memory can be promised twice (scheduling.go planLeaseLocked; machine cards.go Shared).
-2. HIGH: fix 5 is wrong. A system-memory promise passes if it fits free memory plus what unloading could give back, but the search is never made to unload, so it is granted with no victims. Also unused RAM promises are not taken off Available. Fix: pass the shortfall to searchLeaseLocked as a host deficit the victims must cover.
-3. HIGH: lease.Card and `bases` are positions in e.devices; when the card list changes the lease points at the wrong card. Fix: store the card's identity (ID, Name, Total) and look it up with findCardLocked.
+1. HIGH: on shared-memory cards (DGX Spark, APU-only), graphics and system promises draw on one pool but are checked separately, so the same memory can be promised twice (scheduling.go planLeaseLocked; machine cards.go Shared). Fixed in the second review (F-10).
+2. HIGH: fix 5 is wrong. A system-memory promise passes if it fits free memory plus what unloading could give back, but the search is never made to unload, so it is granted with no victims. Also unused RAM promises are not taken off Available (fixed in the second review, F-09). Fix: pass the shortfall to searchLeaseLocked as a host deficit the victims must cover.
+3. HIGH: lease.Card and `bases` are positions in e.devices; when the card list changes the lease points at the wrong card. Fix: store the card's identity (ID, Name, Total) and look it up with findCardLocked. Fixed in the second review (F-11).
 4. MED: fix 6 broke counting on machines with built-in graphics beside a real card: llama.cpp's "Vulkan1" on the one-card pack list now counts as no card. Fix: map by llama.cpp's own list, or restore the clamp for out-of-range numbers and keep -1 only for names without a number.
 5. MED: warmFitsLocked (predict.go) uses a looser formula than launch, so a load ahead can unload idle models. Fix: use launch's need and free-minus-owed-minus-spare.
 6. MED, unverified: launch ignores system memory promised to modules when a card exists.
@@ -21,7 +21,7 @@ Run on the fixed code (the 10 fixes in FIXES.md). Most of these were then fixed,
 1. HIGH: llama.Install deletes the temp folder holding `.part` files on any failure, so a failed download restarts from zero though the message says it carries on (llama/install.go; strata.Install the same). Fix: download pieces beside the destination.
 2. HIGH: setup's space check ignores `.part` bytes already downloaded, so Try again after freeing space can still refuse (saya/setup.go need/have). Fix: add partSize(dest+".part").
 3. MED-HIGH: an engine crash during the answer check is classified as a network problem (fault.Of treats local connection errors as Network), so the user is told the internet is down and the pack isn't marked unfit. Fix: wrap transport errors in sane/Ask as fault.Engine.
-4. MED: Setup fails every second time when the first llama.cpp build can't run but Vulkan can (setup.go Restore then first error).
+4. MED: Setup fails every second time when the first llama.cpp build can't run but Vulkan can (setup.go Restore then first error). Fixed in the second review (F-08).
 5. LOW-MED: Load returns an error from saving state.Last after the model loaded. Fix: note it and return nil.
 6. LOW, unverified: Strata's stuck timer is only reset by output, so a long healthy load can be killed (strata.go runStrata).
 

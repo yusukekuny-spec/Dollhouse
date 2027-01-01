@@ -8,9 +8,9 @@ import (
 )
 
 type recallCheck struct {
-	At time.Time
+	At                                      time.Time
 	Model, Engine, Expected, Answer, Result string
-	Words, Attempt int
+	Words, Attempt                          int
 }
 
 func (e *Engine) recordCheck(id, engine, code, text string, words, attempt int, err error) {
@@ -24,7 +24,7 @@ func (e *Engine) recordCheck(id, engine, code, text string, words, attempt int, 
 		result = "pass"
 	}
 	runes := []rune(text)
-	a := recallCheck{time.Now(), id, engine, code, string(runes[:min(len(runes), 1000)]), result, words, attempt+1}
+	a := recallCheck{time.Now(), id, engine, code, string(runes[:min(len(runes), 1000)]), result, words, attempt + 1}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.recall = append(e.recall, a)

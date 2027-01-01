@@ -2,6 +2,7 @@ package machine
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -32,6 +33,53 @@ func Scan(s Source, dataDir string) Machine {
 	m.scanAMD(s, pci)
 	m.scanIntel(s, pci)
 	return m
+}
+
+// Refresh reads again what changes from moment to moment: free system
+// memory, free disk space and each card's free memory. The rest, which only
+// changes with the computer, is kept from m, so that a look every few seconds
+// need not ask nvidia-smi three times. ok is false when the cards' free
+// memory could not be read; their last reading is kept then.
+func Refresh(s Source, m Machine) (out Machine, ok bool) {
+	out, ok = m, true
+	out.Memory = scanMemory(s)
+	if free, err := s.Free(m.Disk.Path); err == nil {
+		out.Disk.Free = free
+	}
+	out.Cards = slices.Clone(m.Cards)
+	var nvidia map[int]uint64
+	for i, c := range out.Cards {
+		switch {
+		case c.Problem != "" || c.Index < 0:
+		case c.Vendor == NVIDIA && c.Shared:
+			out.Cards[i].Memory, out.Cards[i].Free = out.Memory.Usable(), out.Memory.Available
+		case c.Vendor == NVIDIA:
+			if nvidia == nil {
+				rows, err := smi(s, "index,memory.free")
+				if err != nil {
+					ok = false
+					continue
+				}
+				nvidia = map[int]uint64{}
+				for _, r := range rows {
+					if len(r) != 2 {
+						continue
+					}
+					if n, err := strconv.Atoi(r[0]); err == nil {
+						nvidia[n] = mib(r[1])
+					}
+				}
+			}
+			if free, seen := nvidia[c.Index]; seen {
+				out.Cards[i].Free = free
+			} else {
+				ok = false
+			}
+		case c.Vendor == AMD:
+			out.Cards[i].Memory, out.Cards[i].Free, out.Cards[i].Shared = amdMemory(s, "/sys/bus/pci/devices/"+c.PCIAddress, c.Integrated, out.Memory.Available)
+		}
+	}
+	return out, ok
 }
 
 func (m *Machine) warn(text string) { m.Warnings = append(m.Warnings, text) }

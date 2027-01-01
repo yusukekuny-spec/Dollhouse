@@ -25,6 +25,21 @@ func TestArgumentsForHelpers(t *testing.T) {
 	}
 }
 
+// llama-server writes the text of every answer at its debug level, so it runs
+// at its normal level unless SAYA_DEBUG asks for more (review lane 5, M3).
+func TestEnginesKeepNoAnswersUnlessDebugging(t *testing.T) {
+	m := library.Model{ID: "m", Path: "/m.gguf"}
+	if a := (Recipe{Context: 8192}).Arguments(m, 9, nil); slices.Contains(a, "-lv") || slices.Contains(a, "-v") || slices.Contains(a, "--verbose") {
+		t.Errorf("llama-server writes debug messages: %s", strings.Join(a, " "))
+	}
+	was := Debug
+	Debug = true
+	defer func() { Debug = was }()
+	if a := (Recipe{Context: 8192}).Arguments(m, 9, nil); !strings.Contains(strings.Join(a, " "), "-lv 4") {
+		t.Errorf("SAYA_DEBUG does not turn on the debug messages: %s", strings.Join(a, " "))
+	}
+}
+
 func TestUsersVulkanSettingsAreLeftOut(t *testing.T) {
 	t.Setenv("GGML_VK_VISIBLE_DEVICES", "1")
 	t.Setenv("LLAMA_ARG_CTX_SIZE", "4")
@@ -41,7 +56,7 @@ func TestVulkanWithoutADriver(t *testing.T) {
 	os.MkdirAll(r.Folder("vulkan"), 0o755)
 	os.WriteFile(r.Program("vulkan"), []byte("#!/bin/sh\necho 'Available devices:'\necho '  (none)'\n"), 0o755)
 	_, err := r.Devices(t.Context(), "vulkan")
-	if fault.Of(err) != fault.Tools || fault.PlainOf(err) != "The Vulkan driver is missing (install vulkan-radeon and vulkan-icd-loader)." {
+	if fault.Of(err) != fault.Tools || fault.PlainOf(err) != "The Vulkan driver is missing. Install your card's Vulkan driver and the Vulkan loader (on Arch and CachyOS: vulkan-radeon, vulkan-intel or nvidia-utils, plus vulkan-icd-loader; on Debian, Ubuntu and Fedora: mesa-vulkan-drivers)." {
 		t.Errorf("%v", err)
 	}
 }

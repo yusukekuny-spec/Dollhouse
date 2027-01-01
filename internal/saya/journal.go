@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
 
 // journalLimit is how large saya.log grows before it becomes saya.log.1.
@@ -133,19 +134,108 @@ func (j *journal) wait() {
 	}
 }
 
+// programLogLimit is how large a program's log grows before it becomes .1.
+var programLogLimit int64 = 5 << 20
+
+// programLog is where a program that Saya starts writes: a pipe whose output
+// goes to file, which becomes file.1 past programLogLimit, replacing the one
+// before, as the journal does. The file starts afresh with each start.
+// copied is closed once the program, and all it started, let go of the pipe.
+func programLog(file string) (w *os.File, copied <-chan struct{}, err error) {
+	out := &rotating{path: file, limit: programLogLimit}
+	if err := out.open(); err != nil {
+		return nil, nil, err
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		out.close()
+		return nil, nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		io.Copy(out, r)
+		r.Close()
+		out.close()
+		close(done)
+	}()
+	return w, done, nil
+}
+
+// landed waits a moment for a program's last output to reach its log, but
+// not for programs it left running.
+func landed(copied <-chan struct{}) {
+	select {
+	case <-copied:
+	case <-time.After(time.Second):
+	}
+}
+
+// rotating is a log file that becomes path.1 past limit. Output that cannot
+// be written is dropped, so that a program never stops for its log.
+type rotating struct {
+	path  string
+	limit int64
+	f     *os.File
+	size  int64
+}
+
+func (r *rotating) open() error {
+	f, err := os.OpenFile(r.path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	r.f, r.size = f, 0
+	return nil
+}
+
+func (r *rotating) Write(p []byte) (int, error) {
+	if r.f != nil && r.size > 0 && r.size+int64(len(p)) > r.limit {
+		r.close()
+		os.Rename(r.path, r.path+".1")
+	}
+	if r.f == nil && r.open() != nil {
+		return len(p), nil
+	}
+	n, _ := r.f.Write(p)
+	r.size += int64(n)
+	return len(p), nil
+}
+
+func (r *rotating) close() {
+	if r.f != nil {
+		r.f.Close()
+		r.f = nil
+	}
+}
+
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 var (
 	sayaKeys   = regexp.MustCompile(`saya-[a-z2-7]{32}`)
-	namedLeaks = regexp.MustCompile(`(?i)([?&](?:t|c)=|bearer\s+|x-api-key:\s*|\b[\w-]*?(?:key|token|code|session|secret|password)=)[^\s&"',;)]+`)
+	namedLeaks = regexp.MustCompile(`(?i)([?&](?:t|c)=|bearer\s+|x-api-key:\s*|authorization:\s*basic\s+|\b[\w-]*?(?:key|token|code|session|secret|password)=)[^\s&"',;)]+`)
+	// "Basic" and something that looks like base64, not an ordinary word.
+	basicLeaks = regexp.MustCompile(`\b(Basic\s+)(?:[A-Za-z0-9+/]*[0-9+/][A-Za-z0-9+/]*|[A-Za-z0-9+/]+=)={0,2}`)
+	// A password in an address, as in https://me:secret@example.com.
+	addressLeaks = regexp.MustCompile(`(://[^\s/:@]+:)[^\s/@]+@`)
+	// Bare tokens of the usual services: Hugging Face, OpenAI and Anthropic,
+	// GitHub, Slack, AWS access keys and JSON web tokens.
+	bareTokens = regexp.MustCompile(`\b(?:hf_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[A-Z0-9]{16}\b|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)`)
 )
 
-// scrub blanks module keys and anything given as a key, token, code, session
-// or password, so that the log can be shared when asking for help.
+// scrub blanks module keys, anything given as a key, token, code, session or
+// password, and bare tokens of the usual services, so that the log and the
+// activity list can be shared when asking for help.
 func scrub(s string) string {
 	s = sayaKeys.ReplaceAllString(s, "saya-[hidden]")
-	return namedLeaks.ReplaceAllString(s, "${1}[hidden]")
+	s = namedLeaks.ReplaceAllString(s, "${1}[hidden]")
+	s = basicLeaks.ReplaceAllString(s, "${1}[hidden]")
+	s = addressLeaks.ReplaceAllString(s, "${1}[hidden]@")
+	return bareTokens.ReplaceAllString(s, "[hidden]")
 }
+
+// Notice adds a note for the user to the activity list and the log, for news
+// from outside the engine, such as a new network authority.
+func (e *Engine) Notice(text string) { e.note("note", "%s", text) }
 
 // Log is where Saya's own log is written, for the web servers' error lines.
 // An engine made by Look writes no log.

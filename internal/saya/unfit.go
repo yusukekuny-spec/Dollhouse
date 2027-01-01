@@ -150,8 +150,16 @@ func (e *Engine) unfitWhyLocked(m library.Model) string {
 	return ""
 }
 
-// markUnfit keeps a model file from being tried again here. A file that only
-// lacked memory is forgotten when Saya closes, because the memory may be free next time.
+// lastingFailure says whether a failed load is kept after Saya closes. A file
+// that only lacked memory, or missed the startup recall check, is tried again
+// next time: the memory may be free then, and one unlucky pair of answers says
+// little. Setup and plain loads both go by this one rule.
+func lastingFailure(err error) bool {
+	return !errors.Is(err, llama.ErrNoMemory) && !errors.Is(err, errNonsense)
+}
+
+// markUnfit keeps a model file from being tried again here, for good or until
+// Saya closes, as lastingFailure says.
 func (e *Engine) markUnfit(m library.Model, err error) {
 	e.mu.Lock()
 	engine := e.engineOfLocked(m)
@@ -160,7 +168,7 @@ func (e *Engine) markUnfit(m library.Model, err error) {
 	if engine == "" {
 		return
 	}
-	e.addUnfit(engine, u, !errors.Is(err, llama.ErrNoMemory) && !errors.Is(err, errNonsense))
+	e.addUnfit(engine, u, lastingFailure(err))
 }
 
 func (e *Engine) addUnfit(engine string, u Unfit, lasting bool) {

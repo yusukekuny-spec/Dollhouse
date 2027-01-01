@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,8 +12,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -25,7 +26,7 @@ import (
 // copy, so the download can be deleted. When that is not possible, Saya simply
 // runs from where it is.
 func moveIn(home saya.Home, args []string) {
-	if os.Getenv("SAYA_STAY") != "" || !hasDesktop(os.Getenv) {
+	if self, _ := os.Executable(); os.Getenv("SAYA_STAY") != "" || !hasDesktop(os.Getenv) || packaged(self) {
 		return
 	}
 	bin, how, err := install()
@@ -49,6 +50,28 @@ func moveIn(home saya.Home, args []string) {
 		err = syscall.Exec(bin, append([]string{bin, "open"}, args...), env)
 		fmt.Fprintln(os.Stderr, "Saya could not start from", bin+":", err)
 	}
+}
+
+// packaged says whether the program at self came with a package or an
+// AppImage, which keep it up to date and own its menu entry. A copy in the
+// user's own programs would hide both.
+func packaged(self string) bool {
+	appdir := os.Getenv("APPDIR")
+	return strings.HasPrefix(self, "/usr/") || (appdir != "" && strings.HasPrefix(self, filepath.Clean(appdir)+"/"))
+}
+
+// openHint says how to open the window of a Saya that runs without one.
+func openHint(self string) string {
+	switch {
+	case os.Getenv("APPIMAGE") != "":
+		return "To open the window, open " + filepath.Base(os.Getenv("APPIMAGE")) + " again."
+	case packaged(self):
+		return "To open the window, open Saya from your applications menu, or run saya."
+	}
+	if h, err := os.UserHomeDir(); err == nil && self == filepath.Join(h, ".local", "bin", "saya") {
+		return "To open the window, open Saya from your applications menu, or run " + self + "."
+	}
+	return fmt.Sprintf("To open the window, run %q without arguments.", self)
 }
 
 // hasDesktop says whether there is a screen to show a menu on. Over SSH or
@@ -83,7 +106,7 @@ func versionIn(program []byte) string {
 		}
 		start := i + j + len(mark)
 		end := start
-		for end < len(program) && (program[end] == '.' || program[end] >= '0' && program[end] <= '9') {
+		for end < len(program) && versionByte(program[end]) {
 			end++
 		}
 		if i+j > 0 && program[i+j-1] == 0 && end > start && end+1 < len(program) && program[end] == ';' && program[end+1] == 0 {
@@ -93,22 +116,54 @@ func versionIn(program []byte) string {
 	}
 }
 
+// versionByte says whether c may be part of a version, such as 0.10.1-rc.2.
+func versionByte(c byte) bool {
+	return c == '.' || c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z'
+}
+
 // newer says whether version a comes after version b, comparing each number.
+// A release candidate, such as 0.10.1-rc.2, comes before its release 0.10.1.
 func newer(a, b string) bool {
+	a, ca, _ := strings.Cut(a, "-")
+	b, cb, _ := strings.Cut(b, "-")
+	if c := compareParts(a, b); c != 0 {
+		return c > 0
+	}
+	switch {
+	case ca == cb:
+		return false
+	case ca == "": // the release itself
+		return true
+	case cb == "":
+		return false
+	}
+	return compareParts(ca, cb) > 0
+}
+
+// compareParts compares two versions part by part: numbers by their value,
+// other words, such as "rc", by their letters.
+func compareParts(a, b string) int {
 	x, y := strings.Split(a, "."), strings.Split(b, ".")
 	for i := 0; i < max(len(x), len(y)); i++ {
-		var m, n int
+		var p, q string
 		if i < len(x) {
-			fmt.Sscan(x[i], &m)
+			p = x[i]
 		}
 		if i < len(y) {
-			fmt.Sscan(y[i], &n)
+			q = y[i]
 		}
-		if m != n {
-			return m > n
+		m, err1 := strconv.Atoi(cmp.Or(p, "0"))
+		n, err2 := strconv.Atoi(cmp.Or(q, "0"))
+		switch {
+		case err1 == nil && err2 == nil:
+			if m != n {
+				return cmp.Compare(m, n)
+			}
+		case p != q:
+			return strings.Compare(p, q)
 		}
 	}
-	return false
+	return 0
 }
 
 // install copies the program to the user's own programs and adds a menu entry.
@@ -186,19 +241,19 @@ func replace(path string, data []byte, mode os.FileMode) error {
 }
 
 // windowOfRunning asks the Saya that runs for an address that opens its
-// window, and waits until it answers.
-func windowOfRunning(home saya.Home, wait time.Duration) string {
+// window, and its version, and waits until it answers.
+func windowOfRunning(home saya.Home, wait time.Duration) (at, version string) {
 	for end := time.Now().Add(wait); ; time.Sleep(200 * time.Millisecond) {
 		if r, err := saya.FindRunning(home); err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			at, err := r.WindowAddress(ctx)
 			cancel()
 			if err == nil {
-				return at
+				return at, r.Version
 			}
 		}
 		if time.Now().After(end) {
-			return ""
+			return "", ""
 		}
 	}
 }
@@ -231,14 +286,20 @@ func quitRunning(home saya.Home) {
 	}
 }
 
-// showProblem opens a page that says what went wrong.
+// showProblem opens a page that says what went wrong. After a double click
+// there is no terminal that shows the error. Without a desktop the terminal
+// is all, so the page is only written.
 func showProblem(home saya.Home, problem error) {
 	page := problemPage(problem, home.Logs())
 	path := filepath.Join(string(home), "problem.html")
 	if os.MkdirAll(string(home), 0o700) != nil || os.WriteFile(path, []byte(page), 0o600) != nil {
 		return
 	}
-	_ = exec.Command("notify-send", "Saya could not start", problem.Error()).Run()
+	if !hasDesktop(os.Getenv) {
+		return
+	}
+	notify("Saya could not start", sentence(problem.Error())+" What to do next is in "+path)
+	show(path)
 }
 
 // problemPage says in plain words why Saya did not start and what to do, and
@@ -264,17 +325,21 @@ func problemPage(problem error, logs string) string {
 		what = "Something went wrong while Saya was starting."
 		next = "Open Saya again. If this keeps happening, copy the text below and send it to whoever helps you with Saya."
 	}
-	raw := problem.Error()
-	if r := []rune(raw); len(r) > 0 {
-		raw = strings.ToUpper(string(r[0])) + string(r[1:])
-	}
 	page := "<!doctype html><meta charset=utf-8><title>Saya could not start</title><style>body{font:18px/1.5 system-ui,sans-serif;max-width:36em;margin:4em auto;padding:0 1em;color-scheme:light dark}" +
 		"code,pre{font:15px/1.45 ui-monospace,monospace;background:#8882;padding:2px 6px;border-radius:6px;user-select:all}pre{padding:10px 14px;white-space:pre-wrap;overflow-wrap:anywhere}h2{font-size:18px;margin-top:2em}</style>" +
 		"<h1>Saya could not start</h1><p>" + html.EscapeString(what) + "</p><p>" + html.EscapeString(next) + "</p>"
 	if errors.Is(problem, errNoAnswer) {
 		page += "<pre>pkill -ix saya</pre>"
 	}
-	return page + "<h2>What happened, for support</h2><pre>" + html.EscapeString(strings.TrimSuffix(raw, ".")+".") + "\nSaya " + saya.Version + "\nLogs: " + html.EscapeString(logs) + "</pre>"
+	return page + "<h2>What happened, for support</h2><pre>" + html.EscapeString(sentence(problem.Error())) + "\nSaya " + saya.Version + "\nLogs: " + html.EscapeString(logs) + "</pre>"
+}
+
+// sentence starts a message with a capital letter and ends it with a full stop.
+func sentence(s string) string {
+	if r := []rune(s); len(r) > 0 {
+		s = strings.ToUpper(string(r[0])) + string(r[1:])
+	}
+	return strings.TrimSuffix(s, ".") + "."
 }
 
 // news is what the new window should say about the first start: that Saya is

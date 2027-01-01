@@ -67,19 +67,20 @@ func (e *Engine) report(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	z := zip.NewWriter(file)
-	header, err := z.Create("SUMMARY.md")
+	now := time.Now()
+	header, err := z.CreateHeader(&zip.FileHeader{Name: "SUMMARY.md", Method: zip.Deflate, Modified: now})
 	if err == nil {
 		_, err = fmt.Fprint(header, summary)
 	}
 	for name, value := range (reportFields{
 		"hardware.json": reportFields{"cpu": h.Processor, "cards": cards, "disk_free": h.DiskFree},
-		"engines.json": engines, "models.json": models, "modules.json": modules,
+		"engines.json":  engines, "models.json": models, "modules.json": modules,
 		"validation.json": checks, "saya.log": events, "inference.log": reportFields{"memory_mib": h.Models, "leased_mib": h.Leased, "jobs": len(s.Jobs)},
 	}) {
 		if err != nil {
 			break
 		}
-		entry, createErr := z.Create(name)
+		entry, createErr := z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate, Modified: now})
 		err = createErr
 		if err == nil {
 			err = json.NewEncoder(entry).Encode(value)

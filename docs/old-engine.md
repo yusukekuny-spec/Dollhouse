@@ -38,6 +38,7 @@ go test ./...
 ## Good to know
 
 - **Other computers:** by default only this computer can connect. `engine setup --network` opens port 8411 with encryption, and each other computer must first trust the `authority.pem` file that `engine connect` names.
+- **The engine's port:** before the shared address or `engine` sends the engine key or a prompt, it checks that the engine's port on 127.0.0.1 belongs to this Linux account, so another account that takes Strata's port first gets nothing. The check reads `/proc/self/net`.
 - **Keys:** only a fingerprint of each key is stored. A key can chat but cannot change or stop anything. The log records who used it and when, never what was written.
 - **Without internet:** `engine setup --from FOLDER` takes the engine's files from a drive. The model files must already be in the folder given with `--models`.
 - **Versions:** Strata's version and the fingerprint of its program are fixed in the code. A changed download is refused.

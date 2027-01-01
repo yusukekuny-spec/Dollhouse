@@ -4,8 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"dollhouse/engine/internal/saya"
 )
 
 // The page after a failed double click says what happened and what to do, in
@@ -40,5 +44,37 @@ func TestProblemPageSaysWhatToDo(t *testing.T) {
 				t.Errorf("the page tells a double-click user to use --port")
 			}
 		})
+	}
+}
+
+// After a failed double click the page is opened, and the notification says
+// where it is (review lane 5, H2). Without a desktop it is only written.
+func TestProblemPageIsShown(t *testing.T) {
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	for _, name := range []string{"notify-send", "xdg-open"} {
+		script := "#!/bin/sh\necho " + name + " \"$@\" >> " + calls + "\n"
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("DISPLAY", ":0")
+	home := saya.Home(t.TempDir())
+	page := filepath.Join(string(home), "problem.html")
+	showProblem(home, errors.New("the disk is full"))
+	if _, err := os.Stat(page); err != nil {
+		t.Fatal("no problem page was written")
+	}
+	want := "notify-send Saya could not start The disk is full. What to do next is in " + page + "\nxdg-open " + page
+	if got := read(t, calls); got != want {
+		t.Errorf("programs started: %q, want %q", got, want)
+	}
+	os.Remove(calls)
+	t.Setenv("DISPLAY", "")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	showProblem(home, errors.New("the disk is full"))
+	if got := read(t, calls); got != "" {
+		t.Errorf("without a desktop, programs started: %q", got)
 	}
 }

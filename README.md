@@ -32,7 +32,7 @@
 
 ## Get started
 
-Quit any running copy of Saya before installing. Choose one format. Both use the same data folder.
+Quit any running copy of Saya before installing. If an older Saya still runs when you open the new one, the older one opens and Saya says so. Choose one format. Both use the same data folder.
 
 ### CachyOS
 
@@ -67,7 +67,7 @@ Paste this block into Bash to download the package, verify its checksum, install
 <details>
 <summary>Older shortcuts, automatic startup and removal</summary>
 
-**Upgrading from a Chromium shortcut?** Choose **Quit Saya**, then unpin the old shortcut. After installation, launch `/usr/bin/saya` and pin the new window. If two menu entries appear, open the packaged one with `gtk-launch io.github.yusukekuny_spec.Saya`.
+**Upgrading from a Chromium shortcut?** Choose **Quit Saya**, then unpin the old shortcut. After installation, launch `/usr/bin/saya` and pin the new window. If the menu still opens an older Saya that you once downloaded, quit it and remove its copy: `rm -f ~/.local/bin/saya ~/.local/share/applications/io.github.yusukekuny_spec.Saya.desktop ~/.local/share/applications/saya.desktop`. The packaged menu entry then opens `/usr/bin/saya`.
 
 To run at login, quit Saya and run `systemctl --user enable --now saya.service`. To remove the package, stop and disable the service if enabled, then run `sudo pacman -R saya-cachyos`.
 
@@ -79,7 +79,7 @@ To run at login, quit Saya and run `systemctl --user enable --now saya.service`.
 
 In your file manager, open **Properties → Permissions**, allow execution, then double-click Saya.
 
-Requires Python 3, PyGObject, GTK 4 and WebKitGTK 6.0.
+Requires Python 3, PyGObject, GTK 4 and WebKitGTK 6.0 for its own window. Without them, Saya opens in your web browser instead.
 
 <details>
 <summary>Verify and run from a terminal, or troubleshoot startup</summary>
@@ -103,7 +103,7 @@ On CachyOS install them with `sudo pacman -S --needed python-gobject gtk4 webkit
 ### Your first chat
 
 1. Review the suggested model, engine and download size. Both packages fetch engines and weights during setup. Caldera builds locally and needs Git and a C++ compiler.
-2. Choose **Set everything up**. If interrupted, reopen Saya to resume. Already have weights? Go to **Settings → More folders with models** and add one folder per line.
+2. Choose **Set everything up**. If interrupted, reopen Saya to resume. Already have weights? Go to **Settings → Advanced → More folders with models** and add one folder per line.
 3. Open **Chat** and ask a question.
 
 ### KDE Plasma system tray
@@ -121,7 +121,7 @@ Without a registered tray, closing a desktop session requests shutdown. A separa
 
 1. Open **Manager → Develop a game**. A title is enough to save a project.
 2. Pick a Piya interview depth. Quick asks 20 questions. Exhaustive adds follow-ups for up to 400. Turn off irrelevant topics and **Save project** before you leave.
-3. In **Developer**, draft tasks from milestones or preview a plan from a local model. Check the proposed target and exactly what you want to share.
+3. In **Developer**, draft tasks from milestones or preview a plan from a local model. Check the proposed target and exactly what you want to share. Each task remembers its milestone, so drafting from milestones again drafts only the milestones that have no open or accepted tasks yet.
 4. Open **Module Workshop** to add a worker. Return to the task, choose **Approve and send**, then refresh for evidence. Accept it, request changes or draft a separate QA review.
 
 [Follow the first worker walkthrough](docs/MODULES.md) · [Read the readiness review](docs/READINESS.md)

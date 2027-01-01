@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -95,5 +96,55 @@ func TestFetchWithoutASize(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "archive.tar.gz")
 	if err := Fetch(context.Background(), srv.URL+"/archive.tar.gz", dest, 0, hex.EncodeToString(sum[:]), func(uint64) {}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A resumed download that gets a 200 answer which is not the file (a
+// captive portal, a proxy's error page) keeps what was downloaded so far.
+// Here 30 MiB of a 64 MiB file are on the drive (L1-M5).
+func TestResumeKeepsWhatWasDownloadedWhenAnswerIsNotTheFile(t *testing.T) {
+	quickRetries(t)
+	const size, have = 64 << 20, 30 << 20
+	for name, page := range map[string]func(http.ResponseWriter){
+		"a web page": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/html")
+			w.Write([]byte("<html>Please sign in to the hotel network</html>"))
+		},
+		"another size": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Write([]byte("Service unavailable"))
+		},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { page(w) })) // ignores Range
+		dest := filepath.Join(t.TempDir(), "model.gguf")
+		if err := os.WriteFile(dest+".part", make([]byte, have), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := Fetch(context.Background(), srv.URL+"/model.gguf", dest, size, strings.Repeat("0", 64), func(uint64) {})
+		srv.Close()
+		if err == nil || fault.Of(err) != fault.Network {
+			t.Errorf("%s: the download ends with %v (%s), not a network problem", name, err, fault.Of(err))
+		}
+		if st, serr := os.Stat(dest + ".part"); serr != nil || st.Size() != have {
+			t.Errorf("%s: an answer that was not the file cut the %d MiB already downloaded: %v %v", name, have>>20, st, serr)
+		}
+	}
+}
+
+// A server that ignores the range and sends the whole file from the start
+// is still taken, as before.
+func TestResumeFromTheStartWhenTheServerSendsTheWholeFile(t *testing.T) {
+	quickRetries(t)
+	body := []byte(strings.Repeat("model weights ", 1000))
+	sum := sha256.Sum256(body)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(body) }))
+	defer srv.Close()
+	dest := filepath.Join(t.TempDir(), "model.gguf")
+	os.WriteFile(dest+".part", body[:100], 0o644)
+	if err := Fetch(context.Background(), srv.URL+"/model.gguf", dest, uint64(len(body)), hex.EncodeToString(sum[:]), func(uint64) {}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(dest); string(got) != string(body) {
+		t.Error("the file is not what the server sent")
 	}
 }

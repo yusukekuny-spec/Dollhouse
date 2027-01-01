@@ -1,8 +1,19 @@
 """Private GTK window for the local Saya engine."""
+import json
 import os
 import sys
 import subprocess
+import time
+import urllib.request
 from urllib.parse import urlsplit
+
+# Saya waits on this pipe until the window is on the screen, and opens a web
+# browser instead when it does not come up.
+ready = os.environ.pop("SAYA_READY_FD", None)
+try:
+    os.set_inheritable(int(ready), False)  # not for WebKit's own processes
+except (TypeError, ValueError, OSError):
+    ready = None
 
 try:
     import gi
@@ -21,10 +32,62 @@ except (ImportError, ValueError):
 APP_ID = "io.github.yusukekuny_spec.Saya"
 GLib.set_prgname(APP_ID)
 GLib.set_application_name("Saya")
+
+
+def local(address):
+    """Whether address is Saya's own, on this computer."""
+    at = urlsplit(address or "")
+    try:
+        return at.scheme == "http" and at.hostname == "127.0.0.1" and bool(at.port)
+    except ValueError:
+        return False
+
+
 address = sys.stdin.read()
-origin = urlsplit(address)
-if origin.scheme != "http" or origin.hostname != "127.0.0.1" or not origin.port:
+if not local(address):
     sys.exit("Invalid local Saya address")
+origin = urlsplit(address)
+
+
+def control():
+    """The address and the secret in the control file of the Saya that runs,
+    which only the user can read. Saya takes the file away when it stops."""
+    try:
+        with open(sys.argv[2], encoding="utf-8") as f:
+            c = json.load(f)
+        return c.get("address"), c.get("secret")
+    except (OSError, ValueError, AttributeError):
+        return None, None
+
+
+# The Saya that this window belongs to. A new secret is a new Saya.
+secret = control()[1]
+asked = 0.0  # when the window last asked Saya for a fresh code
+
+
+def reconnect(view, now=False):
+    """Opens the window again with a fresh one-time code from the Saya that
+    runs now, when its page has lost Saya or another Saya started. The code is
+    asked for with the control secret, so it never goes through argv."""
+    global secret, origin, asked
+    if not now and time.monotonic() - asked < 20:
+        return False  # the page lost Saya again at once: leave it to say so
+    asked = time.monotonic()
+    at, key = control()
+    if not key or not local(at):
+        return False
+    ask = urllib.request.Request(at + "/control/window", data=b"", method="POST",
+                                 headers={"X-Saya-Control": key})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(ask, timeout=3) as answer:
+            fresh = json.load(answer).get("address", "")
+    except (OSError, ValueError, AttributeError) as err:
+        print("Saya gave no fresh address:", err, file=sys.stderr)
+        return False
+    if isinstance(fresh, str) and fresh.startswith(at + "/open?c=") and local(fresh):
+        secret, origin = key, urlsplit(fresh)
+        view.load_uri(fresh)
+    return False
 
 
 def policy(view, decision, kind):
@@ -179,9 +242,26 @@ def close_window(win):
     return True
 
 
+def shown(*_):
+    """Tells Saya, once, that the window is on the screen."""
+    global ready
+    if ready is not None:
+        try:
+            os.write(int(ready), b"1")
+            os.close(int(ready))
+        except OSError:
+            pass
+        ready = None
+
+
 def activate(app):
     if app.get_windows():
-        app.get_windows()[0].present()
+        win = app.get_windows()[0]
+        if control()[1] not in (None, secret):
+            # Saya was opened again after the one this window belonged to
+            # ended without closing it: the window shows the new one.
+            reconnect(win.view, now=True)
+        win.present()
         return
     win = Gtk.ApplicationWindow(application=app, title="Saya")
     win.set_default_size(1160, 780)
@@ -190,19 +270,31 @@ def activate(app):
     view.connect("decide-policy", policy)
     view.connect("close", lambda *_: win.close())
     win.set_child(view)
+    win.view = view
+    # The page says when Saya refuses it, as after another Saya started or
+    # another window took over; then the window asks for a fresh code.
+    try:
+        pages = view.get_user_content_manager()
+        pages.register_script_message_handler("saya", None)
+        pages.connect("script-message-received::saya", lambda *_: GLib.idle_add(reconnect, view))
+    except (AttributeError, TypeError, GLib.Error) as err:
+        print("The window cannot reconnect by itself:", err, file=sys.stderr)
     win.tray = None
     try:
         win.tray = Tray(win)
     except (GLib.Error, TypeError, ValueError) as err:
         print("Tray unavailable:", err, file=sys.stderr)
     win.connect("close-request", close_window)
+    win.connect("map", shown)
     # The engine removes its control file on shutdown, including in-app Quit.
+    # A Saya that was killed leaves it, and the next Saya writes a new secret
+    # into it: this window belongs to neither then, so it ends too.
     def check_engine():
-        if not control.query_exists(None):
+        now = control()[1]
+        if now is None or (secret is not None and now != secret):
             app.quit()
             return False
         return True
-    control = Gio.File.new_for_path(sys.argv[2])
     GLib.timeout_add_seconds(2, check_engine)
     win.present()
     view.load_uri(address)

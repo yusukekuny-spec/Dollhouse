@@ -165,7 +165,7 @@ type tuningView struct {
 }
 
 // Version of Saya.
-const Version = "0.10.0"
+const Version = "0.10.1"
 
 var catalog = library.Catalog()
 
@@ -180,7 +180,7 @@ func (e *Engine) Snapshot() Snapshot {
 		Events: append([]Event{}, e.events...), Warnings: append([]string{}, e.computer.Warnings...), Unfit: e.unfitViewsLocked()}
 	choice := basalt.Choose(e.computer)
 	if choice.Engine != "" {
-		in := e.Packs.Installed(choice.Engine)
+		in := e.Packs.Installed(choice.Engine, choice.Chip)
 		s.Ready = in
 		s.Builds = append(s.Builds, buildView{choice.Engine, basalt.Name(choice.Engine), basalt.Size(choice.Engine, e.computer, choice.Card), in, true, choice.Engine == basalt.Caldera && !e.carries, e.packFaultLocked()})
 	} else {
@@ -215,10 +215,12 @@ func (e *Engine) Snapshot() Snapshot {
 		}
 	}
 	for _, l := range e.leases {
-		s.Leases = append(s.Leases, *l)
+		x := *l
+		x.Card = e.leaseCardLocked(l) // where its card is in the list now
+		s.Leases = append(s.Leases, x)
 		s.Computer.Leased += l.RAM
-		if l.Card >= 0 && l.Card < len(usable) {
-			usable[l.Card].Leased += l.VRAM
+		if x.Card >= 0 && x.Card < len(usable) {
+			usable[x.Card].Leased += l.VRAM
 		}
 	}
 	add := func(m library.Model, server *Server) {
@@ -318,6 +320,7 @@ func (e *Engine) Snapshot() Snapshot {
 
 func reply(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(v)
 }
@@ -462,7 +465,7 @@ func (e *Engine) forModules(network bool) http.Handler {
 		if b.Wait <= 0 {
 			b.Wait = 120
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(min(b.Wait, 3600))*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(min(b.Wait, longestLeaseWait))*time.Second)
 		defer cancel()
 		l, err := e.ModuleLease(ctx, m.ID, b.VRAM, b.RAM, time.Duration(min(b.Seconds, longestLease))*time.Second)
 		if err != nil {
@@ -510,7 +513,9 @@ func engineTransport(run *running) *http.Transport {
 	return straight
 }
 
-var straight = &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 16, IdleConnTimeout: time.Minute}
+// Other AI programs listen on 127.0.0.1 too, so they get the same check that
+// the port belongs to this account, in a pool of their own.
+var straight = &http.Transport{Proxy: nil, DialContext: llama.DialEngine, MaxIdleConnsPerHost: 16, IdleConnTimeout: time.Minute}
 
 // pass sends a request to a model, loading it first if needed, in fair turns.
 func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
@@ -523,13 +528,14 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 	success := false
 	defer func() { e.recordRequest(time.Since(started), wait, first, success) }()
 	who := m.ID
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, largestRequest))
-	if err != nil {
-		fail(w, http.StatusRequestEntityTooLarge, "The request is too large.")
+	// Read once and looked at in place, never copied whole; see inflight.go.
+	body, held, ok := e.readBody(w, r, who)
+	if !ok {
 		return
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(body, &fields) != nil || fields == nil {
+	defer e.giveBytes(who, held)
+	fields, models := topFields(body)
+	if fields == nil {
 		fail(w, http.StatusBadRequest, "The request is not valid JSON.")
 		return
 	}
@@ -590,8 +596,8 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 		serves = run.server.Model
 	}
 	if serves != "" {
-		fields["model"], _ = json.Marshal(serves)
-		body, _ = json.Marshal(fields)
+		body = withModel(body, models, serves)
+		fields, _ = splitObject(body)
 	}
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, run.url+r.URL.RequestURI(), bytes.NewReader(body))
 	if err != nil {
@@ -636,6 +642,7 @@ func (e *Engine) pass(w http.ResponseWriter, r *http.Request, m Module) {
 		}
 	}
 	w.Header().Set("X-Saya-Model", id)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(resp.StatusCode)
 	// A streamed answer is one whose first byte is worth counting: the caller
 	// asked for a stream, or the engine answered in one. A whole answer at
@@ -739,14 +746,18 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 	page := http.FileServerFS(files)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cache-Control", "no-cache")
 		page.ServeHTTP(w, r)
 	})
 	mux.HandleFunc("GET /open", e.openWindow)
 	mux.HandleFunc("POST /control/window", e.control(func(w http.ResponseWriter, r *http.Request) {
-		reply(w, http.StatusOK, map[string]string{"address": e.WindowAddress()})
+		if e.ctx.Err() != nil { // a window now would only see Saya stop
+			fail(w, http.StatusServiceUnavailable, "Saya is stopping.")
+			return
+		}
+		reply(w, http.StatusOK, map[string]string{"address": e.WindowAddress(), "version": Version})
 	}))
 	mux.HandleFunc("POST /control/quit", e.control(func(w http.ResponseWriter, r *http.Request) { done(w, nil); go quit() }))
 	api := func(pattern string, f http.HandlerFunc) { mux.HandleFunc(pattern, e.guard(f)) }
@@ -767,17 +778,17 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 	api("GET /api/live", e.live)
 	api("POST /api/begin", func(w http.ResponseWriter, r *http.Request) {
 		if b, ok := read[struct{ Entry, Variant string }](w, r); ok {
-			go e.Begin(b.Entry, b.Variant)
+			e.background(func() { e.Begin(b.Entry, b.Variant) })
 			done(w, nil)
 		}
 	})
 	api("POST /api/get", func(w http.ResponseWriter, r *http.Request) {
 		if b, ok := read[struct{ Entry, Variant string }](w, r); ok {
-			go func() {
+			e.background(func() {
 				if _, err := e.Get(b.Entry, b.Variant); err != nil && !errors.Is(err, context.Canceled) {
 					e.note("problem", "The download did not finish: %v.", err)
 				}
-			}()
+			})
 			done(w, nil)
 		}
 	})

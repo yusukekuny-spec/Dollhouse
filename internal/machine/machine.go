@@ -108,21 +108,37 @@ func (c Card) ID() string {
 
 // Fingerprint changes when something changes that makes old settings doubtful:
 // a card, a driver, or the amount of memory. Free memory does not count, and
-// memory counts to the nearest 2 GiB, because kernels report it a little differently.
+// memory counts to the nearest 2 GiB, because kernels report it a little
+// differently. A card that uses the computer's own memory counts it the same
+// way, since it is that same memory.
 func (m Machine) Fingerprint() string {
-	return m.fingerprint(fmt.Sprint((m.Memory.Usable() + 1<<30) >> 31 << 1))
+	return m.fingerprint(fmt.Sprint(roundGiB(m.Memory.Usable())), true)
 }
 
 // OldFingerprints are the fingerprints that earlier versions gave this
 // computer, so that what was kept under them can be found again.
 func (m Machine) OldFingerprints() []string {
-	return []string{m.fingerprint(fmt.Sprint(m.Memory.Usable() >> 30))} // whole GiB, before memory was rounded
+	old := []string{
+		m.fingerprint(fmt.Sprint(m.Memory.Usable()>>30), false),       // whole GiB, before memory was rounded
+		m.fingerprint(fmt.Sprint(roundGiB(m.Memory.Usable())), false), // shared cards to the MiB, before 0.10.1
+	}
+	if old[1] == m.Fingerprint() { // no card shares memory: only the first one was ever different
+		return old[:1]
+	}
+	return old
 }
 
-func (m Machine) fingerprint(memory string) string {
+// roundGiB is memory to the nearest 2 GiB, in GiB.
+func roundGiB(b uint64) uint64 { return (b + 1<<30) >> 31 << 1 }
+
+func (m Machine) fingerprint(memory string, roundShared bool) string {
 	var parts []string
 	for _, c := range m.Cards {
-		parts = append(parts, strings.Join([]string{c.ID(), c.PCIID, c.Name, c.Arch, c.Driver, fmt.Sprint(c.Memory >> 20)}, "|"))
+		card := fmt.Sprint(c.Memory >> 20)
+		if c.Shared && roundShared {
+			card = fmt.Sprint(roundGiB(c.Memory)) + "G"
+		}
+		parts = append(parts, strings.Join([]string{c.ID(), c.PCIID, c.Name, c.Arch, c.Driver, card}, "|"))
 	}
 	sort.Strings(parts)
 	parts = append(parts, m.CPU.Model, memory, m.OS.Arch)

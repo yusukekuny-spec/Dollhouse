@@ -17,6 +17,7 @@ import (
 	"dollhouse/engine/internal/fault"
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
+	"dollhouse/engine/internal/machine"
 )
 
 // Job is a download or installation the GUI can follow.
@@ -88,10 +89,11 @@ func (e *Engine) Setup(from string) error {
 	e.mu.Lock()
 	computer := e.computer
 	e.mu.Unlock()
-	packs := c.Engine != "" && !e.Packs.Installed(c.Engine)
+	packs := c.Engine != "" && !e.Packs.Installed(c.Engine, c.Chip)
 	var builds []llama.Build
 	var total uint64
-	for _, id := range e.suitable() {
+	suits := e.suitable()
+	for _, id := range suits {
 		b, ok := llama.BuildByID(id)
 		switch {
 		case !ok:
@@ -104,6 +106,13 @@ func (e *Engine) Setup(from string) error {
 			builds = append(builds, b)
 			total += b.Size()
 		}
+	}
+	if b, ok := llama.BuildByID("cuda13"); ok && packs && c.Engine == basalt.Basalt && computer.OS.Arch == b.Arch &&
+		!slices.Contains(suits, b.ID) && !e.Runtime.Installed(b.ID) {
+		// Basalt takes NVIDIA's libraries from the CUDA 13 build, also when
+		// llama.cpp itself uses another build here.
+		builds = append(builds, b)
+		total += b.Size()
 	}
 	if packs {
 		total += basalt.Size(c.Engine, computer, c.Card)
@@ -125,7 +134,7 @@ func (e *Engine) Setup(from string) error {
 		step("Getting llama.cpp for " + b.Name)
 		e.Runtime.Restore(b.ID) // set aside earlier, and worth another try
 		err = e.Runtime.Install(ctx, b, from, func(n uint64) { e.progress(j, before+n) })
-		if err == nil {
+		if err == nil && slices.Contains(suits, b.ID) { // one only there for Basalt's libraries is not run
 			if _, err = e.Runtime.Devices(ctx, b.ID); err != nil && ctx.Err() == nil { // does it run at all?
 				e.Runtime.SetAside(b.ID)
 			}
@@ -142,6 +151,12 @@ func (e *Engine) Setup(from string) error {
 			e.note("note", "%s is left out: %v.", b.Name, err)
 		}
 		before += b.Size()
+	}
+	if first != nil && ctx.Err() == nil && !carriesOn(first) && e.build() != "" {
+		// The best build does not run here and was set aside, but another
+		// build does: that is a working setup. A download that failed is
+		// different, and the setup carries on with it next time.
+		first = nil
 	}
 	if packs && ctx.Err() == nil {
 		log := filepath.Join(e.Home.Logs(), c.Engine+".setup.log")
@@ -191,10 +206,14 @@ type Offer struct {
 }
 
 // roomLocked is the memory that one card, or llama.cpp with all cards, can use.
+// Built-in graphics count for llama.cpp only when there is no other card and
+// memory was set aside for them in the BIOS, as on a Ryzen AI Max; those that
+// share the system's memory are left out, as before.
 func (e *Engine) roomLocked(card int) library.Room {
 	r := library.Room{RAM: e.computer.Memory.Usable()}
+	real := slices.ContainsFunc(e.computer.Cards, func(k machine.Card) bool { return k.Problem == "" && !k.Integrated })
 	for i, k := range e.computer.Cards {
-		if card == i || (card < 0 && k.Problem == "" && !k.Integrated) {
+		if card == i || (card < 0 && k.Problem == "" && (!k.Integrated || !real && !k.Shared)) {
 			r.Card += k.Memory
 			r.Shared = r.Shared || k.Shared
 		}
@@ -496,13 +515,13 @@ func (e *Engine) begin(entryID, variant string) error {
 		}
 		switch {
 		case offer.Engine == "strata":
-			e.addUnfit("strata", Unfit{File: "strata", Model: strataID, Name: "Strata", Reason: err.Error(), At: time.Now()}, !errors.Is(err, llama.ErrNoMemory))
-		case kind == "engine":
+			e.addUnfit("strata", Unfit{File: "strata", Model: strataID, Name: "Strata", Reason: err.Error(), At: time.Now()}, lastingFailure(err))
+		case kind == "engine" && e.engineFault(offer.Engine):
 			e.setPackFault(err)
-		default:
+		default: // the file, or an engine that has loaded a model here
 			for _, p := range entry.Packs {
 				if p.Name == variant {
-					e.addUnfit(e.choice().Engine, Unfit{File: p.Files[0].SHA256, Model: id, Name: entry.Name + " " + variant, Reason: err.Error(), At: time.Now()}, !errors.Is(err, llama.ErrNoMemory))
+					e.addUnfit(e.choice().Engine, Unfit{File: p.Files[0].SHA256, Model: id, Name: entry.Name + " " + variant, Reason: err.Error(), At: time.Now()}, lastingFailure(err))
 				}
 			}
 		}

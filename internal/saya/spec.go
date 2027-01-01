@@ -98,15 +98,31 @@ func lastWords(raw json.RawMessage, n int) string {
 	if len(raw) == 0 {
 		return ""
 	}
-	var msgs []struct {
+	// Only the last n messages are decoded; the others are only checked to
+	// be messages, so a long conversation is not copied to read its end.
+	all := elements(raw)
+	if all == nil {
+		return ""
+	}
+	type message struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
 	}
-	if json.Unmarshal(raw, &msgs) != nil {
-		return ""
-	}
-	if len(msgs) > n {
-		msgs = msgs[len(msgs)-n:]
+	msgs := make([]message, 0, n)
+	for i, m := range all {
+		if i < len(all)-n {
+			if json.Unmarshal(m, &struct {
+				Role string `json:"role"`
+			}{}) != nil {
+				return ""
+			}
+			continue
+		}
+		var one message
+		if json.Unmarshal(m, &one) != nil {
+			return ""
+		}
+		msgs = append(msgs, one)
 	}
 	var b strings.Builder
 	for _, m := range msgs {
@@ -220,8 +236,11 @@ func applySpec(r *llama.Recipe, m library.Model, class string, c SpecChoice) {
 		return // tuning measured that guessing does not pay, or deployment chose it
 	}
 	method := r.Draft // a method the recipe already chose stands
-	if method == "" {
-		method = specMethod(m) // otherwise the file's own way to guess
+	switch method {
+	case "":
+		method = specMethod(m) // nothing decided: the file's own way to guess
+	case llama.DraftOwn:
+		method = "" // tuning kept the engine's own way and refused every helper
 	}
 	if method == "" {
 		if m.Pack && c.DraftN > 0 {
@@ -273,11 +292,30 @@ func (e *Engine) rememberSpec(id, class string, accept float64) {
 	}
 	specAdjust(&c, class)
 	e.state.Spec[key] = c
+	e.specDirty = true // written by housekeeping, not while the answer waits
 	e.mu.Unlock()
-	// The fold above is already in the state, so keeping is only a write of it:
-	// no copy is carried across the unlock, and a change landing in between is
-	// kept too rather than overwritten.
-	_ = e.persist()
+}
+
+// specSaveEvery is how often, at most, what the answers taught about guessing
+// ahead is written to the disk. A write rewrites the whole state with two
+// syncs, which no answer should wait for.
+const specSaveEvery = 30 * time.Second
+
+// saveSpec writes what the answers taught since the last write, once it is
+// time, or at once with force, as when Saya closes. A write that fails is
+// tried again the next time.
+func (e *Engine) saveSpec(now time.Time, force bool) {
+	e.mu.Lock()
+	due := e.specDirty && (force || now.Sub(e.specSaved) >= specSaveEvery)
+	if due {
+		e.specDirty, e.specSaved = false, now
+	}
+	e.mu.Unlock()
+	if due && e.persist() != nil {
+		e.mu.Lock()
+		e.specDirty = true
+		e.mu.Unlock()
+	}
 }
 
 // specAdjust turns the learned acceptance into a decision: poor acceptance

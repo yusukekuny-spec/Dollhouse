@@ -47,6 +47,12 @@ func (e *Engine) Match(ctx context.Context, builds []string, modelID string) (be
 	if len(list) == 0 {
 		return benchmark.MatchResult{}, errors.New("none of those builds is installed")
 	}
+	// The bench program loads the whole model, so nothing else may load,
+	// unload or tune at the same time: Match waits for the room like a load.
+	if err := e.takeRoom(ctx); err != nil {
+		return benchmark.MatchResult{}, err
+	}
+	defer e.giveRoom()
 	run := func(ctx context.Context, build, model string) (benchmark.Report, error) {
 		if err := llama.ValidateLaunchFiles(m, llama.Recipe{}); err != nil {
 			return benchmark.Report{}, err

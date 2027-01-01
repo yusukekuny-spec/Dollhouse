@@ -307,6 +307,7 @@ func (e *Engine) passShapeLimit(w http.ResponseWriter, r *http.Request, run *run
 		}
 	}
 	w.Header().Set("X-Saya-Model", id)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if shape != "" {
 		w.Header().Set("X-Saya-Shape", shape)
 	}

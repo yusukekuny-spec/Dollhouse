@@ -265,7 +265,7 @@ func (e *Engine) WriteControl() error {
 		return err
 	}
 	_, err = f.Write(b)
-	err = errors.Join(err, f.Chmod(0o600), f.Close())
+	err = errors.Join(err, f.Chmod(0o600), f.Sync(), f.Close()) // on the disk before it takes the old one's place
 	if err == nil {
 		err = os.Rename(f.Name(), e.Home.control())
 	}
@@ -288,6 +288,7 @@ func (e *Engine) RemoveControl() {
 // Running is the Saya that runs on this computer with the same folder.
 type Running struct {
 	Address string
+	Version string // once WindowAddress has asked; "" for a Saya before 0.10.1
 	secret  string
 }
 
@@ -301,7 +302,7 @@ func FindRunning(home Home) (*Running, error) {
 	if err := json.Unmarshal(b, &c); err != nil || c.Address == "" || c.Secret == "" {
 		return nil, errors.New("the control file is damaged")
 	}
-	return &Running{c.Address, c.Secret}, nil
+	return &Running{Address: c.Address, secret: c.Secret}, nil
 }
 
 var controlClient = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
@@ -330,10 +331,11 @@ func (r *Running) WindowAddress(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var v struct{ Address string }
+	var v struct{ Address, Version string }
 	if json.Unmarshal(b, &v) != nil || !strings.HasPrefix(v.Address, r.Address+"/open?c=") {
 		return "", errors.New("Saya gave no address for its window")
 	}
+	r.Version = v.Version
 	return v.Address, nil
 }
 

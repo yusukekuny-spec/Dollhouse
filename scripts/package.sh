@@ -1,8 +1,9 @@
 #!/bin/sh
-# Makes Saya.tar.gz, the one file that users download: Saya with a ready
-# Caldera behind it, so that no user has to compile anything. The archive keeps
-# the permission to run, which a program downloaded on its own loses, so the
-# same double click works on every desktop.
+# Makes Saya.tar.gz: Saya with a ready Caldera behind it, so that its users
+# do not have to compile anything. The archive keeps the permission to run,
+# which a program downloaded on its own loses, so the same double click works
+# on every desktop. No release publishes it at present: releases ship the
+# AppImage and the CachyOS package, which build Caldera on the computer.
 #   scripts/package.sh CALDERA_FOLDER "gfx1030 gfx1100" dist
 # CALDERA_FOLDER is a checkout of the commit named in internal/basalt/basalt.go
 # in which ./scripts/install.sh --arch "gfx1030;gfx1100" --models

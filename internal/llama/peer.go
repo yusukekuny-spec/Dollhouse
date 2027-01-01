@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -35,6 +36,10 @@ func DialEngine(ctx context.Context, _ string, address string) (net.Conn, error)
 	}
 	return conn, nil
 }
+
+// LocalClient talks to engines on this computer, only over sockets that
+// DialEngine has checked, and ignores proxy settings.
+var LocalClient = &http.Client{Transport: &http.Transport{DialContext: DialEngine, DisableKeepAlives: true}}
 
 // A dual-stack listener can accept IPv4 through a mapped IPv6 address.
 // Linux prints each 32-bit word in native byte order in procfs.

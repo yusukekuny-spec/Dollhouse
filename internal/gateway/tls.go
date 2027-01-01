@@ -27,10 +27,11 @@ const AuthorityFile = "authority.pem"
 
 // certificates renews the certificate while the server runs, which may be for years.
 type certificates struct {
-	dir     string
-	mu      sync.Mutex
-	pair    *tls.Certificate
-	checked time.Time
+	dir      string
+	replaced func(why string) // told when the authority had to be made anew
+	mu       sync.Mutex
+	pair     *tls.Certificate
+	checked  time.Time
 }
 
 func (c *certificates) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
@@ -39,7 +40,7 @@ func (c *certificates) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	if c.pair != nil && time.Since(c.checked) < time.Hour {
 		return c.pair, nil
 	}
-	cert, key, err := Certificate(c.dir)
+	cert, key, err := Certificate(c.dir, c.replaced)
 	if err == nil {
 		var pair tls.Certificate
 		if pair, err = tls.LoadX509KeyPair(cert, key); err == nil {
@@ -53,21 +54,23 @@ func (c *certificates) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 }
 
 // Renewing gives a server the certificate in dir, renewed while it runs, for
-// tls.Config.GetCertificate.
-func Renewing(dir string) func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-	return (&certificates{dir: dir}).get
+// tls.Config.GetCertificate. replaced, when not nil, is told whenever the
+// authority had to be made anew, so the user can be told which file changed.
+func Renewing(dir string, replaced func(why string)) func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	return (&certificates{dir: dir, replaced: replaced}).get
 }
 
 // Certificate returns the server's certificate and key files. It makes them on
 // first use and again when they are about to end or the server's addresses
 // changed. The authority stays the same, so other computers keep trusting it,
 // and so does the server's key, so a computer that pinned it keeps trusting it.
-func Certificate(dir string) (cert, key string, err error) {
+// replaced, when not nil, is told why an existing authority had to be made anew.
+func Certificate(dir string, replaced func(why string)) (cert, key string, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", "", err
 	}
 	cert, key = filepath.Join(dir, "server.pem"), filepath.Join(dir, "server.key")
-	ca, caKey, err := authority(dir)
+	ca, caKey, err := authority(dir, replaced)
 	if err != nil {
 		return "", "", err
 	}
@@ -134,53 +137,99 @@ func KeyPin(dir string) (string, error) {
 	return "sha256//" + base64.StdEncoding.EncodeToString(sum[:]), nil
 }
 
-// Only authorize this host's local addresses, never entire LANs.
+// privateRanges are all the authority may vouch for besides this computer's
+// names: loopback, the private ranges and the shared range that VPNs such as
+// Tailscale use. Whole ranges, so that a new address from Wi-Fi, a VPN or a
+// bridge needs no new authority, and still never a public address.
+var privateRanges = func() []*net.IPNet {
+	var out []*net.IPNet
+	for _, s := range []string{"127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"} {
+		_, n, _ := net.ParseCIDR(s)
+		out = append(out, n)
+	}
+	return out
+}()
+
+// hostScope is what a new authority may vouch for: this computer's names, and
+// the private address ranges, never public ones.
 func hostScope() ([]string, []*net.IPNet) {
 	names := []string{"localhost"}
 	if h := hostname(); h != "localhost" && plainName.MatchString(h) {
 		names = append(names, h)
 	}
-	var ranges []*net.IPNet
-	for _, ip := range append([]net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}, Addresses()...) {
-		if !ip.IsLoopback() && !ip.IsPrivate() && !(ip.To4() != nil && ip.To4()[0] == 100 && ip.To4()[1]&0xc0 == 64) {
-			continue
-		}
-		if v4 := ip.To4(); v4 != nil {
-			ip = v4
-		}
-		bits := len(ip) * 8
-		ranges = append(ranges, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+	ranges := make([]*net.IPNet, len(privateRanges))
+	for i, r := range privateRanges {
+		ranges[i] = &net.IPNet{IP: slices.Clone(r.IP), Mask: slices.Clone(r.Mask)}
 	}
 	return names, ranges
 }
 
-func sameScope(ca *x509.Certificate, names []string, ranges []*net.IPNet) bool {
-	if ca == nil || !ca.IsCA || !ca.PermittedDNSDomainsCritical ||
-		!slices.Equal(ca.PermittedDNSDomains, names) || len(ca.PermittedIPRanges) != len(ranges) {
-		return false
+// inPrivate says whether every address of r lies in one of the private ranges.
+func inPrivate(r *net.IPNet) bool {
+	ones, bits := r.Mask.Size()
+	return bits > 0 && slices.ContainsFunc(privateRanges, func(p *net.IPNet) bool {
+		pOnes, pBits := p.Mask.Size()
+		return pBits == bits && ones >= pOnes && p.Contains(r.IP)
+	})
+}
+
+// misfit says why a stored authority cannot stay, or "" when it can: it must
+// be limited to this computer's names and to private addresses, and cover the
+// names and private addresses this computer has now.
+func misfit(ca *x509.Certificate, names []string) string {
+	switch {
+	case ca == nil || !ca.IsCA:
+		return "could not be read"
+	case !ca.PermittedDNSDomainsCritical || len(ca.PermittedDNSDomains) == 0 || len(ca.PermittedIPRanges) == 0:
+		return "had no limits, so it could vouch for any web site"
 	}
-	for _, want := range ranges {
-		if !slices.ContainsFunc(ca.PermittedIPRanges, func(have *net.IPNet) bool {
-			return want.String() == have.String()
-		}) {
-			return false
+	for _, d := range ca.PermittedDNSDomains {
+		if !slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, d) }) {
+			return "vouched for names other than this computer's"
 		}
 	}
-	return true
+	if slices.ContainsFunc(ca.PermittedIPRanges, func(r *net.IPNet) bool { return !inPrivate(r) }) {
+		return "vouched for addresses outside the private ranges"
+	}
+	for _, n := range names {
+		if !slices.ContainsFunc(ca.PermittedDNSDomains, func(d string) bool { return underDomain(n, d) }) {
+			return "did not cover this computer's name " + n
+		}
+	}
+	for _, ip := range append([]net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}, Addresses()...) {
+		if v4 := ip.To4(); v4 != nil {
+			ip = v4
+		}
+		if inPrivate(&net.IPNet{IP: ip, Mask: net.CIDRMask(len(ip)*8, len(ip)*8)}) &&
+			!slices.ContainsFunc(ca.PermittedIPRanges, func(r *net.IPNet) bool { return r.Contains(ip) }) {
+			return "did not cover this computer's address " + ip.String()
+		}
+	}
+	return ""
 }
 
 const authorityLife = 2 // years
 
 var plainName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?)*$`)
 
-func authority(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
+func authority(dir string, replaced func(why string)) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	names, ranges := hostScope()
 	cert, key := filepath.Join(dir, AuthorityFile), filepath.Join(dir, "authority.key")
+	// Replace an authority that is unlimited, too wide, or no longer covers this
+	// computer. The server key is kept either way, for pinned clients.
+	why := ""
 	if pair, err := tls.LoadX509KeyPair(cert, key); err == nil {
-		// Replace unrestricted and subnet-wide authorities. Keep the server key for pinned clients.
-		if k, ok := pair.PrivateKey.(*ecdsa.PrivateKey); ok && sameScope(pair.Leaf, names, ranges) && time.Now().AddDate(0, 0, 30).Before(pair.Leaf.NotAfter) {
+		k, ok := pair.PrivateKey.(*ecdsa.PrivateKey)
+		switch why = misfit(pair.Leaf, names); {
+		case why == "" && !ok:
+			why = "could not be read"
+		case why == "" && !time.Now().AddDate(0, 0, 30).Before(pair.Leaf.NotAfter):
+			why = "was about to end"
+		case why == "":
 			return pair.Leaf, k, nil
 		}
+	} else if _, err := os.Stat(cert); err == nil {
+		why = "could not be read"
 	}
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -198,6 +247,9 @@ func authority(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	}
 	if err := writePair(cert, key, der, k); err != nil {
 		return nil, nil, err
+	}
+	if why != "" && replaced != nil {
+		replaced(why)
 	}
 	ca, err := x509.ParseCertificate(der)
 	return ca, k, err

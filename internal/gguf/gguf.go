@@ -89,9 +89,20 @@ func wanted(key string) bool {
 }
 
 type reader struct {
-	r   *bufio.Reader
-	n   uint64
-	err error
+	r    *bufio.Reader
+	n    uint64 // bytes read so far
+	size uint64 // of the whole file
+	err  error
+}
+
+// fits says whether n more bytes are left in the file, and makes it an error
+// when they are not, so that a damaged count is refused at once instead of
+// being read on to the end of a file of many gigabytes.
+func (r *reader) fits(n uint64) bool {
+	if r.err == nil && n > r.size-min(r.n, r.size) {
+		r.err = errors.New("the file is damaged (a count is larger than the file)")
+	}
+	return r.err == nil
 }
 
 func (r *reader) bytes(p []byte) {
@@ -103,7 +114,7 @@ func (r *reader) bytes(p []byte) {
 }
 
 func (r *reader) skip(n uint64) {
-	if r.err == nil {
+	if r.fits(n) {
 		var c int64
 		c, r.err = io.CopyN(io.Discard, r.r, int64(n))
 		r.n += uint64(c)
@@ -129,6 +140,7 @@ func (r *reader) lengthUpTo(most uint64) uint64 {
 	if r.err == nil && n > most {
 		r.err = errors.New("the file is damaged (a text is too long)")
 	}
+	r.fits(n)
 	return n
 }
 
@@ -173,6 +185,9 @@ func (r *reader) value(kind uint32, keep bool) any {
 			r.err = errors.New("the file is damaged (an unknown kind of list)")
 			return nil
 		}
+		if !r.fits(count * 8) { // each text starts with its length
+			return nil
+		}
 		for i := uint64(0); i < count && r.err == nil; i++ {
 			r.skip(r.length())
 		}
@@ -214,7 +229,7 @@ func readPart(path string) (part, error) {
 		return p, errors.New("expected a regular GGUF file")
 	}
 	p.size = uint64(st.Size())
-	r := &reader{r: bufio.NewReaderSize(f, 1<<20)}
+	r := &reader{r: bufio.NewReaderSize(f, 1<<20), size: p.size}
 	var magic [4]byte
 	r.bytes(magic[:])
 	if r.err != nil || string(magic[:]) != "GGUF" {

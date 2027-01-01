@@ -50,6 +50,9 @@ func (e *Engine) planLeaseLocked(vram, ram int) *leasePlan {
 	if ram > 0 {
 		for _, l := range e.leases {
 			budget = max(0, budget-l.RAM)
+			if e.sharedLocked(e.leaseCardLocked(l)) { // graphics memory that is the computer's own
+				budget = max(0, budget-l.VRAM)
+			}
 		}
 		if ram > budget {
 			return nil
@@ -75,7 +78,8 @@ func (e *Engine) planLeaseLocked(vram, ram int) *leasePlan {
 	// model would not cover it, there is no plan.
 	short := 0
 	if ram > 0 {
-		short = max(0, ram-int(e.computer.Memory.Available>>20))
+		// What is promised and not yet taken is not free either.
+		short = max(0, ram+e.ramOwedLocked()-int(e.computer.Memory.Available>>20))
 		reclaim := 0
 		for _, r := range models {
 			reclaim = addMemory(reclaim, r.host)

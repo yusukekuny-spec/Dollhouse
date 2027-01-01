@@ -37,7 +37,7 @@ type Recipe struct {
 	Threads  int    `json:"threads,omitempty"`
 	Batch    int    `json:"batch,omitempty"`     // pieces of a prompt read at once
 	Cache    string `json:"cache,omitempty"`     // precision of the conversation memory
-	Draft    string `json:"draft,omitempty"`     // "mtp", "dflash2", "dmtp" or "off"
+	Draft    string `json:"draft,omitempty"`     // "mtp", "dflash2", "dmtp", "off" or DraftOwn
 	DraftN   int    `json:"draft_n,omitempty"`   // words guessed ahead
 	Margin   int    `json:"margin,omitempty"`    // MiB kept free on each card
 	MoECache bool   `json:"moe_cache,omitempty"` // keep the busiest experts on the card
@@ -45,17 +45,31 @@ type Recipe struct {
 	Images   bool   `json:"images,omitempty"`
 }
 
+// DraftOwn is a Draft that was decided: the engine guesses ahead its own way,
+// with no helper model added. An empty Draft means that nothing was decided.
+const DraftOwn = "own"
+
 // Share is one card a model may use, and how much of it is promised to others.
 type Share struct {
 	Device  string
 	Reserve int // MiB
 }
 
+// Debug has llama-server write its debug messages too. They hold the text
+// of every answer, so SAYA_DEBUG=1 turns them on only to find a fault. The
+// lines Saya reads while a model loads (buffer sizes, "listening", running
+// out of memory, an unknown kind of model) are info and error messages,
+// which llama-server writes at its normal level.
+var Debug = os.Getenv("SAYA_DEBUG") != ""
+
 // Arguments are llama-server's options.
 func (r Recipe) Arguments(m library.Model, port int, cards []Share) []string {
 	a := []string{"-m", m.Path, "--alias", m.ID, "--host", "127.0.0.1", "--port", strconv.Itoa(port),
-		"--offline", "--no-ui", "--jinja", "-lv", "4", "-c", strconv.Itoa(r.Context), "-np", strconv.Itoa(max(r.Slots, 1))}
+		"--offline", "--no-ui", "--jinja", "-c", strconv.Itoa(r.Context), "-np", strconv.Itoa(max(r.Slots, 1))}
 	add := func(s ...string) { a = append(a, s...) }
+	if Debug {
+		add("-lv", "4")
+	}
 	if r.Slots > 1 {
 		add("-kvu") // the conversations share one pool of memory
 	}
@@ -123,6 +137,7 @@ type Process struct {
 	stop   func() // for a server that was not started as cmd
 	cmd    *exec.Cmd
 	done   chan struct{}
+	ending sync.Once // Stop runs once; a second call waits for the first
 
 	mu     sync.Mutex
 	loaded bool
@@ -513,29 +528,41 @@ func Attach(engine, url, key string, stop func()) *Process {
 // stopWait is how long a server may take to stop cleanly before it is killed.
 const stopWait = 30 * time.Second
 
-// Stop ends the server and waits until its memory is free.
-func (p *Process) Stop() {
+// Stop ends the server and waits until its memory is free. It can be called
+// more than once, also at the same time.
+func (p *Process) Stop() { p.ending.Do(p.end) }
+
+func (p *Process) end() {
 	if p.stop != nil {
 		p.stop()
 		return
 	}
-	syscall.Kill(-p.cmd.Process.Pid, syscall.SIGTERM)
+	// Once the server has ended and been collected, its number may go to
+	// another program, which must not be hit.
+	signal := func(s syscall.Signal) {
+		select {
+		case <-p.done:
+		default:
+			syscall.Kill(-p.cmd.Process.Pid, s)
+		}
+	}
+	signal(syscall.SIGTERM)
 	select {
 	case <-p.done:
 	case <-time.After(stopWait): // Caldera's clean stop waits for its engine to hand back the card's memory
-		syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+		signal(syscall.SIGKILL)
 		<-p.done
 	}
 }
 
 var client = &http.Client{
-	Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+	Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
 // Health probes carry no secrets. Use a separate connection pool for model requests.
 var inferenceClient = &http.Client{
-	Transport: &http.Transport{DialContext: DialEngine, MaxIdleConnsPerHost: 8, IdleConnTimeout: time.Minute},
+	Transport:     &http.Transport{DialContext: DialEngine, MaxIdleConnsPerHost: 8, IdleConnTimeout: time.Minute},
 	CheckRedirect: client.CheckRedirect,
 }
 

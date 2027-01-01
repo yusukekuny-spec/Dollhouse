@@ -18,9 +18,6 @@ import (
 	"dollhouse/engine/internal/fault"
 )
 
-// LocalClient talks to engines on this computer. It ignores proxy settings.
-var LocalClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
-
 // Download fetches a file and keeps it only if its fingerprint is right.
 func Download(ctx context.Context, url, dest, sha string) error {
 	// A slow line is fine; a server that stops sending is not.

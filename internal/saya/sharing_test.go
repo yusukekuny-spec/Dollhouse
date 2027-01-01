@@ -20,9 +20,15 @@ import (
 )
 
 // When the list of cards comes back shorter between two looks, Lease must say
-// so, and must not stop with the engine's lock held.
+// so, and must not stop with the engine's lock held. Lease looks at the cards
+// once before its first plan, so the second look comes after it had to
+// unload a model to make room.
 func TestShorterCardListDoesNotLockSaya(t *testing.T) {
 	e := newEngine(t, rx7900xtx)
+	give(t, e, qwenGGUF)
+	if err := e.Load(ggufID); err != nil {
+		t.Fatal(err)
+	}
 	useKnobs(t, knobs{CardsOnce: true})
 	type answer struct {
 		err   error
@@ -32,7 +38,7 @@ func TestShorterCardListDoesNotLockSaya(t *testing.T) {
 	go func() {
 		var a answer
 		defer func() { a.panic = recover(); done <- a }()
-		_, a.err = e.Lease(context.Background(), "aria", 4000, 0, time.Minute)
+		_, a.err = e.Lease(context.Background(), "aria", 12000, 0, time.Minute)
 	}()
 	select {
 	case a := <-done:
@@ -46,7 +52,7 @@ func TestShorterCardListDoesNotLockSaya(t *testing.T) {
 			t.Fatal("the engine's lock is still held")
 		}
 		e.mu.Unlock()
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Error("Lease did not return and the engine's lock is held")
 		e.mu.Unlock() // only so that the test can end
 		<-done

@@ -9,10 +9,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"dollhouse/engine/internal/basalt"
 	"dollhouse/engine/internal/gguf"
 	"dollhouse/engine/internal/library"
 	"dollhouse/engine/internal/llama"
@@ -201,6 +205,7 @@ func TestRememberSpecSurvivesARestart(t *testing.T) {
 	if chat1.At.IsZero() {
 		t.Error("the learning has no time")
 	}
+	e.saveSpec(time.Now(), true) // as Close does
 	s, err := e.Home.load()
 	if err != nil {
 		t.Fatal(err)
@@ -387,4 +392,157 @@ func TestHoldWithoutKindDoesNotGuess(t *testing.T) {
 
 func ggInfo(arch string) gguf.Info {
 	return gguf.Info{Arch: arch, ContextMax: 262144}
+}
+
+// tunedWithoutHelper keeps a tuning that tried DFlash 2 on the pack and kept
+// the starting settings, as a finished tuning does when its answers got worse.
+func tunedWithoutHelper(e *Engine, m library.Model, trials bool) {
+	start := e.plain(m)
+	rec := Record{At: time.Now(), Goal: "balanced", Best: start,
+		Confidence: "When measured in turns, no change was at least 3% faster, so nothing was changed"}
+	if trials {
+		rec.Trials = []Trial{{Label: "Starting settings", Kept: true, Uses: start},
+			{Label: "Guessing ahead with DFlash 2", Note: "Faster or slower, but its answers got worse, so it was not kept"}}
+	}
+	e.mu.Lock()
+	e.state.Tuned[e.tuneKeyLocked(m)] = rec
+	e.mu.Unlock()
+}
+
+func askAsModule(t *testing.T, e *Engine) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	body := `{"model":"` + packID + `","messages":[{"role":"user","content":"hello there"}]}`
+	e.pass(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)), Module{ID: "aria", Priority: 1})
+	if w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+// Tuning measured DFlash 2 on this pack and kept none of the helpers. A
+// module's request that loads the pack does not add --drafter dflash2,
+// although the kept recipe, as saved by every Saya so far, leaves the
+// choice empty (L1-H2).
+func TestRequestKeepsTheHelperThatTuningRefusedOff(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	useKnobs(t, knobs{ReplyMS: 5})
+	give(t, e, qwenPack)
+	m, _, ok := e.model(packID)
+	if !ok {
+		t.Fatal("no pack")
+	}
+	tunedWithoutHelper(e, m, true)
+	askAsModule(t, e)
+	all := started(t)
+	if len(all) == 0 {
+		t.Fatal("the pack never started")
+	}
+	if last := all[len(all)-1]; slices.Contains(last, "--drafter") {
+		t.Errorf("tuning refused every helper for this pack, yet a module's request loads it with one: %v", last)
+	}
+}
+
+// A tuning that stopped before it compared the helpers decided nothing, so
+// the request's kind still chooses how the pack guesses ahead.
+func TestUnfinishedTuningLeavesTheHelperToTheRequest(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	useKnobs(t, knobs{ReplyMS: 5})
+	give(t, e, qwenPack)
+	m, _, _ := e.model(packID)
+	tunedWithoutHelper(e, m, false)
+	askAsModule(t, e)
+	all := started(t)
+	if len(all) == 0 || !has(all[len(all)-1], "--drafter", "dflash2") {
+		t.Errorf("with nothing decided by tuning, the request's kind does not choose DFlash 2: %v", all)
+	}
+}
+
+// A load that fails with a helper for guessing ahead is tried once without it.
+func TestLoadThatFailsWithAHelperIsTriedWithoutIt(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	useKnobs(t, knobs{ReplyMS: 5, D2Late: 1}) // every start with dflash2 refuses
+	give(t, e, qwenPack)
+	askAsModule(t, e)
+	all := started(t)
+	if len(all) == 0 || slices.Contains(all[len(all)-1], "--drafter") {
+		t.Errorf("the pack was not started again without its helper: %v", all)
+	}
+	e.mu.Lock()
+	broken := e.packFaultLocked()
+	e.mu.Unlock()
+	if broken != "" {
+		t.Errorf("a start that failed only with the helper made Caldera count as not working: %s", broken)
+	}
+}
+
+// The memory a GGUF file needs counts its helper model when the recipe loads it.
+func TestNeedCountsTheHelperModel(t *testing.T) {
+	helper := filepath.Join(t.TempDir(), "dflash2-helper.gguf")
+	if err := os.WriteFile(helper, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(helper, 1900<<20); err != nil {
+		t.Fatal(err)
+	}
+	m := library.Model{ID: "x", Draft: helper, Info: gguf.Info{Size: 20 << 30}}
+	plain, with := needMiB(m, llama.Recipe{}), needMiB(m, llama.Recipe{Draft: "dflash2", DraftN: 4})
+	if with-plain != 1900 {
+		t.Errorf("the helper adds %d MiB, want its 1900", with-plain)
+	}
+	if own := needMiB(m, llama.Recipe{Draft: llama.DraftOwn}); own != plain {
+		t.Errorf("a recipe without the helper counts %d MiB, want %d", own, plain)
+	}
+}
+
+// Basalt and Caldera are given no drafter for a recipe that keeps their own way.
+func TestOwnWayGivesTheEngineNoDrafter(t *testing.T) {
+	for _, d := range []string{"", llama.DraftOwn} {
+		a := basalt.Arguments(llama.Recipe{Draft: d, Context: 8192}, library.Model{Path: "/m.basalt", ID: "m"}, 1, 0, 0, "/k")
+		if slices.Contains(a, "--drafter") || slices.Contains(a, "--spec") {
+			t.Errorf("Draft %q gives %v", d, a)
+		}
+	}
+}
+
+// specOnDisk is what saya.json holds about one model and kind of request.
+func specOnDisk(t *testing.T, e *Engine, model, class string) SpecChoice {
+	t.Helper()
+	b, err := os.ReadFile(e.Home.file())
+	if os.IsNotExist(err) {
+		return SpecChoice{} // nothing was written yet
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := parseState(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.Spec[specKey(model, class)]
+}
+
+// What the answers teach about guessing ahead is kept in memory and written
+// by housekeeping at most every 30 seconds, and when Saya closes, never while
+// an answer holds its turn (L4-M4).
+func TestLearnedAnswersAreWrittenByHousekeeping(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	for range 5 {
+		e.rememberSpec("some-model", "chat", 0.7) // what learn does after one answer
+		if n := specOnDisk(t, e, "some-model", "chat").Samples; n > 0 {
+			t.Fatalf("saya.json was written inside the request: it holds %d answers", n)
+		}
+	}
+	e.saveSpec(time.Now(), false)
+	if n := specOnDisk(t, e, "some-model", "chat").Samples; n != 5 {
+		t.Errorf("housekeeping wrote %d of the 5 answers", n)
+	}
+	e.rememberSpec("some-model", "chat", 0.7)
+	e.saveSpec(time.Now(), false) // less than 30 seconds later
+	if n := specOnDisk(t, e, "some-model", "chat").Samples; n != 5 {
+		t.Errorf("housekeeping wrote again within 30 seconds: %d answers", n)
+	}
+	e.Close()
+	if n := specOnDisk(t, e, "some-model", "chat").Samples; n != 6 {
+		t.Errorf("after Close saya.json holds %d answers, want 6", n)
+	}
 }
