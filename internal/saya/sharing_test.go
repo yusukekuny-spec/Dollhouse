@@ -48,10 +48,18 @@ func TestShorterCardListDoesNotLockSaya(t *testing.T) {
 		if a.err == nil || !strings.Contains(a.err.Error(), "not seen any more") {
 			t.Errorf("memory was promised on a card that is not seen any more: %v", a.err)
 		}
-		if !e.mu.TryLock() {
+		// When Lease gives up it loads the model it moved out of the way
+		// again, in the background, and that load takes the lock for a
+		// moment; a lock Lease left held would stay held.
+		if !waitFor(5*time.Second, func() bool {
+			if !e.mu.TryLock() {
+				return false
+			}
+			e.mu.Unlock()
+			return true
+		}) {
 			t.Fatal("the engine's lock is still held")
 		}
-		e.mu.Unlock()
 	case <-time.After(10 * time.Second):
 		t.Error("Lease did not return and the engine's lock is held")
 		e.mu.Unlock() // only so that the test can end
