@@ -1,4 +1,4 @@
-# Saya 0.11.0 · Module readiness
+# Saya 0.11.1 · Module readiness
 
 ## Decision
 
