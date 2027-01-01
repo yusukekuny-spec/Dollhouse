@@ -288,6 +288,9 @@ func serveBound(home saya.Home, port int, network bool, bind, from string, windo
 		logs.Print(note)
 	}
 	e.Address = address
+	if self, err := os.Executable(); err == nil && oldCopy(self) != nil {
+		e.OfferOldCopy(func() error { return removeOldCopy(self) })
+	}
 	if err := e.WriteControl(); err != nil {
 		return err
 	}

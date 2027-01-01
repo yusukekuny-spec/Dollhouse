@@ -27,7 +27,11 @@ func TestStallsMeanWhatTheySay(t *testing.T) {
 	}
 	st := stallsNow(monitor.Pressure{CPU: monitor.Resource{SomeAvg10: 40}})
 	if !st.Excessive || st.Critical {
-		t.Errorf("heavy CPU stalls should reduce concurrency without refusing allocations: %+v", st)
+		t.Errorf("heavy CPU stalls should hold tuning back without refusing allocations: %+v", st)
+	}
+	st = stallsNow(monitor.Pressure{CPU: monitor.Resource{SomeAvg10: 90}, IO: monitor.Resource{SomeAvg10: 90, FullAvg10: 90}})
+	if st.Short || st.Critical {
+		t.Errorf("a busy disk and processor were taken for a lack of memory: %+v", st)
 	}
 	st = stallsNow(monitor.Pressure{Memory: monitor.Resource{FullAvg10: 20}})
 	if !st.Critical || !st.Excessive {
@@ -117,7 +121,7 @@ func TestStallsReduceConcurrency(t *testing.T) {
 	e.mu.Lock()
 	e.running[ggufID].used = time.Now().Add(-time.Minute) // the one used longest ago
 	e.mu.Unlock()
-	pinPressure(t, monitor.Pressure{CPU: monitor.Resource{SomeAvg10: 40}})
+	pinPressure(t, monitor.Pressure{Memory: monitor.Resource{SomeAvg10: 40}})
 	e.housekeeping()
 	if !waitFor(10*time.Second, func() bool {
 		e.mu.Lock()
@@ -129,7 +133,7 @@ func TestStallsReduceConcurrency(t *testing.T) {
 	e.mu.Lock()
 	left, said := len(e.running), false
 	for _, ev := range e.events {
-		if strings.Contains(ev.Text, "stalling") {
+		if strings.Contains(ev.Text, "waiting for memory") {
 			said = true
 		}
 	}
@@ -139,5 +143,67 @@ func TestStallsReduceConcurrency(t *testing.T) {
 	}
 	if !said {
 		t.Error("the user was not told why the model was unloaded")
+	}
+}
+
+// Loading a model keeps the disk busy, and a large one fills the memory. The
+// only model stays through both, whatever the computer reports, so that the
+// answer after the next question does not wait for another load.
+func TestTheOnlyModelStaysThroughStalls(t *testing.T) {
+	for name, p := range map[string]monitor.Pressure{
+		"full card": {}, // the model fills the card, and nothing waits
+		"disk":      {IO: monitor.Resource{SomeAvg10: 90, FullAvg10: 90}},
+		"processor": {CPU: monitor.Resource{SomeAvg10: 90}},
+		"memory":    {Memory: monitor.Resource{SomeAvg10: 90, FullAvg10: 90}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEngine(t, rx7900xtx)
+			useKnobs(t, knobs{ReplyMS: 50})
+			give(t, e, qwenGGUF, qwenPack)
+			r, err := e.hold(e.ctx, ggufID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pinPressure(t, p)
+			e.mu.Lock()
+			for i := range e.devices {
+				e.devices[i].Free = 100 // the model has the rest
+			}
+			e.mu.Unlock()
+			e.housekeeping()
+			e.release(r) // the answer is complete
+			for i := 0; i < 2*pressureLimits.CritTicks; i++ {
+				e.housekeeping()
+			}
+			e.mu.Lock()
+			still, struggling := e.running[ggufID] == r && r.state == "ready", e.struggling
+			e.mu.Unlock()
+			if !still {
+				t.Error("the only model was unloaded after its answer")
+			}
+			if struggling != (name == "memory") {
+				t.Errorf("new models refused: %v", struggling)
+			}
+		})
+	}
+}
+
+// With two models loaded, a busy disk costs neither of them.
+func TestABusyDiskKeepsEveryModel(t *testing.T) {
+	e := newEngine(t, rx7900xtx)
+	useKnobs(t, knobs{ReplyMS: 50})
+	give(t, e, qwenGGUF, qwenPack)
+	for _, id := range []string{ggufID, packID} {
+		if err := e.Load(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pinPressure(t, monitor.Pressure{IO: monitor.Resource{SomeAvg10: 90, FullAvg10: 90}})
+	e.housekeeping()
+	e.housekeeping()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.running) != 2 {
+		t.Errorf("expected both models still loaded, found %d", len(e.running))
 	}
 }

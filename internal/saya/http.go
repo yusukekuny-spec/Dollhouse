@@ -41,6 +41,8 @@ type Snapshot struct {
 	Address string `json:"address"`
 	Folder  string `json:"folder"`
 	Ready   bool   `json:"ready"`
+	// OldCopy is true while an earlier, downloaded Saya is still in the menu.
+	OldCopy bool `json:"old_copy,omitempty"`
 	// Beginning is true while the first model is being set up.
 	Beginning bool          `json:"beginning"`
 	Builds    []buildView   `json:"builds"`
@@ -180,7 +182,7 @@ func (e *Engine) Snapshot() Snapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := Snapshot{Version: Version, Address: e.Address, Folder: string(e.Home), Beginning: e.state.Unfinished != "", Settings: e.state.Settings,
-		Energy: e.energyViewLocked(), Warm: e.warm,
+		Energy: e.energyViewLocked(), Warm: e.warm, OldCopy: e.oldCopy != nil && !e.state.KeepOldCopy,
 		Models: []modelView{}, Modules: []moduleView{}, Leases: []lease{}, Jobs: []Job{}, Builds: []buildView{}, Catalog: []catalogView{},
 		Events: append([]Event{}, e.events...), Warnings: append([]string{}, e.computer.Warnings...), Unfit: e.unfitViewsLocked(), Engines: e.engineViewsLocked(), Pending: e.state.Pending}
 	choice := basalt.Choose(e.computer)
@@ -796,6 +798,11 @@ func (e *Engine) ForUser(quit func()) http.Handler {
 		default:
 			e.background(func() { e.AnswerPending(true) })
 			done(w, nil)
+		}
+	})
+	api("POST /api/oldcopy", func(w http.ResponseWriter, r *http.Request) {
+		if b, ok := read[struct{ Remove bool }](w, r); ok {
+			done(w, e.AnswerOldCopy(b.Remove))
 		}
 	})
 	api("POST /api/get", func(w http.ResponseWriter, r *http.Request) {

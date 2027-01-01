@@ -68,7 +68,7 @@ Paste this block into Bash to download the package, verify its checksum, install
 <details>
 <summary>Older shortcuts, automatic startup and removal</summary>
 
-**Upgrading from a Chromium shortcut?** Choose **Quit Saya**, then unpin the old shortcut. After installation, launch `/usr/bin/saya` and pin the new window. If the menu still opens an older Saya that you once downloaded, quit it and remove its copy: `rm -f ~/.local/bin/saya ~/.local/share/applications/io.github.yusukekuny_spec.Saya.desktop ~/.local/share/applications/saya.desktop`. The packaged menu entry then opens `/usr/bin/saya`.
+**Upgrading from a Chromium shortcut?** Choose **Quit Saya**, then unpin the old shortcut. After installation, launch `/usr/bin/saya` and pin the new window. If the menu shows Saya twice, or still opens an older Saya that you once downloaded, open `/usr/bin/saya` and choose **Remove it** on **Home**. Saya 0.11.0 and older do not offer that: quit Saya and remove the copy yourself with `rm -f ~/.local/bin/saya ~/.local/share/applications/io.github.yusukekuny_spec.Saya.desktop ~/.local/share/applications/saya.desktop`. Your models and settings stay either way. The packaged menu entry then opens `/usr/bin/saya`.
 
 To run at login, quit Saya and run `systemctl --user enable --now saya.service`. To remove the package, stop and disable the service if enabled, then run `sudo pacman -R saya-cachyos`.
 

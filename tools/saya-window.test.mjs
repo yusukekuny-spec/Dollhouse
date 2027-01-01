@@ -169,6 +169,14 @@ test("the goals say what this computer gets", () => {
   assert.match(html, /Up to eight modules/);
 });
 
+test("the first page offers to remove an earlier Saya, until it is answered", () => {
+  const w = load();
+  w.run('view = "overview"; S = { old_copy: true }');
+  assert.match(w.run("oldCopy()"), /An earlier Saya is still in your menu.*Keep it.*Remove it/s);
+  w.run("S.old_copy = false");
+  assert.equal(w.run("oldCopy()"), "");
+});
+
 test("the window asks before a large second download, and offers a newer engine", () => {
   const w = load();
   w.run('S = { jobs: [], tuning: null, settings: {}, pending: { name: "Qwen4", variant: "Q4<", engine: "llama.cpp", download: 29e9, why: "it <b>stopped" }, engines: [{ id: "caldera", name: "Caldera", version: "abc", newer: "def", before: "old" }, { id: "llama", name: "llama.cpp", version: "b1", newer: "b2", refused: true }] }');

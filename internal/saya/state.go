@@ -119,6 +119,8 @@ type State struct {
 	// request: see spec.go. Empty until an engine says how its guesses did.
 	Spec map[string]SpecChoice `json:"spec,omitempty"`
 	Last string                `json:"last"` // model to load again at start
+	// KeepOldCopy says that the user keeps the Saya they once downloaded; see oldcopy.go.
+	KeepOldCopy bool `json:"keep_old_copy,omitempty"`
 }
 
 // firstSleep is how many idle minutes a new install waits before it unloads a

@@ -63,7 +63,7 @@ undervolt or change how a card is driven.
 - **32 GB of system memory, and the desktop lives on it.** Keep the system
   responsive: the energy and background modes unload idle models sooner,
   and the pressure readings (PSI) pause background tuning during memory
-  stalls and refuse new model loads while critical stalls persist, so a busy
+  stalls and refuse new model loads while critical memory stalls persist, so a busy
   desktop is never traded for a benchmark.
 - **6 cores, 12 threads** (Ryzen 5 5500): fewer threads than this machine;
   for llama.cpp files that spill, tuning measures the thread counts that

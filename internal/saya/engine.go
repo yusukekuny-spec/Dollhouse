@@ -123,6 +123,7 @@ type Engine struct {
 	tuneMisses   int             // automatic tunings in a row that gave way to a request
 	unknown      map[string]bool // model names programs asked for that Saya does not have
 	waiting      bool            // the user was told tuning waits for memory pressure
+	oldCopy      func() error    // removes an earlier Saya from the user's folders; nil when there is none
 	struggling   bool            // critical stalls held: new models and promises are refused
 	critStreak   int             // critical readings in a row
 	critCalm     int             // calm readings in a row, while struggling
@@ -1811,16 +1812,24 @@ func (e *Engine) housekeeping() {
 			e.noteLocked("note", "The computer is calm enough again, so Saya is taking requests.")
 		}
 	}
-	// While the computer stalls badly, concurrency comes down: one idle model
+	// While programs wait for memory, concurrency comes down: one idle model
 	// goes per pass, the one used longest ago, so that replies never hurry.
+	// The only model stays: the next question would just load it again.
 	var free string
-	if st.Excessive {
+	if st.Short {
+		loaded := 0
 		for _, r := range e.running {
+			if r.state == "ready" || r.state == "loading" {
+				loaded++
+			}
 			if r.state == "ready" && r.busy == 0 && (e.tuning == nil || e.tuning.model != r.id) {
 				if free == "" || r.used.Before(e.running[free].used) {
 					free = r.id
 				}
 			}
+		}
+		if loaded < 2 {
+			free = ""
 		}
 	}
 	e.mu.Unlock()
@@ -1839,7 +1848,7 @@ func (e *Engine) housekeeping() {
 	if tune != "" {
 		e.Tune(tune, true)
 	} else {
-		id, why := free, "because the computer is stalling and Saya keeps fewer models loaded"
+		id, why := free, "because programs are waiting for memory and Saya keeps fewer models loaded"
 		if id == "" {
 			id, why = sleepy, "because nobody used it for a while"
 		}

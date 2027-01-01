@@ -297,7 +297,7 @@ function fillSaya() {
   const say = wait ? `Starting ${esc(wait.name)}. This can take a minute.` : S.tuning?.update ? `Testing ${esc(S.tuning.name)}. ${S.tuning.auto ? "You can use Saya at any time." : "Requests wait until it is done."}` : S.tuning ? `Making ${esc(S.tuning.name)} faster. ${S.tuning.auto ? "You can use it at any time." : "Requests wait until it is done."}` : ready.length ? `Ready. ${ready.map((m) => esc(m.name)).join(", ")} ${ready.length > 1 ? "are" : "is"} running.` : usable ? "Ready. A model starts by itself when it is needed." : "Get a model to begin.";
   put("say", say);
   put("headacts", `${view === "talk" ? "" : usable ? btn("view", "Chat", "talk", "go") : view === "models" ? "" : btn("view", "Get a model", "models", "go")}${btn("quit", "Quit Saya")}`);
-  put("busy", (S.jobs.length ? `<section class="sheet pad">${jobs()}</section>` : "") + pending() + missing() + tuning() + newer() + unfit());
+  put("busy", (S.jobs.length ? `<section class="sheet pad">${jobs()}</section>` : "") + pending() + missing() + tuning() + newer() + oldCopy() + unfit());
   if (view === "overview" || (view === "talk" && justSetUp)) put("keepnote", closingNote());
   if (view === "overview") {
     put("memory", memory());
@@ -330,6 +330,11 @@ function newer() {
   const list = (S.engines || []).filter((x) => x.newer && !x.refused);
   if (!list.length || S.tuning || S.jobs.length || ["off", "auto"].includes(S.settings.engine_updates)) return "";
   return list.map((x) => `<section class="sheet pad row"><div class="grow"><h3>A newer ${esc(x.name)} is ready to test</h3><p class="soft">Saya gets version ${esc(x.newer)}, compares it with the one you have and keeps the better one. This takes some minutes, and requests wait during the test.</p></div>${btn("engineupdate", "Test and update", x.id, "go")}</section>`).join("");
+}
+// The package runs, and a Saya that was once downloaded is still in the menu.
+function oldCopy() {
+  if (!S.old_copy || view !== "overview") return "";
+  return `<section class="sheet pad row"><div class="grow"><h3>An earlier Saya is still in your menu</h3><p class="soft">You once opened a downloaded Saya, which added its own copy and menu entry. Saya can remove both. Your models and settings stay.</p></div>${btn("oldkeep", "Keep it")}${btn("oldremove", "Remove it", "", "go")}</section>`;
 }
 // What did not work on this computer, with a way to try it again.
 function unfit() {
@@ -691,6 +696,8 @@ const acts = {
   stoptune: () => send("tuning/cancel"),
   async pendingyes() { await send("pending", { yes: true }); toast("The download has started."); },
   pendingno: () => send("pending", { yes: false }),
+  async oldremove() { await send("oldcopy", { remove: true }); toast("The earlier Saya is removed."); },
+  async oldkeep() { await send("oldcopy", { remove: false }); },
   async engineupdate(id) { await send("engines/update", { id }); toast("Saya gets the newer engine and tests it."); scrollTo(0, 0); },
   async engineundo(id) { await send("engines/undo", { id }); toast("The other version is in use."); },
   async enginecheck() { await send("engines/check"); const n = S.engines.filter((x) => x.newer && !x.refused).length; toast(n ? "There is something newer." : "Saya has looked. Anything newer shows up here."); },
