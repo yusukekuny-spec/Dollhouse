@@ -172,7 +172,7 @@ type tuningView struct {
 }
 
 // Version of Saya.
-const Version = "0.11.1"
+const Version = "0.11.2"
 
 var catalog = library.Catalog()
 

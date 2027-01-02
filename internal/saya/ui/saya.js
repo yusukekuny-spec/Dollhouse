@@ -293,17 +293,28 @@ function sayaFrame() {
   }[view];
   return `<header class="top"><div><h1>Saya</h1><p id="say" aria-live="polite"></p></div><div class="acts" id="headacts"></div></header><nav class="views" aria-label="Saya">${Object.entries(views).map(([k, v]) => `<button data-act="view" data-id="${k}" ${k === view ? 'aria-current="page"' : ""}>${v}</button>`).join("")}</nav>${body}`;
 }
+// Work that Saya starts by itself stops for anyone who asks something.
+const givesWay = "You can chat at any time, but that stops it, and it starts over later.";
+// What runs now. While Saya tunes or tests, it starts and stops the model itself.
+function running(on) {
+  if (on.length) return `<div class="sheet rows">${on.map((m) => modelRow(m)).join("")}</div>`;
+  const t = S.tuning, id = best(), name = id && S.models.find((m) => m.id === id).name;
+  const say = t ? `Saya is ${t.update ? "testing" : "tuning"} ${esc(t.name)}, and starts and stops models for that.` : "Nothing is running.";
+  // Work that the user started is stopped with its own button.
+  const start = id && (!t || t.auto) ? btn("load", `${t ? "Stop this and start" : "Start"} ${name}`, id) : "";
+  return `<div class="sheet pad row"><p class="soft grow">${say}</p>${start}</div>`;
+}
 function fillSaya() {
   const on = loaded(), ready = on.filter((m) => m.state !== "loading"), wait = on.find((m) => m.state === "loading");
   const usable = S.models.some((m) => !m.error);
-  const say = wait ? `Starting ${esc(wait.name)}. This can take a minute.` : S.tuning?.update ? `Testing ${esc(S.tuning.name)}. ${S.tuning.auto ? "You can use Saya at any time." : "Requests wait until it is done."}` : S.tuning ? `Making ${esc(S.tuning.name)} faster. ${S.tuning.auto ? "You can use it at any time." : "Requests wait until it is done."}` : ready.length ? `Ready. ${ready.map((m) => esc(m.name)).join(", ")} ${ready.length > 1 ? "are" : "is"} running.` : usable ? "Ready. A model starts by itself when it is needed." : "Get a model to begin.";
+  const say = wait ? `Starting ${esc(wait.name)}. This can take a minute.` : S.tuning?.update ? `Testing ${esc(S.tuning.name)}. ${S.tuning.auto ? givesWay : "Requests wait until it is done."}` : S.tuning ? `Making ${esc(S.tuning.name)} faster. ${S.tuning.auto ? givesWay : "Requests wait until the current step is done."}` : ready.length ? `Ready. ${ready.map((m) => esc(m.name)).join(", ")} ${ready.length > 1 ? "are" : "is"} running.` : usable ? "Ready. A model starts by itself when it is needed." : "Get a model to begin.";
   put("say", say);
   put("headacts", `${view === "talk" ? "" : usable ? btn("view", "Chat", "talk", "go") : view === "models" ? "" : btn("view", "Get a model", "models", "go")}${btn("quit", "Quit Saya")}`);
   put("busy", (S.jobs.length ? `<section class="sheet pad">${jobs()}</section>` : "") + pending() + missing() + tuning() + newer() + oldCopy() + unfit());
   if (view === "overview" || (view === "talk" && justSetUp)) put("keepnote", closingNote());
   if (view === "overview") {
     put("memory", memory());
-    put("inuse", `<h2>Running now</h2>` + (on.length ? `<div class="sheet rows">${on.map((m) => modelRow(m)).join("")}</div>` : `<div class="sheet pad row"><p class="soft grow">Nothing is running.</p>${best() ? btn("load", "Start " + S.models.find((m) => m.id === best()).name, best()) : ""}</div>`));
+    put("inuse", `<h2>Running now</h2>` + running(on));
     put("who", fold("who", "What each module has used", `<div class="wide"><table><tr><th>Module</th><th>State</th><th class="right">Requests</th><th class="right">Words written</th></tr>${S.modules.map((m) => `<tr><td>${esc(m.name)}</td><td>${state(m)}</td><td class="right num">${count(m.link.requests)}</td><td class="right num">${count(Math.round(m.link.tokens * perToken))}</td></tr>`).join("")}</table></div>`));
     put("activity", S.events.length ? events(open.has("log") ? 40 : 3) + (S.events.length > 3 ? btn("log", open.has("log") ? "Show less" : "Show more") : "") : '<p class="soft">Nothing yet.</p>');
   } else if (view === "models") {
@@ -361,7 +372,7 @@ function memory() {
   const leases = (card, kind) => S.leases.filter((l) => (kind === "ram" || l.card === card) && l[kind]).map((l) => { const m = module(l.module); return [m?.name || "You", l[kind], m?.color || "#7a7f94"]; });
   const row = (name, total, used, models, promised) => {
     const p = promised.reduce((n, x) => n + x[1], 0);
-    return bar(name, total, [["Models", Math.min(models, total), "var(--saya)"], ...promised, ["Other programs", Math.max(0, used - models - p), "var(--other)"]]);
+    return bar(name, total, [["Models", Math.min(models, total), "var(--saya)"], ...promised, [S.tuning ? (S.tuning.update ? "The model being tested, and other programs" : "The model being tuned, and other programs") : "Other programs", Math.max(0, used - models - p), "var(--other)"]]);
   };
   const c = S.computer;
   const cards = c.cards.map((k) => (k.problem ? "" : row(k.name, k.total, k.total - k.free, k.models, leases(k.place, "vram")))).join("");

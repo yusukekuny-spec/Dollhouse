@@ -169,6 +169,30 @@ test("the goals say what this computer gets", () => {
   assert.match(html, /Up to eight modules/);
 });
 
+test("while Saya tunes, the first page says what runs and that using Saya stops it", () => {
+  const page = (tuning, models = []) => {
+    const S = { ...firstStart(), ready: true, tuning, beginning: false };
+    S.models = [{ id: "q", name: "Qwen", kind: "gguf", engine: "llama.cpp", state: "", info: { size: 2e10 }, speed: {}, on_cards: 0, ...models[0] }];
+    const w = load();
+    w.page.live.onmessage({ data: JSON.stringify(S) });
+    return ["inuse", "memory", "say"].map((id) => text(w.$(id).innerHTML)).join(" ");
+  };
+  const t = { model: "q", name: "Qwen", auto: true, step: "x", trials: [], planned: 0 };
+  const auto = page(t);
+  assert.match(auto, /Saya is tuning Qwen/);
+  assert.match(auto, /Stop this and start Qwen/);
+  assert.match(auto, /The model being tuned, and other programs/);
+  assert.match(auto, /that stops it, and it starts over later/);
+  assert.doesNotMatch(auto, /Nothing is running/);
+  const asked = page({ ...t, auto: false });
+  assert.doesNotMatch(asked, /start Qwen|Start Qwen|stops it/);
+  assert.match(page({ ...t, update: true }), /Saya is testing Qwen.*The model being tested, and other programs/);
+  const idle = page(null);
+  assert.match(idle, /Nothing is running\. Start Qwen/);
+  assert.match(idle, / Other programs/);
+  assert.doesNotMatch(idle, /being tuned/);
+});
+
 test("the first page offers to remove an earlier Saya, until it is answered", () => {
   const w = load();
   w.run('view = "overview"; S = { old_copy: true }');

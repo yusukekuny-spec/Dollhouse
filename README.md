@@ -2,7 +2,7 @@
 
 <p align="center"><b>Plan a game, run local AI and share approved work with your own tools.</b></p>
 
-<p align="center">0.11.1 preview · Linux x86-64 · CachyOS and AppImage</p>
+<p align="center">0.11.2 preview · Linux x86-64 · CachyOS and AppImage</p>
 
 <p align="center">
   <a href="https://github.com/yusukekuny-spec/Saya/releases">Downloads</a> ·
@@ -36,12 +36,12 @@ Quit any running copy of Saya before installing. If an older Saya still runs whe
 
 ### CachyOS
 
-[**Download Saya for CachyOS**](https://github.com/yusukekuny-spec/Saya/releases/download/v0.11.1/saya-cachyos-0.11.1-1-x86_64.pkg.tar.zst) · Recommended
+[**Download Saya for CachyOS**](https://github.com/yusukekuny-spec/Saya/releases/download/v0.11.2/saya-cachyos-0.11.2-1-x86_64.pkg.tar.zst) · Recommended
 
 Save it to Downloads, then run this command and open **Saya** from the applications menu.
 
 ```bash
-sudo pacman -U ~/Downloads/saya-cachyos-0.11.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ~/Downloads/saya-cachyos-0.11.2-1-x86_64.pkg.tar.zst
 ```
 
 <details>
@@ -55,8 +55,8 @@ Paste this block into Bash to download the package, verify its checksum, install
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   cd "$work"
-  pkg=saya-cachyos-0.11.1-1-x86_64.pkg.tar.zst
-  from=https://github.com/yusukekuny-spec/Saya/releases/download/v0.11.1
+  pkg=saya-cachyos-0.11.2-1-x86_64.pkg.tar.zst
+  from=https://github.com/yusukekuny-spec/Saya/releases/download/v0.11.2
   curl -fLO "$from/$pkg" -O "$from/SHA256SUMS"
   sha256sum -c --ignore-missing SHA256SUMS
   sudo pacman -U "./$pkg"
@@ -76,7 +76,7 @@ To run at login, quit Saya and run `systemctl --user enable --now saya.service`.
 
 ### AppImage
 
-[Download the AppImage](https://github.com/yusukekuny-spec/Saya/releases/download/v0.11.1/Saya-0.11.1-x86_64.AppImage)
+[Download the AppImage](https://github.com/yusukekuny-spec/Saya/releases/download/v0.11.2/Saya-0.11.2-x86_64.AppImage)
 
 In your file manager, open **Properties → Permissions**, allow execution, then double-click Saya.
 
@@ -88,13 +88,13 @@ Requires Python 3, PyGObject, GTK 4 and WebKitGTK 6.0 for its own window. Withou
 From the download folder, run the following in Bash.
 
 ```bash
-curl -fLO https://github.com/yusukekuny-spec/Saya/releases/download/v0.11.1/SHA256SUMS &&
+curl -fLO https://github.com/yusukekuny-spec/Saya/releases/download/v0.11.2/SHA256SUMS &&
 sha256sum -c --ignore-missing SHA256SUMS &&
-chmod +x Saya-0.11.1-x86_64.AppImage &&
-./Saya-0.11.1-x86_64.AppImage
+chmod +x Saya-0.11.2-x86_64.AppImage &&
+./Saya-0.11.2-x86_64.AppImage
 ```
 
-If FUSE is unavailable, run `./Saya-0.11.1-x86_64.AppImage --appimage-extract-and-run`.
+If FUSE is unavailable, run `./Saya-0.11.2-x86_64.AppImage --appimage-extract-and-run`.
 
 
 
