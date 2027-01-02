@@ -35,6 +35,7 @@ if [[ $target != cachyos ]]; then
     install -m644 internal/saya/ui/icon.svg "$app/$id.svg"
     install -Dm644 "$app/$id.svg" "$app/usr/share/icons/hicolor/scalable/apps/$id.svg"
     install -Dm644 "$app/$id.desktop" "$app/usr/share/applications/$id.desktop"
+    install -Dm644 -t "$app/usr/share/doc/saya" LICENSE THIRD-PARTY.md
     name="Saya-$version-x86_64.AppImage"
     (cd "$work"; ./tool --appimage-extract >/dev/null
      ARCH=x86_64 VERSION="$version" ./squashfs-root/AppRun --runtime-file "$work/runtime" "$app" "$out/$name")
@@ -42,7 +43,7 @@ if [[ $target != cachyos ]]; then
     assets+=("$name")
 fi
 if [[ $target != appimage ]]; then
-    cp packaging/cachyos/{PKGBUILD,saya,saya.service} packaging/linux/saya.desktop README.md docs/{TECHNICAL,MODULES,READINESS}.md docs/saya-banner.svg "$work/"
+    cp packaging/cachyos/{PKGBUILD,saya,saya.service} packaging/linux/saya.desktop README.md LICENSE THIRD-PARTY.md docs/{TECHNICAL,MODULES,READINESS}.md docs/saya-banner.svg "$work/"
     cp internal/saya/ui/icon.svg "$work/saya.svg"
     name="saya-cachyos-$version-1-x86_64.pkg.tar.zst"
     if command -v makepkg >/dev/null; then
@@ -51,7 +52,7 @@ if [[ $target != appimage ]]; then
         docker run --rm -v "$work:/input" archlinux:base-devel bash -euc '
             useradd -m builder
             mkdir /home/builder/pkg
-            cp /input/{PKGBUILD,saya-bin,saya,saya.service,saya.svg,saya.desktop,README.md,TECHNICAL.md,MODULES.md,READINESS.md,saya-banner.svg} /home/builder/pkg/
+            cp /input/{PKGBUILD,saya-bin,saya,saya.service,saya.svg,saya.desktop,README.md,LICENSE,THIRD-PARTY.md,TECHNICAL.md,MODULES.md,READINESS.md,saya-banner.svg} /home/builder/pkg/
             chown -R builder:builder /home/builder/pkg
             cd /home/builder/pkg
             runuser -u builder -- makepkg --nodeps --clean

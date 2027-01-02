@@ -150,3 +150,11 @@ Saya calls connected apps **modules**. Open the app’s module tab, choose **Mak
 | Model | `auto` to follow Saya’s selection. A name that Saya does not have means the same. |
 
 [Try a chat request](docs/TECHNICAL.md#connect-an-application) · [Run without a desktop](docs/TECHNICAL.md#run-without-a-desktop) · [Troubleshooting](docs/TECHNICAL.md#troubleshooting) · [Build from source](docs/TECHNICAL.md#build-from-source)
+
+## Licence
+
+Copyright © 2026-2027 yusukekuny-spec
+
+Saya is free software under the [GNU Affero General Public License, version 3](LICENSE) only (`AGPL-3.0-only`). You may use, change and share it. If you share it, or let others use a changed version over a network, you must offer them the source code under the same licence. It comes without any warranty.
+
+The engines, the font and the AI models are made by others and keep [their own licences](THIRD-PARTY.md).

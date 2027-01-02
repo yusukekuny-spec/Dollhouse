@@ -4,7 +4,7 @@ pkgrel=1
 pkgdesc='Saya local AI engine with desktop and systemd user integration'
 arch=('x86_64')
 url='https://github.com/yusukekuny-spec/Saya'
-license=('custom')
+license=('AGPL-3.0-only')
 depends=('python-gobject' 'gtk4' 'webkitgtk-6.0' 'glibc' 'xdg-utils' 'ca-certificates' 'git' 'gcc')
 optdepends=('vulkan-radeon: AMD Vulkan inference' 'vulkan-intel: Intel Vulkan inference' 'libnotify: desktop notifications')
 provides=("saya=$pkgver")
@@ -17,6 +17,8 @@ package() {
     install -Dm644 "$startdir/saya.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.yusukekuny_spec.Saya.svg"
     install -Dm644 "$startdir/saya.desktop" "$pkgdir/usr/share/applications/io.github.yusukekuny_spec.Saya.desktop"
     install -Dm644 "$startdir/README.md" "$pkgdir/usr/share/doc/saya/README.md"
+    install -Dm644 "$startdir/LICENSE" "$pkgdir/usr/share/doc/saya/LICENSE"
+    install -Dm644 "$startdir/THIRD-PARTY.md" "$pkgdir/usr/share/doc/saya/THIRD-PARTY.md"
     for guide in TECHNICAL MODULES READINESS; do
         install -Dm644 "$startdir/$guide.md" "$pkgdir/usr/share/doc/saya/docs/$guide.md"
     done
